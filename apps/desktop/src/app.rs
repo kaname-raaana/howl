@@ -241,13 +241,7 @@ fn main(state: State) -> View {
             .otherwise(move || servers(state)),
         )
         .child(when(
-            move || {
-                state.guide.settings()
-                    && state.live.phase().connected()
-                    && !state.settings_open.get()
-                    && !state.inbox_open.get()
-                    && state.live.viewed().is_none()
-            },
+            move || crate::dock::guided(state),
             move || {
                 state
                     .guide

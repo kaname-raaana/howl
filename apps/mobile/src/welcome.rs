@@ -8,7 +8,7 @@ use nsh_core::{LayoutAnimation, LayoutCurve, LayoutTransition};
 
 use howl_ui::core::Card;
 use howl_ui::language::Word;
-use howl_ui::onboarding::{JoinDraft, Layout, Welcome};
+use howl_ui::onboarding::{Guide, JoinDraft, Layout, Welcome};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, PHONE, SPACE_2, SPACE_10, colors, field};
@@ -38,6 +38,9 @@ pub fn page(state: State) -> impl IntoElement {
     let split = move || side_width().is_some();
     let compact = move || available() - safe_area().top.0 < PHONE.welcome_compact;
     let stacked = move || !split() && !compact();
+    // A page too short for the artwork keeps the guide's room above its
+    // scroll, where no scroll moves it.
+    let guide_row = move || !split() && !stacked() && welcome.guiding();
     let last_height = Cell::new(untracked(keyboard_height));
     effect(move || {
         let height = keyboard_height();
@@ -90,18 +93,28 @@ pub fn page(state: State) -> impl IntoElement {
         .pb(px(theme::SPACE_8))
         .child(form);
     let content = view()
-        .min_h(move || px(available()))
-        .pt(move || if stacked() { px(0.0) } else { safe_area().top })
-        .child(
-            when(stacked, move || {
-                welcome
-                    .artwork()
-                    .min_h(move || px(safe_area().top.0 + PHONE.welcome_art))
-                    .pt_safe_area()
-                    .pb(px(theme::SPACE_12))
-            })
-            .otherwise(move || when(move || !split(), move || welcome.guide_room())),
-        )
+        .min_h(move || {
+            px(available()
+                - if guide_row() {
+                    safe_area().top.0 + Guide::ROOM
+                } else {
+                    0.0
+                })
+        })
+        .pt(move || {
+            if stacked() || guide_row() {
+                px(0.0)
+            } else {
+                safe_area().top
+            }
+        })
+        .child(when(stacked, move || {
+            welcome
+                .artwork()
+                .min_h(move || px(safe_area().top.0 + PHONE.welcome_art))
+                .pt_safe_area()
+                .pb(px(theme::SPACE_12))
+        }))
         .child(panel);
     view()
         .flex_1()
@@ -134,6 +147,9 @@ pub fn page(state: State) -> impl IntoElement {
                         0.0
                     })
                 })
+                .child(when(guide_row, move || {
+                    state.guide.room().mt(move || safe_area().top)
+                }))
                 .child(
                     scroll()
                         .flex_1()

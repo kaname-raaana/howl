@@ -42,9 +42,9 @@ pub enum Target {
     General,
     Language,
     Update,
-    /// The welcome's artwork, or the row that stands in for it: room
-    /// that holds no control.
-    Art,
+    /// Room the surface keeps for the guide's caption and holds no
+    /// control in: the welcome's artwork, or a page's `Guide::room`.
+    Room,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -135,6 +135,20 @@ impl Guide {
 
     pub(super) fn at(self, target: Target) -> Option<ElementRef> {
         self.anchors.with(|all| all.get(&target).copied())
+    }
+
+    /// The height of `room`.
+    pub const ROOM: f32 = theme::PHONE.touch + theme::SPACE_6 * 2.0;
+
+    /// The row a page keeps for the guide while a step shows on it, with
+    /// no control in it. The guide's buttons go in it, so every control
+    /// stays pressable during the tour. Only one room may show at a time:
+    /// the guide measures the one laid out last.
+    pub fn room(self) -> View {
+        view()
+            .flex_none()
+            .h(px(Self::ROOM))
+            .map(self.anchor(Target::Room))
     }
 
     pub fn follow(self, scroll: Scroll) -> Scroll {
@@ -299,18 +313,9 @@ impl Welcome {
         })
     }
 
-    /// The guide's room on a welcome too short for the artwork: one row of
-    /// its own above the form, so the guide's buttons cover no field.
-    pub fn guide_room(self) -> impl IntoElement {
-        when(
-            move || self.step().is_some(),
-            move || {
-                view()
-                    .flex_none()
-                    .h(px(theme::PHONE.touch + theme::SPACE_6 * 2.0))
-                    .map(self.guide.anchor(Target::Art))
-            },
-        )
+    /// Whether a step of the welcome's tour shows.
+    pub fn guiding(self) -> bool {
+        self.step().is_some()
     }
 
     pub fn tour(self, layout: Layout) -> impl IntoElement {

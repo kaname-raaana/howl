@@ -3661,7 +3661,8 @@ fn first_launch_tour_keeps_guide_buttons_clear_on_small_and_turned_phones() {
         } else {
             Phone::upright(412.0, 915.0, 0.0, 0.0)
         };
-        let check = |app: &mut Headless| {
+        // `focus`, when given, shows above the guide's buttons.
+        let check = |app: &mut Headless, focus: Option<&str>| {
             for phone in [
                 Phone {
                     bottom: 24.0,
@@ -3684,14 +3685,19 @@ fn first_launch_tour_keeps_guide_buttons_clear_on_small_and_turned_phones() {
                 phone.apply(app);
                 app.wait_id("id:guide-skip");
                 guide_clear(app);
+                if let Some(focus) = focus {
+                    let (_, top, _, height) = place(app, focus);
+                    let (_, skip, _, _) = place(app, "id:guide-skip");
+                    assert!(top + height <= skip, "{os:?} {phone:?}: {focus} hidden");
+                }
             }
             first.apply(app);
         };
         app.wait_id("id:guide-veil");
-        check(&mut app);
+        check(&mut app, None);
         app.tap("id:dock-me");
         app.wait_id("id:me-voice");
-        check(&mut app);
+        check(&mut app, Some("id:me-voice"));
         app.tap("id:me-voice");
         for page in [
             "voice",
@@ -3702,7 +3708,7 @@ fn first_launch_tour_keeps_guide_buttons_clear_on_small_and_turned_phones() {
             "update",
         ] {
             app.wait_id(&format!("id:page-me-{page}"));
-            check(&mut app);
+            check(&mut app, None);
             app.tap("id:guide-next");
         }
         app.wait_gone("id:guide-veil");

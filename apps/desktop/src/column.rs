@@ -112,6 +112,11 @@ pub fn column(state: State) -> impl IntoElement {
                     )),
             ),
         )
+        // The dock covers the column's foot; the guide's room sits on it.
+        .child(when(
+            move || crate::dock::guided(state),
+            move || state.guide.room().mb(px(theme::COLUMN_FOOT)),
+        ))
 }
 
 fn update_banner(state: State, update: AvailableUpdate) -> View {

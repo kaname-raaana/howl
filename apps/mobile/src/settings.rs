@@ -170,33 +170,39 @@ pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
         .on_dismiss(move || state.back_from(Page::Setting(setting)))
 }
 
+/// The tour's pages in its order, each with what its step points at.
+const TOUR: [(Page, GuideTarget); 8] = [
+    (Page::Root, GuideTarget::Dock),
+    (Page::Me, GuideTarget::MeVoice),
+    (Page::Setting(Setting::Voice), GuideTarget::Voice),
+    (
+        Page::Setting(Setting::Notifications),
+        GuideTarget::Notifications,
+    ),
+    (Page::Setting(Setting::Look), GuideTarget::Look),
+    (Page::Setting(Setting::Identity), GuideTarget::Identity),
+    (Page::Setting(Setting::Language), GuideTarget::Language),
+    (Page::Setting(Setting::Update), GuideTarget::Update),
+];
+
+/// The page the tour may show a step on: the top one, unless something
+/// covers it.
+fn toured(state: State) -> Option<Page> {
+    if !seen() || state.sheet.get().is_some() || state.live.viewed().is_some() {
+        return None;
+    }
+    let page = state.top();
+    if page == Page::Root && (!state.live.phase().connected() || keyboard_height().0 > 0.0) {
+        return None;
+    }
+    Some(page)
+}
+
 pub fn tour(state: State) -> impl IntoElement {
-    let visible = move || {
-        if !seen() || state.sheet.get().is_some() || state.live.viewed().is_some() {
-            return None;
-        }
-        let page = state.top();
-        if page == Page::Root && (!state.live.phase().connected() || keyboard_height().0 > 0.0) {
-            return None;
-        }
-        Some(page)
-    };
     state.guide.tour(
         Layout::Phone,
-        [
-            (Page::Root, GuideTarget::Dock),
-            (Page::Me, GuideTarget::MeVoice),
-            (Page::Setting(Setting::Voice), GuideTarget::Voice),
-            (
-                Page::Setting(Setting::Notifications),
-                GuideTarget::Notifications,
-            ),
-            (Page::Setting(Setting::Look), GuideTarget::Look),
-            (Page::Setting(Setting::Identity), GuideTarget::Identity),
-            (Page::Setting(Setting::Language), GuideTarget::Language),
-            (Page::Setting(Setting::Update), GuideTarget::Update),
-        ],
-        visible,
+        TOUR,
+        move || toured(state),
         move |page| match page {
             Some(Page::Setting(next)) => state.show_side(Side::Me(Some(next))),
             None => batch(|| {
@@ -208,18 +214,39 @@ pub fn tour(state: State) -> impl IntoElement {
     )
 }
 
+/// The guide's room on `page`, one of the tour's, while its step shows
+/// there. It ends `below` points above the page's bottom edge.
+pub fn guide_room(
+    state: State,
+    page: Page,
+    below: impl Fn() -> f32 + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || state.guide.settings() && toured(state) == Some(page),
+        move || state.guide.room().mb(move || px(below())),
+    )
+}
+
 /// A page's groups, which scroll; the last ends clear of the room
-/// `dock::room` keeps at the page's bottom.
+/// `dock::room` keeps at the page's bottom. During the tour the guide's
+/// room sits under them, above the keyboard.
 fn form(state: State, page: Page, groups: View) -> impl IntoElement {
-    scroll()
+    view()
         .flex_1()
-        .map(move |scroll| state.guide.follow(scroll))
         .child(
-            groups
-                .gap(px(SPACE_10))
-                .pt(px(SPACE_2))
-                .pb(move || px(crate::dock::room(state, page))),
+            scroll()
+                .flex_1()
+                .map(move |scroll| state.guide.follow(scroll))
+                .child(
+                    groups
+                        .gap(px(SPACE_10))
+                        .pt(px(SPACE_2))
+                        .pb(move || px(crate::dock::room(state, page))),
+                ),
         )
+        .child(guide_room(state, page, move || {
+            crate::dock::room(state, page).max(keyboard_height().0)
+        }))
 }
 
 /// The name everywhere, why a picture was of no use, and each server's own

@@ -186,7 +186,7 @@ impl Welcome {
                 .w_full()
                 .items_center()
                 .justify_center()
-                .map(self.guide.anchor(Target::Art))
+                .map(self.guide.anchor(Target::Room))
                 .on_layout(move |b: &Bounds<Points>| {
                     width.set(
                         (b.size.width.0 * 0.73)

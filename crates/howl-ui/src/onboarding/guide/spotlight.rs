@@ -17,108 +17,59 @@ use crate::theme::{self, PHONE, colors, weight};
 struct Frame {
     screen: Size<Points>,
     focus: Bounds<Points>,
-    form_top: Option<Points>,
-    /// The welcome's artwork, or the row that stands in for it.
-    room: Option<Bounds<Points>>,
+    /// The surface's `Target::Room`.
+    room: Bounds<Points>,
 }
 
 struct Caption {
     x: f32,
     width: f32,
-    compact: bool,
     position: Position,
-    start: bool,
 }
 
 enum Position {
-    /// Its bottom edge.
-    Above(f32),
-    Inline(f32),
-    /// The room's top and bottom; `true` centers it beside the focus,
-    /// `false` sets it on the room's bottom, above the focus.
+    /// The whole caption in a tall room, between its top and bottom;
+    /// `true` centers it beside the focus, `false` sets it on the room's
+    /// bottom.
     Room(f32, f32, bool),
+    /// Its bottom edge, at the end of a short room: the buttons in the
+    /// room, the text above it. Text takes no presses, so it may lie over
+    /// controls.
+    Above(f32),
+    /// One row in a short room with no space above it for the text: its top.
+    Inline(f32),
 }
 
-/// The guide's buttons sit in its caption, and the caption sits where no
-/// control is: the welcome's artwork, else the bottom of the larger room
-/// beside the focus. A press on any control still reaches it during the tour.
+/// The guide's buttons sit only in the room its surface keeps free of
+/// controls, so a press on any control still reaches it during the tour.
 impl Frame {
     fn caption(self) -> Caption {
         let safe = safe_area();
-        let keyboard = keyboard_height().0;
-        let low = self.screen.height.0 - safe.bottom.0.max(keyboard);
-        let margin = theme::SPACE_12;
+        let low = self.screen.height.0 - safe.bottom.0.max(keyboard_height().0);
+        let room = self.room;
+        let x0 = room.origin.x.0.max(safe.left.0);
+        let x1 = (room.origin.x.0 + room.size.width.0).min(self.screen.width.0 - safe.right.0);
+        let y0 = room.origin.y.0.max(safe.top.0);
+        let y1 = (room.origin.y.0 + room.size.height.0).min(low);
+        let width = theme::WELCOME_WIDTH.min((x1 - x0 - theme::SPACE_12 * 2.0).max(0.0));
         let [left, top, right, bottom] = self.edges();
-        if let Some(room) = self.room {
-            let x0 = room.origin.x.0.max(safe.left.0);
-            let x1 = (room.origin.x.0 + room.size.width.0).min(self.screen.width.0 - safe.right.0);
-            let y0 = room.origin.y.0.max(safe.top.0);
-            let y1 = (room.origin.y.0 + room.size.height.0).min(low);
-            let width = theme::WELCOME_WIDTH.min(x1 - x0 - margin * 2.0);
-            if width >= PHONE.touch * 4.0 && y1 - y0 >= PHONE.touch + theme::SPACE_6 * 2.0 {
-                let compact = y1 - y0 < PHONE.touch * 4.0;
-                let beside = x1 <= left || x0 >= right;
-                return Caption {
-                    x: (x0 + x1 - width) * 0.5,
-                    width,
-                    compact,
-                    start: false,
-                    position: if compact {
-                        Position::Inline((y0 + y1 - PHONE.touch) * 0.5)
-                    } else {
-                        Position::Room(y0, y1, beside)
-                    },
-                };
-            }
-        }
-
-        // Keep the microphone choice clear of the editable invite above it.
-        let top = self.form_top.map_or(top, |y| y.0 - theme::SPACE_3);
-        let before = top - safe.top.0;
-        let after = low - bottom;
-        let above = before >= after || (self.form_top.is_some() && before >= PHONE.touch * 2.0);
-        let room = if above { before } else { after };
-        let compact = room < PHONE.touch * 4.0;
-        let gap = if compact {
-            theme::SPACE_6
+        // The text may rise from the room up to a focus that starts above
+        // it, else up to the screen's top.
+        let ceiling = if top < y0 { bottom } else { safe.top.0 };
+        let whole = PHONE.touch * 4.0;
+        let position = if y1 - y0 >= whole {
+            Position::Room(y0, y1, x1 <= left || x0 >= right)
+        } else if y1 - ceiling >= whole {
+            Position::Above(y1 - theme::SPACE_6)
         } else {
-            theme::SPACE_16
-        };
-        let position = if room < PHONE.touch * 2.0 {
-            let y = if above {
-                top - gap - PHONE.touch
-            } else {
-                bottom + gap
-            };
-            Position::Inline(y.clamp(safe.top.0, (low - PHONE.touch).max(safe.top.0)))
-        } else if above {
-            Position::Above(top - gap)
-        } else {
-            // Rows right below the focus are often controls; the page's end is not.
-            Position::Above(low - gap)
-        };
-        let start = matches!(position, Position::Inline(_)) && keyboard > 0.0;
-        let (x, width) = if start {
-            // Leave the end of the form clear for Paste and the keyboard button.
-            let x = safe.left.0 + theme::SPACE_4;
-            (
-                x,
-                (right - PHONE.touch * 2.0 - x).clamp(0.0, theme::WELCOME_WIDTH),
-            )
-        } else {
-            let w = self.screen.width.0 - safe.right.0;
-            let width = theme::WELCOME_WIDTH.min((w - safe.left.0 - margin * 2.0).max(0.0));
-            let x = ((left + right - width) * 0.5)
-                .min(w - margin - width)
-                .max(safe.left.0 + margin);
-            (x, width)
+            // A room scrolled partly away still holds the row: it keeps to
+            // the room's bottom, never past it.
+            Position::Inline(((y0 + y1 - PHONE.touch) * 0.5).min(y1 - PHONE.touch))
         };
         Caption {
-            x,
+            x: (x0 + x1 - width) * 0.5,
             width,
-            compact,
             position,
-            start,
         }
     }
 
@@ -173,41 +124,43 @@ pub(super) fn layer(
         move || {
             let frame = signal(None::<(Step, Frame)>);
             let screen = signal(Size::<Points>::default());
+            let revealed = stored(None::<(Target, Bounds<Points>)>);
             effect(move || {
                 let screen = screen.get();
                 let Some(s) = step.get() else { return };
                 let Some(at) = guide.at(s.target) else { return };
-                let name = (s.target == Target::Mute)
-                    .then(|| guide.at(Target::Name))
-                    .flatten();
-                let art = guide.welcome().then(|| guide.at(Target::Art)).flatten();
+                // No room yet: the surface's room lays out after the step changes.
+                let Some(room) = guide.at(Target::Room) else {
+                    return;
+                };
                 keyboard_height();
                 safe_area();
                 owned(async move {
                     let row = at.measure();
-                    let form_top = if let Some(name) = name {
-                        name.measure().await.map(|m| m.page.y)
-                    } else {
-                        None
-                    };
-                    let room = if let Some(art) = art {
-                        art.measure()
-                            .await
-                            .map(|m| Bounds::new(m.page, m.frame.size))
-                            .filter(|b| b.size.width.0 > 0.0 && b.size.height.0 > 0.0)
-                    } else {
-                        None
-                    };
+                    let room = room
+                        .measure()
+                        .await
+                        .map(|m| Bounds::new(m.page, m.frame.size))
+                        .filter(|b| b.size.width.0 > 0.0 && b.size.height.0 > 0.0);
                     if let Some(m) = row.await
+                        && let Some(room) = room
                         && m.frame.size.width.0 > 0.0
                         && screen.width.0 > 0.0
                     {
+                        let focus = Bounds::new(m.page, m.frame.size);
+                        // A page's room ends its scroll, so it can hide a
+                        // focus near the page's end: scroll it out once for
+                        // each step and room, never against the user's scroll.
+                        if !focus.intersect(&room).is_empty()
+                            && revealed.replace(Some((s.target, room))) != Some((s.target, room))
+                        {
+                            at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+                        }
                         frame.set(Some((
                             s,
                             Frame {
                                 screen,
-                                focus: Bounds::new(m.page, m.frame.size),
-                                form_top,
+                                focus,
                                 room,
                             },
                         )));
@@ -319,18 +272,12 @@ fn veil(
             .begin_path()
             .rect(Bounds::new(Point::default(), frame().screen));
         let c = frame().caption();
-        let d = if c.compact {
-            PHONE.touch
-        } else {
-            PHONE.touch * 2.0
-        };
         let center = Point::new(
             px(c.x + c.width * 0.5),
             px(match c.position {
-                Position::Above(y) => y - d,
+                Position::Above(y) | Position::Room(_, y, false) => y - PHONE.touch * 2.0,
                 Position::Inline(y) => y + PHONE.touch * 0.5,
                 Position::Room(top, bottom, true) => (top + bottom) * 0.5,
-                Position::Room(_, bottom, false) => bottom - d,
             }),
         );
         let shade = colors().guide_veil;
@@ -365,13 +312,7 @@ fn instruction(
 ) -> View {
     let phone = layout == Layout::Phone;
     let h = frame.screen.height.0;
-    let Caption {
-        x,
-        width,
-        compact,
-        position,
-        start,
-    } = frame.caption();
+    let Caption { x, width, position } = frame.caption();
     let (index, count) = step.progress;
     let inline = matches!(position, Position::Inline(_));
     let skip = move || {
@@ -394,11 +335,7 @@ fn instruction(
         .w(px(width))
         .map(|v| match position {
             Position::Above(y) => v.bottom(px(h - y)),
-            Position::Inline(y) => v
-                .flex_row()
-                .when(!start, |v| v.justify_center())
-                .top(px(y))
-                .h(px(PHONE.touch)),
+            Position::Inline(y) => v.flex_row().justify_center().top(px(y)).h(px(PHONE.touch)),
             Position::Room(top, bottom, beside) => v
                 .top(px(top))
                 .h(px(bottom - top))
@@ -420,7 +357,7 @@ fn instruction(
         .when(!inline, |v| {
             v.bind_translate_y(&words.interpolate(&[0.0, 1.0], &[theme::SPACE_4, 0.0]))
         })
-        .when(!compact && index > 0, |v| {
+        .when(!inline && index > 0, |v| {
             v.child(
                 view()
                     .flex_row()
@@ -451,7 +388,7 @@ fn instruction(
         .child(
             text(step.title)
                 .when(inline, |t| t.truncate().flex_shrink(1.0))
-                .text_size(px(if compact {
+                .text_size(px(if inline {
                     PHONE.row_title
                 } else {
                     theme::FONT_TITLE1.size
@@ -462,7 +399,7 @@ fn instruction(
                 .role(AccessibilityRole::Text)
                 .accessibility_live_region(|| LiveRegion::Polite),
         )
-        .when(!compact, |v| {
+        .when(!inline, |v| {
             v.child(
                 text(step.detail)
                     .text_size(px(if phone {
@@ -483,7 +420,7 @@ fn instruction(
             view()
                 .flex_row()
                 .gap(px(theme::SPACE_6))
-                .mt(px(if compact { 0.0 } else { theme::SPACE_5 }))
+                .mt(px(theme::SPACE_5))
                 .pointer_events(PointerEvents::BoxNone)
                 .child(skip())
                 .children(next),
