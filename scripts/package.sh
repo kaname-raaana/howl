@@ -33,7 +33,10 @@
 #
 # Release checklist:
 # 1. Version PR: raise `version` in [workspace.package] of Cargo.toml and
-#    commit the Cargo.lock that the next build writes.
+#    commit the Cargo.lock that the next build writes. Set the same
+#    version and the next build in apps/mobile/nsh.json, and add the
+#    release to RELEASES in crates/howl-proto/src/rev.rs. Run
+#    scripts/compat-e2e.sh against each release in the window.
 # 2. On the merge commit, in a clean checkout: scripts/package.sh
 # 3. Before a server update: howl-server backup --db <db> <new file>
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and
