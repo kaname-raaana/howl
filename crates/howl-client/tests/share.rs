@@ -1000,8 +1000,11 @@ fn two_watchers_on_different_layers_each_get_their_own() {
     assert!(bob_got.iter().all(|&l| l == 1), "{bob_got:?}");
     let cat_got = layers(&t.cat_video, cat_now);
     assert!(cat_got.iter().all(|&l| l == 0), "{cat_got:?}");
-    t.cat.until("Cat sees it gets the top layer", |u| {
-        u.room(key).unwrap().watch_layers.getting == Some(0)
+    // The sharer offers a layer once its size is known, so Cat can get the
+    // top layer before its offer lists all three.
+    t.cat.until("Cat gets the top layer of three", |u| {
+        let layers = &u.room(key).unwrap().watch_layers;
+        layers.getting == Some(0) && layers.offered.len() == 3
     });
     let cat_layers = t.cat.room(key).unwrap().watch_layers.clone();
     assert_eq!(cat_layers.chosen, None);
