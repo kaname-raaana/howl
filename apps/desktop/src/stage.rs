@@ -8,6 +8,8 @@
 
 mod grid;
 
+use std::cell::Cell;
+
 use howl_ui::core::Member;
 use howl_ui::live::{Shell, core};
 use howl_ui::media::Shows;
@@ -201,6 +203,20 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
     let count = computed(move || people.with(Vec::len));
     let grid = computed(move || grid::Grid::fit(viewport.get(), count.get()));
     let at = element_ref();
+    let scroller = element_ref();
+    let offset = stored(px(0.0));
+    let extent = Cell::new(px(0.0));
+    // The desktop hosts pull the offset back only when the content size
+    // changes. An overflowing grid keeps its height as the viewport grows,
+    // so the app clamps. An absolute target, because the host may already
+    // have clamped before the grid catches up.
+    effect(move || {
+        let end = (px(grid.get().height) - viewport.get().height).max(px(0.0));
+        if extent.replace(end) > end {
+            let y = offset.get().clamp(px(0.0), end);
+            scroller.scroll_to(point(px(0.0), y), false);
+        }
+    });
     motion::arrange_on(move || {
         let order = people.with(|list| list.iter().map(|m| m.id).collect::<Vec<_>>());
         (order, shape.get())
@@ -222,6 +238,10 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
     scroll()
         .flex_1()
         .min_h(px(theme::MEMBER_CARD_MIN_HEIGHT))
+        .element_ref(&scroller)
+        .on_scroll(move |e: &ScrollEvent| {
+            offset.replace(e.offset.y);
+        })
         .on_layout(move |b: &Bounds<Points>| {
             let next = shape.get_untracked();
             if measured.replace(next) != next && !reduce_motion() {
@@ -232,10 +252,9 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
         .test_id("people-viewport")
         .child(
             // Out of the flow, so the core's resize anchoring skips the
-            // grid. That anchoring scrolls by the distance from the offset
-            // it last heard. The host also clamps the offset when the
-            // viewport grows, so the scroll can push the grid past its
-            // start. The host's clamp alone keeps the offset in range.
+            // grid. That anchoring sends a relative scroll from the offset
+            // it last heard, which can land after the clamp above and push
+            // the grid past its start.
             view()
                 .absolute()
                 .left(px(0.0))
