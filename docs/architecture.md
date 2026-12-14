@@ -97,4 +97,4 @@ At a release, its version PR adds its entry to `RELEASES`, and `scripts/compat-e
 
 1. Update the data table or check in `crates/howl-checks/src/`.
 2. Update this document in the same commit.
-3. Run the workspace gate: `cargo fmt --all --check`, `cargo clippy -q -j 4 --workspace --all-targets -- -D warnings`, and `cargo test -q -j 4 --workspace`.
+3. Run the workspace gate, `scripts/gate.sh`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -j 8 -- -D warnings` on the host and with `--target` for Windows, iOS and Android, and every test `cargo test --workspace` runs.

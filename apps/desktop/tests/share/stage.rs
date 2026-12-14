@@ -170,6 +170,111 @@ fn people_fill_the_available_stage_on_join_resize_and_leave() {
     }
 }
 
+/// The people viewport's offset as the macOS and Windows hosts keep it:
+/// moved by the core's scrolls, and pulled back only when the content
+/// size changes, not when the frame does. The headless screen also pulls
+/// back on a frame, which would hide a missing clamp.
+#[derive(Default)]
+struct DesktopOffset {
+    y: f32,
+    frame: f32,
+    content: f32,
+}
+
+impl DesktopOffset {
+    fn end(&self) -> f32 {
+        (self.content - self.frame).max(0.)
+    }
+
+    fn apply(&mut self, id: u32, item: &MountItem) {
+        match item {
+            MountItem::Frame { id: at, frame } if *at == id => self.frame = frame.size.height.0,
+            MountItem::ScrollContent { id: at, size } if *at == id => {
+                self.content = size.height.0;
+                self.y = self.y.min(self.end());
+            }
+            MountItem::ScrollBy { id: at, dy, .. } if *at == id => self.y += dy.0,
+            MountItem::Command {
+                id: at,
+                command: nsh_core::Command::ScrollTo { y, .. },
+            } if *at == id => self.y = y.0.clamp(0., self.end()),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_taller_window_brings_the_scrolled_people_back_to_their_end() {
+    use crate::support::video::{FakeVideo, config};
+    use howl_client::ShareSource;
+    use std::sync::Mutex;
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    // The live notes above the people leave them less than a min-size
+    // window's height, so six people overflow.
+    let mut peers: Vec<Peer> = ["Amy", "Bob", "Cid"]
+        .iter()
+        .map(|name| {
+            let dir = dirs.path().join(name);
+            let video = FakeVideo::default();
+            Peer::sharing(&dir, addr, key, name, 0, video, ShareSource::Window(7))
+        })
+        .collect();
+    for name in ["Dee", "Eve"] {
+        peers.push(Peer::join(
+            &dirs.path().join(name),
+            addr,
+            key,
+            name,
+            0,
+            false,
+        ));
+    }
+    let mut app = start(config(dirs.path(), addr, key, &FakeVideo::default()));
+    until(&mut app, "everyone", |a| {
+        a.screen().count("id:member-card").unwrap() == 6
+    });
+    crate::support::drive::open_chat(&mut app);
+    let wide = theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET;
+    let short = theme::WINDOW_MIN_HEIGHT;
+    app.set_viewport(size(px(wide), px(short))).unwrap();
+    app.settle();
+    let (_, _, width, room) = place(&app, "id:people-viewport");
+    let grid = place(&app, "id:people").3;
+    let overflow = grid - room;
+    assert!(overflow > 2., "the people overflow: {grid} in {room}");
+    app.scroll("id:people-viewport", px(grid)).unwrap();
+    app.settle();
+    let id = app.screen().id("id:people-viewport").unwrap();
+    let host = Arc::new(Mutex::new(DesktopOffset {
+        y: overflow,
+        frame: room,
+        content: grid,
+    }));
+    let seen = host.clone();
+    app.observe(move |_, batch| {
+        let mut host = seen.lock().unwrap();
+        for item in &batch.items {
+            host.apply(id, item);
+        }
+    });
+    let growth = (overflow / 2.).floor();
+    app.set_viewport(size(px(wide), px(short + growth)))
+        .unwrap();
+    app.settle();
+    let (_, top, w, taller) = place(&app, "id:people-viewport");
+    assert_eq!((w, taller), (width, room + growth), "only the height grows");
+    assert_eq!(
+        place(&app, "id:people").3,
+        grid,
+        "the grid keeps its height"
+    );
+    let host = host.lock().unwrap();
+    assert_eq!(host.y, host.end(), "the offset at the new end");
+    let (_, last, _, h) = place(&app, "id:member-card >> nth=5");
+    assert_eq!(last + h, top + taller, "no space under the last row");
+}
+
 #[test]
 fn the_card_the_dock_and_the_audio_settings_in_a_call() {
     let (addr, key) = server();

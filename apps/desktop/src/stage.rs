@@ -206,8 +206,10 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
     let scroller = element_ref();
     let offset = stored(px(0.0));
     let extent = Cell::new(px(0.0));
-    // The host can clamp the offset when the viewport grows, before the
-    // grid catches up. Use an absolute end to avoid subtracting twice.
+    // The desktop hosts pull the offset back only when the content size
+    // changes. An overflowing grid keeps its height as the viewport grows,
+    // so the app clamps. An absolute target, because the host may already
+    // have clamped before the grid catches up.
     effect(move || {
         let end = (px(grid.get().height) - viewport.get().height).max(px(0.0));
         if extent.replace(end) > end {
@@ -249,8 +251,15 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
         })
         .test_id("people-viewport")
         .child(
+            // Out of the flow, so the core's resize anchoring skips the
+            // grid. That anchoring sends a relative scroll from the offset
+            // it last heard, which can land after the clamp above and push
+            // the grid past its start.
             view()
-                .relative()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .right(px(0.0))
                 .h(move || px(grid.get().height))
                 .element_ref(&at)
                 .test_id("people")
