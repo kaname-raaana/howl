@@ -16,6 +16,16 @@ use crate::look::{self, floating};
 use crate::parts::{Typeset, avatar, fluent, icon, tip};
 use crate::state::{Page, State};
 
+/// Whether the tour's step that points at settings shows: once online,
+/// before settings open, with nothing over the window.
+pub fn guided(state: State) -> bool {
+    state.guide.settings()
+        && state.live.phase().connected()
+        && !state.settings_open.get()
+        && !state.inbox_open.get()
+        && state.live.viewed().is_none()
+}
+
 pub fn dock(state: State) -> View {
     let at = element_ref();
     let trigger = element_ref();

@@ -172,7 +172,11 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
                                     },
                                 )),
                         ),
-                ),
+                )
+                .child(when(
+                    move || state.guide.settings(),
+                    move || state.guide.room(),
+                )),
         )
         .child(state.guide.tour(
             Layout::Desktop,

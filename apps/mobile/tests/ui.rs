@@ -310,10 +310,14 @@ struct Item {
     disabled: bool,
 }
 
-/// The items of each system menu as the app last gave them, by the
-/// native view that shows the menu.
+/// The items and the words of each system menu as the app last gave
+/// them, by the native view that shows the menu and the prop's name.
+/// The words are the native button's: the one element screen readers
+/// reach on the key.
 #[derive(Clone, Default)]
-struct Menus(Arc<Mutex<std::collections::HashMap<nsh_core::NodeId, nsh_core::JsonValue>>>);
+struct Menus(
+    Arc<Mutex<std::collections::HashMap<(nsh_core::NodeId, &'static str), nsh_core::JsonValue>>>,
+);
 
 impl Menus {
     /// Starts keeping the menus `app` gives from now on.
@@ -326,32 +330,51 @@ impl Menus {
                     continue;
                 };
                 for (name, value) in props {
-                    if &**name == "items" {
-                        let mut kept = kept.lock().unwrap();
-                        match value {
-                            Some(v) => kept.insert(*id, v.clone()),
-                            None => kept.remove(id),
-                        };
-                    }
+                    let Some(name) = ["items", "accessibilityLabel"]
+                        .into_iter()
+                        .find(|n| *n == &**name)
+                    else {
+                        continue;
+                    };
+                    let mut kept = kept.lock().unwrap();
+                    match value {
+                        Some(v) => kept.insert((*id, name), v.clone()),
+                        None => kept.remove(&(*id, name)),
+                    };
                 }
             }
         });
         menus
     }
 
-    /// The items of the menu of the menu key `selector` names.
-    fn of(&self, app: &Headless, selector: &str) -> Vec<Item> {
-        let Ok(at) = app.screen().id(selector) else {
-            return Vec::new();
-        };
+    /// The prop `name` of the native view of the menu key `selector`
+    /// names.
+    fn prop(
+        &self,
+        app: &Headless,
+        selector: &str,
+        name: &'static str,
+    ) -> Option<nsh_core::JsonValue> {
+        let at = app.screen().id(selector).ok()?;
         let nodes = app.screen().layout_nodes();
         let native = nodes
             .iter()
-            .find(|n| n.parent == at && n.kind == nsh_core::ViewKind::Native);
-        let kept = self.0.lock().unwrap();
+            .find(|n| n.parent == at && n.kind == nsh_core::ViewKind::Native)?;
+        self.0.lock().unwrap().get(&(native.id, name)).cloned()
+    }
+
+    /// What screen readers say for the menu key `selector` names.
+    fn label(&self, app: &Headless, selector: &str) -> Option<String> {
+        self.prop(app, selector, "accessibilityLabel")?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// The items of the menu of the menu key `selector` names.
+    fn of(&self, app: &Headless, selector: &str) -> Vec<Item> {
         let mut out = Vec::new();
-        if let Some(items) = native.and_then(|n| kept.get(&n.id)) {
-            flatten(items, "", &mut out);
+        if let Some(items) = self.prop(app, selector, "items") {
+            flatten(&items, "", &mut out);
         }
         out
     }
@@ -420,6 +443,8 @@ fn place(app: &Headless, selector: &str) -> (f32, f32, f32, f32) {
     (b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)
 }
 
+/// The guide points to `selector`, and its buttons leave every control
+/// pressable.
 fn points_to(app: &Headless, selector: &str) {
     let (x, y, _, _) = place(app, "id:guide-cursor");
     let (left, top, w, h) = place(app, selector);
@@ -427,6 +452,94 @@ fn points_to(app: &Headless, selector: &str) {
         (left..left + w).contains(&x) && (top..top + h).contains(&y),
         "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
     );
+    guide_clear(app);
+}
+
+/// Fails when a guide button covers a control: a view that takes presses
+/// itself, in the view that holds the guide, where it shows. The tour must
+/// leave every control pressable.
+fn guide_clear(app: &Headless) {
+    let screen = app.screen();
+    let nodes = screen.layout_nodes();
+    let Some(host) = (nodes.iter())
+        .find(|n| n.test_id.as_deref() == Some("guide"))
+        .map(|n| n.parent)
+    else {
+        return;
+    };
+    let under = |mut id, root| loop {
+        if id == root {
+            return true;
+        }
+        match nodes.iter().find(|n| n.id == id) {
+            Some(n) => id = n.parent,
+            None => return false,
+        }
+    };
+    let overlap = |a: Bounds<Points>, b: Bounds<Points>| {
+        !b.is_empty()
+            && a.origin.x.0 < b.origin.x.0 + b.size.width.0
+            && b.origin.x.0 < a.origin.x.0 + a.size.width.0
+            && a.origin.y.0 < b.origin.y.0 + b.size.height.0
+            && b.origin.y.0 < a.origin.y.0 + a.size.height.0
+    };
+    // What a scroll view or a clipping view around a view hides of it
+    // takes no press.
+    let shown = |n: &nsh_testing::LayoutNode| {
+        let mut bounds = n.bounds;
+        let mut at = n.parent;
+        while let Some(p) = nodes.iter().find(|p| p.id == at) {
+            if p.scroll.is_some() || p.clips {
+                bounds = bounds.intersect(&p.bounds);
+            }
+            at = p.parent;
+        }
+        bounds
+    };
+    let buttons = (nodes.iter())
+        .filter(|n| matches!(n.test_id.as_deref(), Some("guide-skip" | "guide-next")));
+    let covered: Vec<_> = buttons
+        .flat_map(|button| {
+            (nodes.iter())
+                .filter(|n| {
+                    !n.hidden
+                        && under(n.id, host)
+                        && !under(n.id, button.id)
+                        && overlap(button.bounds, shown(n))
+                        && screen.press_target(&format!("view:{}", n.id)) == Ok(Some(n.id))
+                })
+                .map(|n| (button.test_id.clone(), n.test_id.clone(), shown(n)))
+        })
+        .collect();
+    assert!(
+        covered.is_empty(),
+        "the guide covers controls: {covered:#?}"
+    );
+}
+
+/// Taps the watch badge `badge` on the channel list. The call's float
+/// starts in the top right corner, over the first rows' badges, so the
+/// user drags it to the bottom left corner first when it covers the badge.
+fn watch_from_list(app: &mut Headless, badge: &str) {
+    let selector = format!("role:button[{badge}]");
+    let covers = |a: &Headless| {
+        a.count("id:float") == 1 && {
+            let (x, y, w, h) = place(a, "id:float");
+            let (left, top, cw, ch) = place(a, &selector);
+            x < left + cw && left < x + w && y < top + ch && top < y + h
+        }
+    };
+    if covers(app) {
+        let (_, _, width, height) = place(app, "id:page-home");
+        app.drag(
+            "id:float",
+            Point::new(px(-width / 2.0), px(height / 2.0)),
+            DragOptions::default(),
+        )
+        .unwrap();
+        until(app, "the float clear of the badge", |a| !covers(a));
+    }
+    app.tap(&selector);
 }
 
 /// A photo as the system's picker gives it: a small real PNG.
@@ -1960,6 +2073,9 @@ fn invite_links(app: &mut Headless, menus: &Menus, os: Os) {
     until(app, "this user's own link alone", |a| {
         a.count("id:invite-row") == 1 && a.count("label:成员邀请，14 天后过期") == 1
     });
+    if os == Os::Ios {
+        under_ios_bar(app, "id:invite-row");
+    }
     app.press("role:button[撤销，成员邀请，14 天后过期]")
         .unwrap();
     until(app, "no link left", |a| {
@@ -2321,7 +2437,7 @@ fn a_watched_share_that_ends_returns_home_and_says_whose() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| {
             a.count("id:share-view") == 1 && video.decoded() > 0
         });
@@ -2359,7 +2475,7 @@ fn a_watch_from_the_list_shows_its_tile_in_full() {
             to_channels(&mut app);
             let badge = format!("观看{who}的窗口");
             until(&mut app, "the badge", |a| named(a, &badge).is_some());
-            app.press(&format!("role:button[{badge}]")).unwrap();
+            watch_from_list(&mut app, &badge);
             until(&mut app, "the watched tile in full view", |a| {
                 let screen = a.screen();
                 let watched = screen.accessibility(Some("id:share-view")).unwrap();
@@ -2383,7 +2499,7 @@ fn a_watch_shows_its_sharer_under_the_picture() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         let face = |a: &Headless, around: &str| {
             a.screen()
                 .count(&format!("id:{around} >> id:screen-face"))
@@ -2423,7 +2539,7 @@ fn the_watch_keys_pause_step_back_and_go_live() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| {
             a.count("id:share-view") == 1 && video.decoded() > 0
         });
@@ -2486,7 +2602,7 @@ fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
     until(&mut app, "the badge", |a| {
         named(a, "观看老许的窗口").is_some()
     });
-    app.tap("role:button[观看老许的窗口]");
+    watch_from_list(&mut app, "观看老许的窗口");
     until(&mut app, "the share", |a| {
         a.count("id:share-view") == 1 && video.decoded() > 0
     });
@@ -2524,7 +2640,7 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| a.count("id:share-view") == 1);
         app.tap("id:share-view");
         app.wait_id("id:page-watch");
@@ -3302,8 +3418,7 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
         app.tap("id:dock-me");
         app.wait_id("id:me-voice");
         if os == Os::Ios {
-            let (screen, ..) = page_top(&app, "id:page-me", IOS_BAR);
-            report_ios_bar(&mut app, screen);
+            under_ios_bar(&mut app, "id:page-me");
         }
         assert_eq!(app.count("id:guide-cursor"), 1);
         points_to(&app, "id:me-voice");
@@ -3319,11 +3434,11 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
             let selector = format!("id:page-me-{page}");
             app.wait_id(&selector);
             if os == Os::Ios {
-                let (screen, ..) = page_top(&app, &selector, IOS_BAR);
-                report_ios_bar(&mut app, screen);
+                under_ios_bar(&mut app, &selector);
             }
             assert_eq!(place(&app, "id:guide-veil"), veil);
             assert_eq!(app.count("id:guide-cursor"), 1, "{os:?}: {page}");
+            guide_clear(&app);
             if page == "voice" {
                 points_to(&app, "role:radio[语音激活]");
                 app.tap("role:switch[降噪]");
@@ -3427,6 +3542,7 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
             (480.0, 320.0, 184.0, 24.0, 48.0),
             (630.0, 360.0, 210.0, 12.0, 0.0),
             (640.0, 360.0, 210.0, 0.0, 0.0),
+            (640.0, 360.0, 210.0, 24.0, 0.0),
             (812.0, 375.0, 210.0, 0.0, 44.0),
             (375.0, 667.0, 300.0, 20.0, 0.0),
         ] {
@@ -3444,6 +3560,7 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
                 "跳过引导"
             };
             assert!(named(&app, skip).is_some());
+            guide_clear(&app);
             let buttons = ["id:guide-skip", "id:guide-next", "id:hide-keyboard"];
             for (i, button) in buttons.iter().enumerate() {
                 let (x, y, w, h) = place(&app, button);
@@ -3466,6 +3583,135 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
                 }
             }
         }
+    });
+}
+
+/// A phone's size and the system's insets on it, in points.
+#[derive(Clone, Copy, Debug)]
+struct Phone {
+    width: f32,
+    height: f32,
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+    keyboard: f32,
+}
+
+impl Phone {
+    const fn upright(width: f32, height: f32, top: f32, keyboard: f32) -> Self {
+        Phone {
+            width,
+            height,
+            top,
+            bottom: 0.0,
+            left: 0.0,
+            right: 0.0,
+            keyboard,
+        }
+    }
+
+    fn apply(self, app: &mut Headless) {
+        app.set_viewport(size(px(self.width), px(self.height)))
+            .unwrap();
+        app.set_environment("the phone's insets", |e| {
+            e.safe_area.top = px(self.top);
+            e.safe_area.bottom = px(self.bottom);
+            e.safe_area.left = px(self.left);
+            e.safe_area.right = px(self.right);
+            e.keyboard_height = px(self.keyboard);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn first_launch_manual_address_keeps_guide_buttons_clear_of_the_form() {
+    both_os(|os, dir| {
+        let mut app = start(os, &dir.join("me"));
+        app.wait_id("id:name");
+        app.type_text("id:name", "小满").unwrap();
+        app.type_text("id:invite", "voice.example.org").unwrap();
+        app.wait_id("id:key");
+        for phone in [
+            Phone::upright(390.0, 844.0, 47.0, 336.0),
+            Phone::upright(393.0, 852.0, 59.0, 336.0),
+            Phone::upright(375.0, 812.0, 50.0, 336.0),
+            Phone::upright(320.0, 568.0, 20.0, 0.0),
+            Phone::upright(360.0, 640.0, 24.0, 0.0),
+        ] {
+            phone.apply(&mut app);
+            app.type_text("id:invite", "voice.example.org").unwrap();
+            app.wait_id("id:guide-skip");
+            guide_clear(&app);
+            app.type_text("id:key", "abc").unwrap();
+            app.wait_id("id:guide-skip");
+            guide_clear(&app);
+        }
+    });
+}
+
+#[test]
+fn first_launch_tour_keeps_guide_buttons_clear_on_small_and_turned_phones() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        let first = if os == Os::Ios {
+            Phone::upright(390.0, 844.0, 0.0, 0.0)
+        } else {
+            Phone::upright(412.0, 915.0, 0.0, 0.0)
+        };
+        // `focus`, when given, shows above the guide's buttons.
+        let check = |app: &mut Headless, focus: Option<&str>| {
+            for phone in [
+                Phone {
+                    bottom: 24.0,
+                    ..Phone::upright(360.0, 640.0, 24.0, 0.0)
+                },
+                Phone::upright(320.0, 568.0, 20.0, 0.0),
+                Phone {
+                    bottom: 21.0,
+                    left: 47.0,
+                    right: 47.0,
+                    ..Phone::upright(844.0, 390.0, 0.0, 0.0)
+                },
+                Phone::upright(640.0, 360.0, 24.0, 0.0),
+                Phone {
+                    left: 32.0,
+                    right: 48.0,
+                    ..Phone::upright(915.0, 412.0, 0.0, 0.0)
+                },
+            ] {
+                phone.apply(app);
+                app.wait_id("id:guide-skip");
+                guide_clear(app);
+                if let Some(focus) = focus {
+                    let (_, top, _, height) = place(app, focus);
+                    let (_, skip, _, _) = place(app, "id:guide-skip");
+                    assert!(top + height <= skip, "{os:?} {phone:?}: {focus} hidden");
+                }
+            }
+            first.apply(app);
+        };
+        app.wait_id("id:guide-veil");
+        check(&mut app, None);
+        app.tap("id:dock-me");
+        app.wait_id("id:me-voice");
+        check(&mut app, Some("id:me-voice"));
+        app.tap("id:me-voice");
+        for page in [
+            "voice",
+            "notifications",
+            "look",
+            "identity",
+            "language",
+            "update",
+        ] {
+            app.wait_id(&format!("id:page-me-{page}"));
+            check(&mut app, None);
+            app.tap("id:guide-next");
+        }
+        app.wait_gone("id:guide-veil");
     });
 }
 
@@ -3826,7 +4072,7 @@ fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| a.count("id:share-view") == 1);
         // Full page: the chat under the tile is out of sight.
         app.tap("id:share-view");
@@ -4001,7 +4247,7 @@ fn a_note_for_a_reconnecting_server_opens_nothing_once_the_user_went_back() {
             named(a, "观看老许的窗口").is_some() && xu.sees_muted("林舟") == Some(false)
         });
         // The watch opens its room, which takes the call.
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share, with the microphone in 杭州", |a| {
             a.count("id:share-view") == 1 && xu.sees_muted("林舟") == Some(false)
         });
@@ -5115,7 +5361,7 @@ fn a_reconnecting_user_still_opens_their_channel() {
 /// while nothing is scheduled.
 fn next_due(app: &Headless) -> Option<std::time::Instant> {
     let (tx, rx) = std::sync::mpsc::channel();
-    (app.engine().control()).flush_until_due(move |_, due| {
+    (app.engine().control()).flush_until_due(move |_, due, _| {
         let _ = tx.send(due);
     });
     rx.recv_timeout(WAIT).unwrap()
@@ -6190,16 +6436,19 @@ fn the_audio_panel_opens_a_device_menu() {
         let following = format!("{row}，跟随系统（{default}）");
         until(&mut app, "the panel", |a| {
             named(a, "降噪").map(|n| n.role) == Some(Some(AccessibilityRole::Switch))
-                && named(a, &following).is_some()
+                && menus.label(a, menu) == Some(following.clone())
         });
         assert_eq!(
             named(&app, "回声消除").map(|n| (n.role, n.checked)),
             Some((Some(AccessibilityRole::Switch), Some(Checked::True))),
             "{os:?}"
         );
-        let apart = ["输入设备，跟随系统（mic）", "输出设备，跟随系统（speaker）"];
-        for name in apart {
-            let shown = named(&app, name).is_some();
+        let apart = [
+            ("id:input-device", "输入设备，跟随系统（mic）"),
+            ("id:output-device", "输出设备，跟随系统（speaker）"),
+        ];
+        for (key, name) in apart {
+            let shown = menus.label(&app, key).as_deref() == Some(name);
             assert_eq!(shown, os == Os::Ios, "{os:?}: {name}");
         }
         let items = menus.of(&app, menu);
@@ -6214,7 +6463,8 @@ fn the_audio_panel_opens_a_device_menu() {
         let chosen = items.iter().find(|i| i.label == other).unwrap();
         choose(&mut app, menu, &chosen.id.clone());
         until(&mut app, "the choice", |a| {
-            named(a, &format!("{row}，{other}")).is_some() && checked(&menus.of(a, menu)) == [other]
+            menus.label(a, menu) == Some(format!("{row}，{other}"))
+                && checked(&menus.of(a, menu)) == [other]
         });
         let chosen = |cancel_echo| Choice {
             input: devices.0.clone(),
@@ -6962,7 +7212,7 @@ fn the_float_keeps_the_calls_watch_while_another_server_shows() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the watch", |a| a.count("id:share-view") == 1);
         let picture = |a: &Headless| {
             let float = a.screen().accessibility(Some("id:float")).ok().flatten();
@@ -7080,9 +7330,11 @@ fn page_top(
     (screen, fill.bounds.origin.y.0 - top, under)
 }
 
-/// What iOS's host reports for a page under a clear bar: its top inset
-/// is the bar's bottom.
-fn report_ios_bar(app: &mut Headless, screen: nsh_core::NodeId) {
+/// What iOS's host reports for the page around `inside` under a clear
+/// bar: its top inset is the bar's bottom. The headless engine reports
+/// none, so without it the page's first rows start under the bar's items.
+fn under_ios_bar(app: &mut Headless, inside: &str) {
+    let (screen, ..) = page_top(app, inside, IOS_BAR);
     let insets = nsh_core::EventPayload::Map(vec![
         ("top", PayloadValue::Number(f64::from(IOS_BAR))),
         ("right", PayloadValue::Number(0.0)),
@@ -7120,8 +7372,7 @@ fn a_pushed_page_runs_its_fill_under_the_ios_bar() {
         };
         let check = |app: &mut Headless, inside: &str| {
             if os == Os::Ios {
-                let (screen, _, _) = page_top(app, inside, bar);
-                report_ios_bar(app, screen);
+                under_ios_bar(app, inside);
             }
             let (_, top, under) = page_top(app, inside, bar);
             assert_eq!(top, fill_top, "{os:?} {inside}: the fill's top");

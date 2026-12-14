@@ -54,7 +54,12 @@ pub fn page(state: State) -> impl IntoElement {
                                 .banner_update()
                                 .map(|u| update_banner(state, u))
                         }))
-                        .child(list(state)),
+                        .child(list(state))
+                        .child(crate::settings::guide_room(
+                            state,
+                            crate::state::Page::Root,
+                            move || crate::dock::room(state, crate::state::Page::Root),
+                        )),
                 ),
         )
         .child(crate::dock::dock(state))

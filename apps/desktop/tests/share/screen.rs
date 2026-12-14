@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::support::drive::{Driver, named, nodes, start, until};
+use crate::support::drive::{Driver, WAIT, named, nodes, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, stoppable_server};
 use howl_client::{ShareProblem, ShareSource};
@@ -156,7 +156,8 @@ fn a_pick_shares_until_stopped_within_the_channels_limit() {
         share_button(a) == Some(("共享屏幕".into(), Some(Checked::False), true))
             && named(a, "频道内的共享已满").is_some()
     });
-    assert_eq!(app.screen().count("id:start-share").unwrap(), 0, "full");
+    // It leaves as its exit animation ends.
+    app.wait_for_gone("id:start-share", WAIT).unwrap();
     drop(peers);
     until(&mut app, "the shares ended", usable);
     app.wait(Duration::from_millis(100)).unwrap();

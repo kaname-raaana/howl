@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use howl_client::{CallNotice, NewerStore, ShareNotice};
-use nsh_core::element::set_clipboard;
+use nsh_core::element::set_clipboard_text;
 use nsh_core::file_dialog::SaveDialog;
 use nsh_core::platform::{Lifecycle, NetworkKind};
 use nsh_core::prelude::*;
@@ -567,7 +567,7 @@ impl Live {
                 let link = invite_to_copy(&mut waiting, &block, shown.as_ref());
                 self.invite.set(waiting);
                 if let Some(link) = link {
-                    drop(set_clipboard(link));
+                    drop(set_clipboard_text(link));
                     shell.copied(server);
                 }
             }

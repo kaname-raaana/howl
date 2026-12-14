@@ -3,17 +3,85 @@
 use crate::support::drive::{Driver, engine, named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
+use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
 use nsh_core::Checked;
 use nsh_core::platform::Os;
+use nsh_core::prelude::{Bounds, Points, px, size};
 use nsh_core::time::Clock;
+use nsh_testing::Headless;
 use std::time::{Duration, SystemTime};
 
+/// The guide points to `selector`, and its buttons leave every control
+/// pressable.
 fn points_to(app: &Driver, selector: &str) {
     let (x, y, _, _) = place(app, "id:guide-cursor");
     let (left, top, w, h) = place(app, selector);
     assert!(
         (left..left + w).contains(&x) && (top..top + h).contains(&y),
         "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
+    );
+    guide_clear(app);
+}
+
+/// Fails when a guide button covers a control: a view that takes presses
+/// itself, in the view that holds the guide, where it shows. The tour must
+/// leave every control pressable.
+fn guide_clear(app: &Headless) {
+    let screen = app.screen();
+    let nodes = screen.layout_nodes();
+    let Some(host) = (nodes.iter())
+        .find(|n| n.test_id.as_deref() == Some("guide"))
+        .map(|n| n.parent)
+    else {
+        return;
+    };
+    let under = |mut id, root| loop {
+        if id == root {
+            return true;
+        }
+        match nodes.iter().find(|n| n.id == id) {
+            Some(n) => id = n.parent,
+            None => return false,
+        }
+    };
+    let overlap = |a: Bounds<Points>, b: Bounds<Points>| {
+        !b.is_empty()
+            && a.origin.x.0 < b.origin.x.0 + b.size.width.0
+            && b.origin.x.0 < a.origin.x.0 + a.size.width.0
+            && a.origin.y.0 < b.origin.y.0 + b.size.height.0
+            && b.origin.y.0 < a.origin.y.0 + a.size.height.0
+    };
+    // What a scroll view or a clipping view around a view hides of it
+    // takes no press.
+    let shown = |n: &nsh_testing::LayoutNode| {
+        let mut bounds = n.bounds;
+        let mut at = n.parent;
+        while let Some(p) = nodes.iter().find(|p| p.id == at) {
+            if p.scroll.is_some() || p.clips {
+                bounds = bounds.intersect(&p.bounds);
+            }
+            at = p.parent;
+        }
+        bounds
+    };
+    let buttons = (nodes.iter())
+        .filter(|n| matches!(n.test_id.as_deref(), Some("guide-skip" | "guide-next")));
+    let covered: Vec<_> = buttons
+        .flat_map(|button| {
+            (nodes.iter())
+                .filter(|n| {
+                    !n.hidden
+                        && under(n.id, host)
+                        && !under(n.id, button.id)
+                        && overlap(button.bounds, shown(n))
+                        && screen.press_target(&format!("view:{}", n.id)) == Ok(Some(n.id))
+                })
+                .map(|n| (button.test_id.clone(), n.test_id.clone(), shown(n)))
+        })
+        .collect();
+    assert!(
+        covered.is_empty(),
+        "the guide covers controls: {covered:#?}"
     );
 }
 
@@ -135,8 +203,9 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
     app.type_text("id:name", "林舟").unwrap();
     app.press("id:guide-next").unwrap();
     points_to(&app, "id:mute-row");
-    let (_, y, _, h) = place(&app, "id:guide-next");
-    assert!(y + h <= place(&app, "id:name-row").1);
+    let (x, _, w, _) = place(&app, "id:guide-next");
+    let (art, _, art_width, _) = place(&app, "id:welcome-art");
+    assert!(x >= art && x + w <= art + art_width);
     app.press("role:switch[加入时闭麦]").unwrap();
     until(&mut app, "muted before joining", |a| {
         named(a, "加入时闭麦").is_some_and(|n| n.checked == Some(Checked::True))
@@ -231,4 +300,107 @@ fn first_launch_skip_keeps_the_draft_and_does_not_repeat() {
     back.wait_id("id:name");
     assert_eq!(back.count("id:guide-skip"), 0);
     assert_eq!(back.count("id:guide-cursor"), 0);
+}
+
+/// One microphone and seven outputs, as a PC with a few headsets and
+/// screens lists them, so 语音 shows rows below its talk choice.
+struct Devices(Option<AudioEvent>);
+
+impl Devices {
+    fn new() -> Self {
+        let device = |uid: String, name: String, default| AudioDevice {
+            uid,
+            name: DeviceName::Given(name),
+            default,
+        };
+        Self(Some(AudioEvent::Devices {
+            inputs: vec![device("mic".into(), "麦克风".into(), true)],
+            outputs: (1..=7)
+                .map(|i| device(format!("out-{i}"), format!("扬声器 {i}"), i == 1))
+                .collect(),
+        }))
+    }
+}
+
+impl Media for Devices {
+    fn events(&mut self, report: &mut dyn FnMut(AudioEvent)) {
+        if let Some(devices) = self.0.take() {
+            report(devices);
+        }
+    }
+}
+
+/// Through the whole tour, at the window's smallest and its first size,
+/// the guide's buttons cover no control: each stays pressable.
+#[test]
+fn the_guide_leaves_every_control_pressable() {
+    use crate::support::drive::WAIT;
+    use howl_ui::theme;
+    let smallest = (
+        theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET,
+        theme::WINDOW_MIN_HEIGHT,
+    );
+    for (os, (width, height)) in [
+        (Os::MacOs, smallest),
+        (Os::Windows, (theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT)),
+    ] {
+        let dirs = tempfile::tempdir().unwrap();
+        let launch = |dir: &str, link: Option<&str>| {
+            let mut first = crate::support::first_launch(dirs.path().join(dir));
+            first.media = Some(Box::new(Devices::new()));
+            let config = engine(os, first);
+            let mut app = match link {
+                Some(link) => Driver::launch_with_link(config, link),
+                None => Driver::launch(config),
+            };
+            // The window opens at its own first size: the launch's viewport
+            // does not reach it.
+            app.wait_id("id:guide-cursor");
+            app.set_viewport(size(px(width), px(height))).unwrap();
+            app
+        };
+        let sized = |app: &Driver| {
+            assert_eq!(place(app, "id:guide"), (0.0, 0.0, width, height), "{os:?}");
+        };
+        let mut app = launch("new", None);
+        sized(&app);
+        points_to(&app, "id:name-row");
+        app.type_text("id:name", "林舟").unwrap();
+        app.wait_id("id:guide-next");
+        guide_clear(&app);
+        app.press("id:guide-next").unwrap();
+        points_to(&app, "id:paste");
+        drop(app);
+
+        let (addr, key) = server();
+        let link = Invite {
+            addr: addr.to_string(),
+            key,
+            token: Some(crate::support::invite(addr)),
+            channel: None,
+        }
+        .link();
+        let mut app = launch("me", Some(&link));
+        sized(&app);
+        app.type_text("id:name", "林舟").unwrap();
+        app.press("id:guide-next").unwrap();
+        points_to(&app, "id:mute-row");
+        app.press("role:button[保持开麦]").unwrap();
+        points_to(&app, "id:join");
+        app.press("id:join").unwrap();
+        app.wait_id("id:guide-veil");
+        sized(&app);
+        points_to(&app, "id:own");
+        app.press("id:settings").unwrap();
+        for page in ["语音", "通知", "外观", "身份", "通用"] {
+            app.wait_id(&format!("role:header[{page}]"));
+            app.wait_id("id:guide-next");
+            if page == "语音" {
+                app.wait_id("text:扬声器 7");
+            }
+            guide_clear(&app);
+            app.press("id:guide-next").unwrap();
+        }
+        app.wait_for_gone("id:guide-veil", WAIT).unwrap();
+    }
 }

@@ -132,10 +132,8 @@ fn device_row(state: State, input: bool) -> impl IntoElement {
                         });
                     }
                 })
-                // The row keeps the button's words for finding it.
                 .child(
                     row()
-                        .label(spoken)
                         .accessibility_elements_hidden(true)
                         .child(label(name, l.row_title).flex_1())
                         .child(
