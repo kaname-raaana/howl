@@ -2059,6 +2059,9 @@ fn invite_links(app: &mut Headless, menus: &Menus, os: Os) {
     until(app, "this user's own link alone", |a| {
         a.count("id:invite-row") == 1 && a.count("label:成员邀请，14 天后过期") == 1
     });
+    if os == Os::Ios {
+        under_ios_bar(app, "id:invite-row");
+    }
     app.press("role:button[撤销，成员邀请，14 天后过期]")
         .unwrap();
     until(app, "no link left", |a| {
@@ -3401,8 +3404,7 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
         app.tap("id:dock-me");
         app.wait_id("id:me-voice");
         if os == Os::Ios {
-            let (screen, ..) = page_top(&app, "id:page-me", IOS_BAR);
-            report_ios_bar(&mut app, screen);
+            under_ios_bar(&mut app, "id:page-me");
         }
         assert_eq!(app.count("id:guide-cursor"), 1);
         points_to(&app, "id:me-voice");
@@ -3418,8 +3420,7 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
             let selector = format!("id:page-me-{page}");
             app.wait_id(&selector);
             if os == Os::Ios {
-                let (screen, ..) = page_top(&app, &selector, IOS_BAR);
-                report_ios_bar(&mut app, screen);
+                under_ios_bar(&mut app, &selector);
             }
             assert_eq!(place(&app, "id:guide-veil"), veil);
             assert_eq!(app.count("id:guide-cursor"), 1, "{os:?}: {page}");
@@ -7185,9 +7186,11 @@ fn page_top(
     (screen, fill.bounds.origin.y.0 - top, under)
 }
 
-/// What iOS's host reports for a page under a clear bar: its top inset
-/// is the bar's bottom.
-fn report_ios_bar(app: &mut Headless, screen: nsh_core::NodeId) {
+/// What iOS's host reports for the page around `inside` under a clear
+/// bar: its top inset is the bar's bottom. The headless engine reports
+/// none, so without it the page's first rows start under the bar's items.
+fn under_ios_bar(app: &mut Headless, inside: &str) {
+    let (screen, ..) = page_top(app, inside, IOS_BAR);
     let insets = nsh_core::EventPayload::Map(vec![
         ("top", PayloadValue::Number(f64::from(IOS_BAR))),
         ("right", PayloadValue::Number(0.0)),
@@ -7225,8 +7228,7 @@ fn a_pushed_page_runs_its_fill_under_the_ios_bar() {
         };
         let check = |app: &mut Headless, inside: &str| {
             if os == Os::Ios {
-                let (screen, _, _) = page_top(app, inside, bar);
-                report_ios_bar(app, screen);
+                under_ios_bar(app, inside);
             }
             let (_, top, under) = page_top(app, inside, bar);
             assert_eq!(top, fill_top, "{os:?} {inside}: the fill's top");
