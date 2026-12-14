@@ -52,7 +52,7 @@ work=$root/target/package
 build_dir=$root/target/release-build
 # nsh builds the phone app in a workspace it writes here, with a lock of
 # its own.
-phone_lock=$root/apps/mobile/.nsh/rust/Cargo.lock
+phone_lock=$root/apps/mobile/.nsh/rust-describe/Cargo.lock
 mac_id=app.howl
 # The oldest macOS Howl.app runs on, for its binary and its Info.plist:
 # howl-video asks ScreenCaptureKit for SCShareableContent infoForFilter,
