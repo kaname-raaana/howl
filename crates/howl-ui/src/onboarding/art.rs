@@ -3,7 +3,7 @@ use std::cell::Cell;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
-use super::{Layout, Welcome};
+use super::{Layout, Target, Welcome};
 use crate::task::owned;
 use crate::theme::{self, colors};
 
@@ -186,6 +186,7 @@ impl Welcome {
                 .w_full()
                 .items_center()
                 .justify_center()
+                .map(self.guide.anchor(Target::Art))
                 .on_layout(move |b: &Bounds<Points>| {
                     width.set(
                         (b.size.width.0 * 0.73)

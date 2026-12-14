@@ -42,6 +42,9 @@ pub enum Target {
     General,
     Language,
     Update,
+    /// The welcome's artwork, or the row that stands in for it: room
+    /// that holds no control.
+    Art,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -294,6 +297,20 @@ impl Welcome {
                 _ => None,
             },
         })
+    }
+
+    /// The guide's room on a welcome too short for the artwork: one row of
+    /// its own above the form, so the guide's buttons cover no field.
+    pub fn guide_room(self) -> impl IntoElement {
+        when(
+            move || self.step().is_some(),
+            move || {
+                view()
+                    .flex_none()
+                    .h(px(theme::PHONE.touch + theme::SPACE_6 * 2.0))
+                    .map(self.guide.anchor(Target::Art))
+            },
+        )
     }
 
     pub fn tour(self, layout: Layout) -> impl IntoElement {

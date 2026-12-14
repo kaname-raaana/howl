@@ -443,12 +443,63 @@ fn place(app: &Headless, selector: &str) -> (f32, f32, f32, f32) {
     (b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0)
 }
 
+/// The guide points to `selector`, and its buttons leave every control
+/// pressable.
 fn points_to(app: &Headless, selector: &str) {
     let (x, y, _, _) = place(app, "id:guide-cursor");
     let (left, top, w, h) = place(app, selector);
     assert!(
         (left..left + w).contains(&x) && (top..top + h).contains(&y),
         "{selector}: ({x}, {y}) outside ({left}, {top}, {w}, {h})"
+    );
+    guide_clear(app);
+}
+
+/// Fails when a guide button covers a control: a view that takes presses
+/// itself, in the view that holds the guide. The tour must leave every
+/// control pressable.
+fn guide_clear(app: &Headless) {
+    let screen = app.screen();
+    let nodes = screen.layout_nodes();
+    let Some(host) = (nodes.iter())
+        .find(|n| n.test_id.as_deref() == Some("guide"))
+        .map(|n| n.parent)
+    else {
+        return;
+    };
+    let under = |mut id, root| loop {
+        if id == root {
+            return true;
+        }
+        match nodes.iter().find(|n| n.id == id) {
+            Some(n) => id = n.parent,
+            None => return false,
+        }
+    };
+    let overlap = |a: Bounds<Points>, b: Bounds<Points>| {
+        a.origin.x.0 < b.origin.x.0 + b.size.width.0
+            && b.origin.x.0 < a.origin.x.0 + a.size.width.0
+            && a.origin.y.0 < b.origin.y.0 + b.size.height.0
+            && b.origin.y.0 < a.origin.y.0 + a.size.height.0
+    };
+    let buttons = (nodes.iter())
+        .filter(|n| matches!(n.test_id.as_deref(), Some("guide-skip" | "guide-next")));
+    let covered: Vec<_> = buttons
+        .flat_map(|button| {
+            (nodes.iter())
+                .filter(|n| {
+                    !n.hidden
+                        && under(n.id, host)
+                        && !under(n.id, button.id)
+                        && overlap(button.bounds, n.bounds)
+                        && screen.press_target(&format!("view:{}", n.id)) == Ok(Some(n.id))
+                })
+                .map(|n| (button.test_id.clone(), n.test_id.clone(), n.bounds))
+        })
+        .collect();
+    assert!(
+        covered.is_empty(),
+        "the guide covers controls: {covered:#?}"
     );
 }
 
@@ -3347,6 +3398,7 @@ fn first_launch_tour_follows_the_real_settings_and_stops_after_done() {
             }
             assert_eq!(place(&app, "id:guide-veil"), veil);
             assert_eq!(app.count("id:guide-cursor"), 1, "{os:?}: {page}");
+            guide_clear(&app);
             if page == "voice" {
                 points_to(&app, "role:radio[语音激活]");
                 app.tap("role:switch[降噪]");
@@ -3467,6 +3519,7 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
                 "跳过引导"
             };
             assert!(named(&app, skip).is_some());
+            guide_clear(&app);
             let buttons = ["id:guide-skip", "id:guide-next", "id:hide-keyboard"];
             for (i, button) in buttons.iter().enumerate() {
                 let (x, y, w, h) = place(&app, button);

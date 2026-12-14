@@ -92,13 +92,16 @@ pub fn page(state: State) -> impl IntoElement {
     let content = view()
         .min_h(move || px(available()))
         .pt(move || if stacked() { px(0.0) } else { safe_area().top })
-        .child(when(stacked, move || {
-            welcome
-                .artwork()
-                .min_h(move || px(safe_area().top.0 + PHONE.welcome_art))
-                .pt_safe_area()
-                .pb(px(theme::SPACE_12))
-        }))
+        .child(
+            when(stacked, move || {
+                welcome
+                    .artwork()
+                    .min_h(move || px(safe_area().top.0 + PHONE.welcome_art))
+                    .pt_safe_area()
+                    .pb(px(theme::SPACE_12))
+            })
+            .otherwise(move || when(move || !split(), move || welcome.guide_room())),
+        )
         .child(panel);
     view()
         .flex_1()
