@@ -13,7 +13,7 @@ mkdir -p "$logs"
 
 now() { perl -MTime::HiRes=time -e 'printf "%.1f\n", time'; }
 
-clippy() { cargo clippy --locked --workspace -j "$jobs" "$@"; }
+clippy() { cargo clippy --locked --workspace --all-targets -j "$jobs" "$@" -- -D warnings; }
 
 # CMake, which builds libopus for Android, finds the NDK only through
 # ANDROID_NDK_HOME. The NDK ships x86_64 host tools for macOS and Linux
@@ -72,8 +72,8 @@ tests() {
 run_step() {
     case $1 in
         fmt) cargo fmt --all --check ;;
-        clippy) clippy --all-targets ;;
-        windows) clippy --all-targets --target x86_64-pc-windows-gnu ;;
+        clippy) clippy ;;
+        windows) clippy --target x86_64-pc-windows-gnu ;;
         ios) clippy --target aarch64-apple-ios-sim ;;
         android) android ;;
         test) tests ;;
