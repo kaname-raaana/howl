@@ -37,8 +37,9 @@ const WAIT: Duration = Duration::from_secs(10);
 /// What the microphone hook gives: the system's answer, when it comes.
 type MicAsk = std::pin::Pin<Box<dyn std::future::Future<Output = howl_mobile::MicAnswer>>>;
 
-/// One app at a time: `configure`, the camera and microphone hooks and the
-/// app's core are per process.
+/// One app at a time: `configure` and the camera and microphone hooks are
+/// per process. The app's core is per thread (`thread_local!` in howl-ui),
+/// so it stays with the thread that launched the app.
 static ONE_APP: Mutex<()> = Mutex::new(());
 
 /// Set in the process a test runs alone in.
@@ -599,8 +600,12 @@ impl DriveExt for Headless {
 
 /// Holds the process's one app for the calling test. A test that runs
 /// beside others runs again alone, in a process of its own, so the tests
-/// run side by side; `None` means it passed there. A test in that process,
-/// or one run on the main thread (`--test-threads=1`), takes the lock.
+/// run side by side; `None` means it passed there. libtest names each
+/// test's thread after the test, also with `--test-threads=1`, so every
+/// test starts that process. A test in that process takes the lock, as
+/// does one on a thread named `main`, where libtest runs a test when it
+/// cannot start a thread. The parent prints the child's log, so libtest
+/// shows it on a failure or with `--nocapture`.
 fn own_app() -> Option<std::sync::MutexGuard<'static, ()>> {
     let current = std::thread::current();
     match current.name() {
@@ -611,10 +616,11 @@ fn own_app() -> Option<std::sync::MutexGuard<'static, ()>> {
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            print!("{log}");
             // A name the filter missed would pass with no test run.
             assert!(
                 out.status.success() && log.contains("test result: ok. 1 passed"),
-                "{name}, alone:\n{log}"
+                "{name} failed alone; its log is above"
             );
             None
         }
