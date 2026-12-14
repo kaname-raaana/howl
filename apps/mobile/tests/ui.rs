@@ -503,6 +503,31 @@ fn guide_clear(app: &Headless) {
     );
 }
 
+/// Taps the watch badge `badge` on the channel list. The call's float
+/// starts in the top right corner, over the first rows' badges, so the
+/// user drags it to the bottom left corner first when it covers the badge.
+fn watch_from_list(app: &mut Headless, badge: &str) {
+    let selector = format!("role:button[{badge}]");
+    let covers = |a: &Headless| {
+        a.count("id:float") == 1 && {
+            let (x, y, w, h) = place(a, "id:float");
+            let (left, top, cw, ch) = place(a, &selector);
+            x < left + cw && left < x + w && y < top + ch && top < y + h
+        }
+    };
+    if covers(app) {
+        let (_, _, width, height) = place(app, "id:page-home");
+        app.drag(
+            "id:float",
+            Point::new(px(-width / 2.0), px(height / 2.0)),
+            DragOptions::default(),
+        )
+        .unwrap();
+        until(app, "the float clear of the badge", |a| !covers(a));
+    }
+    app.tap(&selector);
+}
+
 /// A photo as the system's picker gives it: a small real PNG.
 fn photo() -> nsh_core::picker::PickedFile {
     let pixels =
@@ -2395,7 +2420,7 @@ fn a_watched_share_that_ends_returns_home_and_says_whose() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| {
             a.count("id:share-view") == 1 && video.decoded() > 0
         });
@@ -2433,7 +2458,7 @@ fn a_watch_from_the_list_shows_its_tile_in_full() {
             to_channels(&mut app);
             let badge = format!("观看{who}的窗口");
             until(&mut app, "the badge", |a| named(a, &badge).is_some());
-            app.press(&format!("role:button[{badge}]")).unwrap();
+            watch_from_list(&mut app, &badge);
             until(&mut app, "the watched tile in full view", |a| {
                 let screen = a.screen();
                 let watched = screen.accessibility(Some("id:share-view")).unwrap();
@@ -2457,7 +2482,7 @@ fn a_watch_shows_its_sharer_under_the_picture() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         let face = |a: &Headless, around: &str| {
             a.screen()
                 .count(&format!("id:{around} >> id:screen-face"))
@@ -2497,7 +2522,7 @@ fn the_watch_keys_pause_step_back_and_go_live() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| {
             a.count("id:share-view") == 1 && video.decoded() > 0
         });
@@ -2560,7 +2585,7 @@ fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
     until(&mut app, "the badge", |a| {
         named(a, "观看老许的窗口").is_some()
     });
-    app.tap("role:button[观看老许的窗口]");
+    watch_from_list(&mut app, "观看老许的窗口");
     until(&mut app, "the share", |a| {
         a.count("id:share-view") == 1 && video.decoded() > 0
     });
@@ -2598,7 +2623,7 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| a.count("id:share-view") == 1);
         app.tap("id:share-view");
         app.wait_id("id:page-watch");
@@ -3902,7 +3927,7 @@ fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| a.count("id:share-view") == 1);
         // Full page: the chat under the tile is out of sight.
         app.tap("id:share-view");
@@ -4077,7 +4102,7 @@ fn a_note_for_a_reconnecting_server_opens_nothing_once_the_user_went_back() {
             named(a, "观看老许的窗口").is_some() && xu.sees_muted("林舟") == Some(false)
         });
         // The watch opens its room, which takes the call.
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share, with the microphone in 杭州", |a| {
             a.count("id:share-view") == 1 && xu.sees_muted("林舟") == Some(false)
         });
@@ -7042,7 +7067,7 @@ fn the_float_keeps_the_calls_watch_while_another_server_shows() {
         until(&mut app, "the badge", |a| {
             named(a, "观看老许的窗口").is_some()
         });
-        app.tap("role:button[观看老许的窗口]");
+        watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the watch", |a| a.count("id:share-view") == 1);
         let picture = |a: &Headless| {
             let float = a.screen().accessibility(Some("id:float")).ok().flatten();
