@@ -229,8 +229,10 @@ test_tools() {
         rg -qxF "  $tool" "$tmp/err" || fail "the report does not name $tool: $(cat "$tmp/err")"
     done
     rg -qF "zig-" "$tmp/err" && fail "the report names a tool that is there"
-    # A machine with no Android tools: the report names each path.
-    HOME=$tmp ANDROID_HOME=$tmp/sdk JAVA_HOME=$tmp/jdk run check_tools android &&
+    # A machine with no Android tools: the report names each path. An empty
+    # ANDROID_NDK_HOME hides the caller's NDK, as package.sh treats empty
+    # as unset.
+    HOME=$tmp ANDROID_HOME=$tmp/sdk ANDROID_NDK_HOME= JAVA_HOME=$tmp/jdk run check_tools android &&
         fail "android passed without its tools"
     for tool in "$tmp/jdk/bin/java" "$tmp/sdk/ndk/<version>" "$tmp/sdk/build-tools/<version>/apksigner" \
         "$tmp/.howl-release/howl-release.p12"; do
