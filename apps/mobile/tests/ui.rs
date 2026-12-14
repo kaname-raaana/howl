@@ -310,10 +310,14 @@ struct Item {
     disabled: bool,
 }
 
-/// The items of each system menu as the app last gave them, by the
-/// native view that shows the menu.
+/// The items and the words of each system menu as the app last gave
+/// them, by the native view that shows the menu and the prop's name.
+/// The words are the native button's: the one element screen readers
+/// reach on the key.
 #[derive(Clone, Default)]
-struct Menus(Arc<Mutex<std::collections::HashMap<nsh_core::NodeId, nsh_core::JsonValue>>>);
+struct Menus(
+    Arc<Mutex<std::collections::HashMap<(nsh_core::NodeId, &'static str), nsh_core::JsonValue>>>,
+);
 
 impl Menus {
     /// Starts keeping the menus `app` gives from now on.
@@ -326,32 +330,51 @@ impl Menus {
                     continue;
                 };
                 for (name, value) in props {
-                    if &**name == "items" {
-                        let mut kept = kept.lock().unwrap();
-                        match value {
-                            Some(v) => kept.insert(*id, v.clone()),
-                            None => kept.remove(id),
-                        };
-                    }
+                    let Some(name) = ["items", "accessibilityLabel"]
+                        .into_iter()
+                        .find(|n| *n == &**name)
+                    else {
+                        continue;
+                    };
+                    let mut kept = kept.lock().unwrap();
+                    match value {
+                        Some(v) => kept.insert((*id, name), v.clone()),
+                        None => kept.remove(&(*id, name)),
+                    };
                 }
             }
         });
         menus
     }
 
-    /// The items of the menu of the menu key `selector` names.
-    fn of(&self, app: &Headless, selector: &str) -> Vec<Item> {
-        let Ok(at) = app.screen().id(selector) else {
-            return Vec::new();
-        };
+    /// The prop `name` of the native view of the menu key `selector`
+    /// names.
+    fn prop(
+        &self,
+        app: &Headless,
+        selector: &str,
+        name: &'static str,
+    ) -> Option<nsh_core::JsonValue> {
+        let at = app.screen().id(selector).ok()?;
         let nodes = app.screen().layout_nodes();
         let native = nodes
             .iter()
-            .find(|n| n.parent == at && n.kind == nsh_core::ViewKind::Native);
-        let kept = self.0.lock().unwrap();
+            .find(|n| n.parent == at && n.kind == nsh_core::ViewKind::Native)?;
+        self.0.lock().unwrap().get(&(native.id, name)).cloned()
+    }
+
+    /// What screen readers say for the menu key `selector` names.
+    fn label(&self, app: &Headless, selector: &str) -> Option<String> {
+        self.prop(app, selector, "accessibilityLabel")?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// The items of the menu of the menu key `selector` names.
+    fn of(&self, app: &Headless, selector: &str) -> Vec<Item> {
         let mut out = Vec::new();
-        if let Some(items) = native.and_then(|n| kept.get(&n.id)) {
-            flatten(items, "", &mut out);
+        if let Some(items) = self.prop(app, selector, "items") {
+            flatten(&items, "", &mut out);
         }
         out
     }
@@ -6190,16 +6213,19 @@ fn the_audio_panel_opens_a_device_menu() {
         let following = format!("{row}，跟随系统（{default}）");
         until(&mut app, "the panel", |a| {
             named(a, "降噪").map(|n| n.role) == Some(Some(AccessibilityRole::Switch))
-                && named(a, &following).is_some()
+                && menus.label(a, menu) == Some(following.clone())
         });
         assert_eq!(
             named(&app, "回声消除").map(|n| (n.role, n.checked)),
             Some((Some(AccessibilityRole::Switch), Some(Checked::True))),
             "{os:?}"
         );
-        let apart = ["输入设备，跟随系统（mic）", "输出设备，跟随系统（speaker）"];
-        for name in apart {
-            let shown = named(&app, name).is_some();
+        let apart = [
+            ("id:input-device", "输入设备，跟随系统（mic）"),
+            ("id:output-device", "输出设备，跟随系统（speaker）"),
+        ];
+        for (key, name) in apart {
+            let shown = menus.label(&app, key).as_deref() == Some(name);
             assert_eq!(shown, os == Os::Ios, "{os:?}: {name}");
         }
         let items = menus.of(&app, menu);
@@ -6214,7 +6240,8 @@ fn the_audio_panel_opens_a_device_menu() {
         let chosen = items.iter().find(|i| i.label == other).unwrap();
         choose(&mut app, menu, &chosen.id.clone());
         until(&mut app, "the choice", |a| {
-            named(a, &format!("{row}，{other}")).is_some() && checked(&menus.of(a, menu)) == [other]
+            menus.label(a, menu) == Some(format!("{row}，{other}"))
+                && checked(&menus.of(a, menu)) == [other]
         });
         let chosen = |cancel_echo| Choice {
             input: devices.0.clone(),
