@@ -37,8 +37,12 @@ const WAIT: Duration = Duration::from_secs(10);
 /// What the microphone hook gives: the system's answer, when it comes.
 type MicAsk = std::pin::Pin<Box<dyn std::future::Future<Output = howl_mobile::MicAnswer>>>;
 
-/// One app at a time: `configure` and the app's core are per process.
+/// One app at a time: `configure`, the camera and microphone hooks and the
+/// app's core are per process.
 static ONE_APP: Mutex<()> = Mutex::new(());
+
+/// Set in the process a test runs alone in.
+const ALONE: &str = "HOWL_UI_ALONE";
 
 #[derive(Clone, Debug)]
 struct Node {
@@ -593,12 +597,33 @@ impl DriveExt for Headless {
     }
 }
 
-fn lock_app() -> std::sync::MutexGuard<'static, ()> {
-    ONE_APP.lock().unwrap_or_else(|e| e.into_inner())
+/// Holds the process's one app for the calling test. A test that runs
+/// beside others runs again alone, in a process of its own, so the tests
+/// run side by side; `None` means it passed there. A test in that process,
+/// or one run on the main thread (`--test-threads=1`), takes the lock.
+fn own_app() -> Option<std::sync::MutexGuard<'static, ()>> {
+    let current = std::thread::current();
+    match current.name() {
+        Some(name) if name != "main" && std::env::var_os(ALONE).is_none() => {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--include-ignored", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            // A name the filter missed would pass with no test run.
+            assert!(
+                out.status.success() && log.contains("test result: ok. 1 passed"),
+                "{name}, alone:\n{log}"
+            );
+            None
+        }
+        _ => Some(ONE_APP.lock().unwrap_or_else(|e| e.into_inner())),
+    }
 }
 
 fn both_os(mut f: impl FnMut(Os, &std::path::Path)) {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     for os in [Os::Ios, Os::Android] {
         let dirs = tempfile::tempdir().unwrap();
         f(os, dirs.path());
@@ -2057,34 +2082,41 @@ fn share(app: &mut Headless, video: &FakeVideo, xu: &Peer) {
 }
 
 #[test]
-fn iphone_then_android() {
-    let _one = lock_app();
-    for os in [Os::Ios, Os::Android] {
-        let mut covered = flows(os);
-        newer_data(os);
-        covered.push(flows::NEWER_DATA);
-        language(os);
-        covered.push(flows::LANGUAGE);
-        check_update(os);
-        covered.push(flows::CHECK_UPDATE);
-        covered.sort_unstable();
-        // The phone has no windows, no tray and no login item. Once it
-        // drives one of these, this fails until the exception goes.
-        let desktop = [
-            flows::SHARE_QUALITY,
-            flows::POP_OUT,
-            flows::TRAY_MENU,
-            flows::KEEP_RUNNING,
-            flows::LAUNCH_AT_LOGIN,
-        ];
-        let mut all: Vec<_> = flows::FLOWS
-            .iter()
-            .copied()
-            .filter(|f| !desktop.contains(f))
-            .collect();
-        all.sort_unstable();
-        assert_eq!(covered, all, "{os:?} runs every flow");
-    }
+fn every_flow_on_an_iphone() {
+    every_flow(Os::Ios);
+}
+
+#[test]
+fn every_flow_on_an_android_phone() {
+    every_flow(Os::Android);
+}
+
+fn every_flow(os: Os) {
+    let Some(_one) = own_app() else { return };
+    let mut covered = flows(os);
+    newer_data(os);
+    covered.push(flows::NEWER_DATA);
+    language(os);
+    covered.push(flows::LANGUAGE);
+    check_update(os);
+    covered.push(flows::CHECK_UPDATE);
+    covered.sort_unstable();
+    // The phone has no windows, no tray and no login item. Once it
+    // drives one of these, this fails until the exception goes.
+    let desktop = [
+        flows::SHARE_QUALITY,
+        flows::POP_OUT,
+        flows::TRAY_MENU,
+        flows::KEEP_RUNNING,
+        flows::LAUNCH_AT_LOGIN,
+    ];
+    let mut all: Vec<_> = flows::FLOWS
+        .iter()
+        .copied()
+        .filter(|f| !desktop.contains(f))
+        .collect();
+    all.sort_unstable();
+    assert_eq!(covered, all, "{os:?} runs every flow");
 }
 
 /// A phone that cannot show a share marks the sharer with 直播, which is
@@ -2171,7 +2203,7 @@ fn the_threshold_meter_runs_only_while_it_shows() {
 /// 共享's menu has no 切换镜头, and 停止共享 stops it at once.
 #[test]
 fn a_phone_with_one_camera_offers_no_other_lens() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -2239,7 +2271,7 @@ fn a_server_s_own_avatar_shows_there_until_removed() {
 /// as wide as beside a short name.
 #[test]
 fn a_long_server_name_leaves_its_settings_row_usable() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (latin, chinese) = ("A".repeat(32), "杭".repeat(32));
     for os in [Os::Ios, Os::Android] {
         let mut face_width = None;
@@ -2438,7 +2470,7 @@ fn the_watch_keys_pause_step_back_and_go_live() {
 /// ends with the page, so nothing reads the page's state once it is gone.
 #[test]
 fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let _xu = Peer::sharing(&dirs.path().join("xu"), &link, "老许", 0);
@@ -2474,7 +2506,7 @@ fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
 /// orientations and status bar back.
 #[test]
 fn fullscreen_turns_the_watch_and_back_leaves_it() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     // ModalConfig::LANDSCAPE_LEFT | ModalConfig::LANDSCAPE_RIGHT.
     const LANDSCAPE: u8 = 4 | 8;
     for os in [Os::Ios, Os::Android] {
@@ -2612,7 +2644,7 @@ fn a_member_has_no_settings_and_an_away_server_offers_only_removal() {
 /// the app hides; a drop past the grace closes them as it shows.
 #[test]
 fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     // How long the app holds a dropped link.
     const GRACE: Duration = Duration::from_secs(1);
     let down = |a: &Headless| {
@@ -2670,7 +2702,7 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
 /// A launch invite previews its server and waits for 加入.
 #[test]
 fn a_launch_link_fills_the_first_launch_screen() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let dir = tempfile::tempdir().unwrap();
     for os in [Os::Ios, Os::Android] {
         let (hangzhou, _) = server("杭州");
@@ -2890,7 +2922,7 @@ fn the_microphone_moves_only_with_the_users_choice() {
 /// the call's server, not 我.
 #[test]
 fn first_connection_reads_connecting_while_dialing() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = silent.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -2990,7 +3022,7 @@ fn a_start_picks_no_server_for_the_microphone() {
 /// server name because the sheet did not edit the name.
 #[test]
 fn rejoining_a_saved_server_via_invite_keeps_its_own_name() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (hangzhou, hz_key) = server("杭州");
     let (weekend, wk_key) = server("周末车队");
     let hz = howl_ui::invite::Invite::parse(&hangzhou).unwrap();
@@ -3873,7 +3905,7 @@ fn shows_whole(app: &Headless, id: &str) -> bool {
 /// dock stands over it.
 #[test]
 fn ios_me_scrolls_its_last_row_clear_of_the_home_indicator() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let device = Device {
@@ -4065,7 +4097,7 @@ fn a_note_that_starts_the_app_opens_its_chat_once_its_server_is_online() {
 /// and then shows the note.
 #[test]
 fn a_request_android_could_not_ask_in_the_back_is_asked_in_front() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let peer = Peer::join(&dirs.path().join("lan"), &link, "阿岚", 0, false);
@@ -4157,7 +4189,7 @@ fn the_last_channel_tap_wins() {
 /// its chat or its field.
 #[test]
 fn a_move_that_lands_before_a_later_tap_never_shows_its_chat() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (fast, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let gamer = Peer::join(&dirs.path().join("lan"), &fast, "阿岚", 1, false);
@@ -4240,7 +4272,7 @@ fn slow(link: &str, up: Duration, down: Duration) -> String {
 /// mark takes a color of the avatars' palette.
 #[test]
 fn colors_follow_their_tokens() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let light = howl_ui::theme::Theme::Light.palette();
     let rgba = |c: Rgba| {
         [c.r, c.g, c.b, c.a]
@@ -4321,7 +4353,7 @@ fn screen_readers_hear_each_thing_once() {
 /// navigation bar, not under the bar's buttons.
 #[test]
 fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let bar = 48.0;
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
@@ -4427,7 +4459,7 @@ fn the_chat_moves_only_for_messages() {
 /// the keyboard while it is up.
 #[test]
 fn a_note_on_a_room_page_floats_above_the_field() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     for keyboard in [0.0, 300.0] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
@@ -4454,7 +4486,7 @@ fn a_note_on_a_room_page_floats_above_the_field() {
 /// back or the named close button closes it.
 #[test]
 fn an_android_sheet_has_a_working_handle() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let mut app = enter(Os::Android, &dirs.path().join("me"), &link);
@@ -4747,7 +4779,7 @@ fn a_message_in_the_back_stays_unread_with_its_chat_open() {
 /// unread again when returning to it.
 #[test]
 fn unread_dot_tracks_each_channel_separately() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let p0 = Peer::join(&dirs.path().join("p0"), &link, "阿岚", 0, false);
@@ -4991,7 +5023,7 @@ fn the_front_or_a_new_network_dials_at_once() {
 /// v0.1.2 did, and 立即重试 starts a new dial before the backoff ends.
 #[test]
 fn retrying_counts_down_disables_channels_and_retry_now_dials_before_backoff() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let pipe = Pipe::to(&link);
     let dirs = tempfile::tempdir().unwrap();
@@ -5063,7 +5095,7 @@ fn retrying_counts_down_disables_channels_and_retry_now_dials_before_backoff() {
 /// the room as last seen.
 #[test]
 fn a_reconnecting_user_still_opens_their_channel() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let pipe = Pipe::to(&link);
     let dirs = tempfile::tempdir().unwrap();
@@ -5087,7 +5119,7 @@ fn next_due(app: &Headless) -> Option<std::time::Instant> {
 /// nothing wakes the app.
 #[test]
 fn nothing_wakes_an_app_that_shows_no_time() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Android, &dirs.path().join("me"));
     app.wait_id("role:button[加入]");
@@ -5435,7 +5467,7 @@ fn volume_sheet_tracks_renames_and_overlays_have_close_action() {
 /// chat and leaves B's chat intact and open.
 #[test]
 fn leaving_one_server_keeps_another_online_servers_chat() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (hangzhou, _) = server("杭州");
     let (weekend, _) = server("周末车队");
     let dirs = tempfile::tempdir().unwrap();
@@ -5666,7 +5698,7 @@ fn an_interruption_keeps_the_call_and_says_why() {
 #[test]
 fn a_call_asks_for_the_microphone_each_time_it_starts() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -5800,7 +5832,7 @@ fn a_removal_confirmed_after_the_bar_changed_forgets_the_server() {
 #[test]
 fn a_late_answer_to_the_microphone_still_counts() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -5885,7 +5917,7 @@ fn the_cue_switch_silences_the_cues() {
 /// and clearing the problem brings 按住说话 back.
 #[test]
 fn an_audio_problem_replaces_hold_to_talk_until_cleared() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let system = System::default();
@@ -5929,7 +5961,7 @@ impl Media for Speaks {
 /// dock's line counts down to that server's retry.
 #[test]
 fn the_dock_follows_the_call_while_another_server_is_in_view() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (hangzhou, _) = server("杭州");
     let (weekend, _) = server("周末车队");
     let pipe = Pipe::to(&hangzhou);
@@ -5979,7 +6011,7 @@ fn the_dock_follows_the_call_while_another_server_is_in_view() {
 /// never says that they speak.
 #[test]
 fn the_window_says_speaking_only_of_one_who_speaks() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Android, &dirs.path().join("me"));
@@ -6004,7 +6036,7 @@ fn the_window_says_speaking_only_of_one_who_speaks() {
 /// talks neither then nor once a hold would have lasted.
 #[test]
 fn a_hold_cut_short_by_the_back_never_talks() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let mut app = start(Os::Android, &dirs.path().join("me"));
@@ -6120,7 +6152,7 @@ fn one_share_is_watched_at_a_time() {
 /// 音频设备 row offers the outputs and no row offers a microphone apart.
 #[test]
 fn the_audio_panel_opens_a_device_menu() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let device = |uid: &str| Some(uid.to_owned());
     for (os, row, menu, default, other, devices) in [
         (
@@ -6398,7 +6430,7 @@ fn release_bar(app: &mut Headless, dy: f32) {
 /// would count as read.
 #[test]
 fn a_mention_from_another_channel_opens_its_chat_once_there() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let pipe = Pipe::to(&link);
     let dirs = tempfile::tempdir().unwrap();
@@ -6446,7 +6478,7 @@ fn a_mention_from_another_channel_opens_its_chat_once_there() {
 /// the joined server's channel list on top.
 #[test]
 fn a_link_joined_from_a_page_shows_its_server() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let mut app = enter(Os::Android, &dirs.path().join("me"), &link);
@@ -6491,7 +6523,7 @@ fn the_plus_sends_a_file_that_shows_as_a_row() {
 fn a_tapped_file_goes_to_another_app() {
     use nsh_core::JsonValue;
     use nsh_core::file_dialog::FileRequest;
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     for os in [Os::Ios, Os::Android] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
@@ -6663,7 +6695,7 @@ fn a_connected_server_in_the_back_marks_a_message_not_read() {
 /// system bar makes each page scroll.
 #[test]
 fn every_page_s_last_row_scrolls_clear_of_the_bars() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let nav = 160.0;
     let (link, _) = crowded_server("杭州", 6);
     let dirs = tempfile::tempdir().unwrap();
@@ -6723,7 +6755,7 @@ fn every_page_s_last_row_scrolls_clear_of_the_bars() {
 /// shows its new name there.
 #[test]
 fn a_device_menu_follows_the_system() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let dirs = tempfile::tempdir().unwrap();
     let system = System::default();
@@ -7237,6 +7269,6 @@ fn check_update(os: Os) {
 
 #[test]
 fn check_update_downloads_verifies_and_hands_to_installer() {
-    let _one = lock_app();
+    let Some(_one) = own_app() else { return };
     check_update(Os::Android);
 }
