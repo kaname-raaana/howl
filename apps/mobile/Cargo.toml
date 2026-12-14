@@ -35,6 +35,12 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 
+# A name no other package's test has: scripts/gate.sh runs it in a job of
+# its own with `--test phone`.
+[[test]]
+name = "phone"
+path = "tests/ui.rs"
+
 # The menu keys' button on iOS is UIKit code (`ios.rs`'s `mod menu`).
 [lints.rust]
 unsafe_code = "deny"
