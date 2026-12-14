@@ -456,8 +456,8 @@ fn points_to(app: &Headless, selector: &str) {
 }
 
 /// Fails when a guide button covers a control: a view that takes presses
-/// itself, in the view that holds the guide. The tour must leave every
-/// control pressable.
+/// itself, in the view that holds the guide, where it shows. The tour must
+/// leave every control pressable.
 fn guide_clear(app: &Headless) {
     let screen = app.screen();
     let nodes = screen.layout_nodes();
@@ -477,10 +477,24 @@ fn guide_clear(app: &Headless) {
         }
     };
     let overlap = |a: Bounds<Points>, b: Bounds<Points>| {
-        a.origin.x.0 < b.origin.x.0 + b.size.width.0
+        !b.is_empty()
+            && a.origin.x.0 < b.origin.x.0 + b.size.width.0
             && b.origin.x.0 < a.origin.x.0 + a.size.width.0
             && a.origin.y.0 < b.origin.y.0 + b.size.height.0
             && b.origin.y.0 < a.origin.y.0 + a.size.height.0
+    };
+    // What a scroll view or a clipping view around a view hides of it
+    // takes no press.
+    let shown = |n: &nsh_testing::LayoutNode| {
+        let mut bounds = n.bounds;
+        let mut at = n.parent;
+        while let Some(p) = nodes.iter().find(|p| p.id == at) {
+            if p.scroll.is_some() || p.clips {
+                bounds = bounds.intersect(&p.bounds);
+            }
+            at = p.parent;
+        }
+        bounds
     };
     let buttons = (nodes.iter())
         .filter(|n| matches!(n.test_id.as_deref(), Some("guide-skip" | "guide-next")));
@@ -491,10 +505,10 @@ fn guide_clear(app: &Headless) {
                     !n.hidden
                         && under(n.id, host)
                         && !under(n.id, button.id)
-                        && overlap(button.bounds, n.bounds)
+                        && overlap(button.bounds, shown(n))
                         && screen.press_target(&format!("view:{}", n.id)) == Ok(Some(n.id))
                 })
-                .map(|n| (button.test_id.clone(), n.test_id.clone(), n.bounds))
+                .map(|n| (button.test_id.clone(), n.test_id.clone(), shown(n)))
         })
         .collect();
     assert!(
@@ -3528,6 +3542,7 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
             (480.0, 320.0, 184.0, 24.0, 48.0),
             (630.0, 360.0, 210.0, 12.0, 0.0),
             (640.0, 360.0, 210.0, 0.0, 0.0),
+            (640.0, 360.0, 210.0, 24.0, 0.0),
             (812.0, 375.0, 210.0, 0.0, 44.0),
             (375.0, 667.0, 300.0, 20.0, 0.0),
         ] {
@@ -3568,6 +3583,129 @@ fn first_launch_keyboard_keeps_guide_buttons_clear_of_the_form_controls() {
                 }
             }
         }
+    });
+}
+
+/// A phone's size and the system's insets on it, in points.
+#[derive(Clone, Copy, Debug)]
+struct Phone {
+    width: f32,
+    height: f32,
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+    keyboard: f32,
+}
+
+impl Phone {
+    const fn upright(width: f32, height: f32, top: f32, keyboard: f32) -> Self {
+        Phone {
+            width,
+            height,
+            top,
+            bottom: 0.0,
+            left: 0.0,
+            right: 0.0,
+            keyboard,
+        }
+    }
+
+    fn apply(self, app: &mut Headless) {
+        app.set_viewport(size(px(self.width), px(self.height)))
+            .unwrap();
+        app.set_environment("the phone's insets", |e| {
+            e.safe_area.top = px(self.top);
+            e.safe_area.bottom = px(self.bottom);
+            e.safe_area.left = px(self.left);
+            e.safe_area.right = px(self.right);
+            e.keyboard_height = px(self.keyboard);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn first_launch_manual_address_keeps_guide_buttons_clear_of_the_form() {
+    both_os(|os, dir| {
+        let mut app = start(os, &dir.join("me"));
+        app.wait_id("id:name");
+        app.type_text("id:name", "小满").unwrap();
+        app.type_text("id:invite", "voice.example.org").unwrap();
+        app.wait_id("id:key");
+        for phone in [
+            Phone::upright(390.0, 844.0, 47.0, 336.0),
+            Phone::upright(393.0, 852.0, 59.0, 336.0),
+            Phone::upright(375.0, 812.0, 50.0, 336.0),
+            Phone::upright(320.0, 568.0, 20.0, 0.0),
+            Phone::upright(360.0, 640.0, 24.0, 0.0),
+        ] {
+            phone.apply(&mut app);
+            app.type_text("id:invite", "voice.example.org").unwrap();
+            app.wait_id("id:guide-skip");
+            guide_clear(&app);
+            app.type_text("id:key", "abc").unwrap();
+            app.wait_id("id:guide-skip");
+            guide_clear(&app);
+        }
+    });
+}
+
+#[test]
+fn first_launch_tour_keeps_guide_buttons_clear_on_small_and_turned_phones() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let mut app = enter(os, &dir.join("me"), &link);
+        let first = if os == Os::Ios {
+            Phone::upright(390.0, 844.0, 0.0, 0.0)
+        } else {
+            Phone::upright(412.0, 915.0, 0.0, 0.0)
+        };
+        let check = |app: &mut Headless| {
+            for phone in [
+                Phone {
+                    bottom: 24.0,
+                    ..Phone::upright(360.0, 640.0, 24.0, 0.0)
+                },
+                Phone::upright(320.0, 568.0, 20.0, 0.0),
+                Phone {
+                    bottom: 21.0,
+                    left: 47.0,
+                    right: 47.0,
+                    ..Phone::upright(844.0, 390.0, 0.0, 0.0)
+                },
+                Phone::upright(640.0, 360.0, 24.0, 0.0),
+                Phone {
+                    left: 32.0,
+                    right: 48.0,
+                    ..Phone::upright(915.0, 412.0, 0.0, 0.0)
+                },
+            ] {
+                phone.apply(app);
+                app.wait_id("id:guide-skip");
+                guide_clear(app);
+            }
+            first.apply(app);
+        };
+        app.wait_id("id:guide-veil");
+        check(&mut app);
+        app.tap("id:dock-me");
+        app.wait_id("id:me-voice");
+        check(&mut app);
+        app.tap("id:me-voice");
+        for page in [
+            "voice",
+            "notifications",
+            "look",
+            "identity",
+            "language",
+            "update",
+        ] {
+            app.wait_id(&format!("id:page-me-{page}"));
+            check(&mut app);
+            app.tap("id:guide-next");
+        }
+        app.wait_gone("id:guide-veil");
     });
 }
 
