@@ -14,7 +14,7 @@ use howl_ui::scene::{Follow, Head, NoticeLine};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::{scene, strings};
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
-use nsh_core::element::{FileDropEvent, set_clipboard};
+use nsh_core::element::{FileDropEvent, set_clipboard_text};
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
@@ -129,7 +129,7 @@ fn body(state: State) -> impl IntoElement {
     let ids = move || rows.with(|r| r.iter().map(|(_, m)| m.id).collect::<Vec<_>>());
     // Near the end, the list keeps to it as it grows; a new message of
     // this user's own goes there from anywhere, by `Follow`'s rule.
-    let list = element_ref();
+    let chat_list = element_ref();
     let follow = signal(Follow::default());
     effect(move || {
         let all = messages(state);
@@ -138,7 +138,7 @@ fn body(state: State) -> impl IntoElement {
         };
         let mut f = follow.get_untracked();
         if f.changed(&all, me) {
-            list.scroll_to_end(true);
+            chat_list.scroll_to_end(true);
         }
         follow.set(f);
     });
@@ -153,7 +153,7 @@ fn body(state: State) -> impl IntoElement {
                 .opacity(move || theme::dimmed(state.live.phase().dims_room()))
                 .test_id("chat")
                 .child(
-                    virtual_list(
+                    list(
                         move || rows.with(Vec::len),
                         // A row is reused for other messages, so it reads
                         // its index each time, never once.
@@ -165,7 +165,7 @@ fn body(state: State) -> impl IntoElement {
                     .header(older_line(state))
                     .alignment(ListAlignment::Bottom)
                     .follow_end(px(theme::FOLLOW_END))
-                    .element_ref(&list)
+                    .element_ref(&chat_list)
                     .on_scroll(move |e: &ScrollEvent| {
                         let mut f = follow.get_untracked();
                         f.scrolled(e.offset.y.0, e.content_size.height.0, e.size.height.0);
@@ -512,7 +512,7 @@ fn tools(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             move || !get().text.is_empty(),
             move || {
                 key("copy", strings::COPY, "copy").on_press(move || {
-                    drop(set_clipboard(untracked(get).text));
+                    drop(set_clipboard_text(untracked(get).text));
                 })
             },
         ))
@@ -532,7 +532,7 @@ fn message_menu(state: State, m: Message, at: Option<Point<Points>>) {
     if !m.text.is_empty() {
         let words = m.text.clone();
         items.push(MenuItem::new(strings::COPY.get()).on_select(move || {
-            drop(set_clipboard(words.clone()));
+            drop(set_clipboard_text(words.clone()));
         }));
     }
     if m.delivery == Delivery::Failed {

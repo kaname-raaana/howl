@@ -268,7 +268,7 @@ fn address_row(link: Signal<String>) -> View {
         )
         .child(text_key(|| strings::PASTE).on_press(move || {
             owned(async move {
-                link.set(clipboard_string().await.trim().to_owned());
+                link.set(clipboard_text().await.trim().to_owned());
             });
         }))
 }

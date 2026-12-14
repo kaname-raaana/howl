@@ -167,7 +167,7 @@ impl Welcome {
     fn paste(self) {
         let before = self.fields.addr.get_untracked();
         owned(async move {
-            let pasted = clipboard_string().await;
+            let pasted = clipboard_text().await;
             // A system paste prompt can outlast an edit or a second invitation.
             if self.fields.addr.get_untracked() != before || untracked(|| self.waiting()) {
                 return;

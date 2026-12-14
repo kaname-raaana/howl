@@ -5115,7 +5115,7 @@ fn a_reconnecting_user_still_opens_their_channel() {
 /// while nothing is scheduled.
 fn next_due(app: &Headless) -> Option<std::time::Instant> {
     let (tx, rx) = std::sync::mpsc::channel();
-    (app.engine().control()).flush_until_due(move |_, due| {
+    (app.engine().control()).flush_until_due(move |_, due, _| {
         let _ = tx.send(due);
     });
     rx.recv_timeout(WAIT).unwrap()
