@@ -1189,8 +1189,10 @@ impl Model {
             // A later change made it moot.
             (None, _) => None,
             // Neither a picture nor within `MAX_FILE`, or not read or kept.
-            (Some(Job::Attach { .. }), Err(e)) => Some(Err(match e {
-                ImageError::TooLarge => NotSent::TooLarge,
+            (Some(Job::Attach { server, .. }), Err(e)) => Some(Err(match e {
+                ImageError::TooLarge => NotSent::TooLarge {
+                    max: self.max_file(server) as u64,
+                },
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
             })),
@@ -1216,7 +1218,7 @@ impl Model {
                 }),
                 Ok(Made::File(hash, content)),
             ) => {
-                let file = chat_file(&name, hash, content.len(), MAX_FILE);
+                let file = chat_file(&name, hash, content.len(), self.max_file(server));
                 if file.is_ok() {
                     self.save(hash, content);
                 }
@@ -1240,6 +1242,13 @@ impl Model {
         self.evict();
         self.reconcile();
         answer
+    }
+
+    /// The largest chat file `key` takes, as its room last said.
+    fn max_file(&self, key: ServerKey) -> usize {
+        let e = self.servers.iter().find(|e| e.saved.key == key);
+        e.and_then(|e| e.room.as_ref())
+            .map_or(MAX_FILE, |r| r.max_file)
     }
 
     /// Keeps the image or file in the cache, written off the core's thread.

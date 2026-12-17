@@ -13,7 +13,6 @@ use nsh_core::element::FileDropEvent;
 use nsh_core::picker::{FilePickRequest, PickRequest, PickedFile, PickedStatus};
 use nsh_core::{PasteEvent, PastedFile};
 
-use crate::language::Word;
 use crate::strings;
 
 /// Why a file the user chose, or asked for, went nowhere, where the app
@@ -119,14 +118,17 @@ pub fn reachable(file: &MessageFile) -> bool {
     file.state != FileState::Gone
 }
 
-pub fn problem_line(why: FileProblem) -> Word {
-    match why {
-        FileProblem::TooLarge => strings::FILE_TOO_LARGE,
+pub fn problem_line(why: FileProblem) -> String {
+    let word = match why {
+        FileProblem::TooLarge => {
+            return strings::file_too_large(&strings::file_size(MAX_FILE as u64));
+        }
         FileProblem::Unreadable => strings::FILE_UNREADABLE,
         FileProblem::Expired => strings::FILE_EXPIRED,
         FileProblem::NotSaved => strings::FILE_NOT_SAVED,
         FileProblem::NotOpened => strings::FILE_NOT_OPENED,
-    }
+    };
+    word.get().to_owned()
 }
 
 /// Copies the core's file, named by its hash, under the file's own name
@@ -176,11 +178,15 @@ mod tests {
         assert_eq!(strings::file_size(MAX_FILE as u64), "100 MB");
     }
 
-    /// The words say the bound the core keeps.
+    /// The line names the bound: the core's for a file the app would not
+    /// read, the server's for one it would not take.
     #[test]
-    fn the_line_for_a_large_file_names_max_file() {
-        let max = strings::file_size(MAX_FILE as u64);
-        assert!(strings::FILE_TOO_LARGE.get().contains(&max), "{max}");
+    fn the_line_for_a_large_file_names_the_bound() {
+        let line = problem_line(FileProblem::TooLarge);
+        assert!(line.contains("100 MB"), "{line}");
+        let max = 4 * 1024 * 1024;
+        let line = crate::drafts::unsent_line(howl_client::NotSent::TooLarge { max });
+        assert!(line.contains("4 MB"), "{line}");
     }
 
     fn given(name: &str, bytes: &[u8]) -> PickedFile {

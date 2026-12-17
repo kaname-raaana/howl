@@ -99,7 +99,8 @@ fn a_file_empty_too_large_or_badly_named_says_why_and_a_path_is_cut() {
     let send = |name: &str, bytes: Vec<u8>| send(&ann, key, name, bytes);
     assert_eq!(send("a.txt", Vec::new()), Err(NotSent::EmptyFile));
     let large = vec![1; MAX_FILE + 1];
-    assert_eq!(send("a.bin", large), Err(NotSent::TooLarge));
+    let max = MAX_FILE as u64;
+    assert_eq!(send("a.bin", large), Err(NotSent::TooLarge { max }));
     assert_eq!(send("..", b"a".to_vec()), Err(NotSent::BadName));
     let at = howl_client::ChannelId(2);
     let elsewhere = (ann.client).attach(key, at, "a".into(), Source::Bytes(vec![1]));
@@ -125,7 +126,11 @@ fn a_file_over_a_smaller_servers_limit_is_refused_before_it_goes() {
     let mut ann = User::start(dir.path(), "Ann", &[&server]);
     online(&mut ann, key);
     let over = vec![1; quota as usize + 1];
-    assert_eq!(send(&ann, key, "over.bin", over), Err(NotSent::TooLarge));
+    let max = quota;
+    assert_eq!(
+        send(&ann, key, "over.bin", over),
+        Err(NotSent::TooLarge { max })
+    );
     let within = vec![1; quota as usize / 2];
     assert_eq!(send(&ann, key, "within.bin", within), Ok(()));
     ann.until("sent", |u| u.said(key) == [(String::new(), Delivery::Sent)]);

@@ -683,7 +683,7 @@ fn unsent(state: State) -> impl IntoElement {
                             .rounded(px(l.banner_radius)),
                     )
                     .role(AccessibilityRole::Text)
-                    .label(move || line().unwrap_or_default().get())
+                    .label(move || line().unwrap_or_default())
                     .accessibility_live_region(|| LiveRegion::Polite)
                     .test_id("bad-image")
                     .child(
@@ -691,7 +691,7 @@ fn unsent(state: State) -> impl IntoElement {
                             .text_color(move || colors().danger)
                             .child(icon("alert", l.icon_row)),
                     )
-                    .child(label(move || line().unwrap_or_default().get(), l.emphasis)),
+                    .child(label(move || line().unwrap_or_default(), l.emphasis)),
                 )
         },
     )

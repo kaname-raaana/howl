@@ -1362,8 +1362,9 @@ pub enum NotSent {
     TooLong,
     /// A file of no bytes.
     EmptyFile,
-    /// Over `MAX_FILE`, and no picture the core can make.
-    TooLarge,
+    /// Over `max` bytes, the most the server takes, and no picture the
+    /// core can make.
+    TooLarge { max: u64 },
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
     /// The file at the path the system gave could not be read.

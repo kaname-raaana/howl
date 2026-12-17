@@ -567,7 +567,7 @@ fn message_menu(state: State, m: Message, at: Option<Point<Points>>) {
 fn notice_row(
     mark: impl Fn() -> (&'static str, Rgba) + Copy + 'static,
     who: impl Fn() -> Option<String> + Copy + 'static,
-    what: impl Fn() -> Word + Copy + 'static,
+    what: impl Fn() -> String + Copy + 'static,
 ) -> View {
     view()
         .min_h(px(theme::NOTICE_HEIGHT))
@@ -579,8 +579,8 @@ fn notice_row(
         .px(px(theme::SPACE_8))
         .accessible(true)
         .label(move || match who() {
-            Some(who) => strings::did(&who, what().get()),
-            None => what().get().to_owned(),
+            Some(who) => strings::did(&who, &what()),
+            None => what(),
         })
         .child(
             view()
@@ -606,7 +606,7 @@ fn notice_row(
                 .child(
                     text(move || match who() {
                         Some(_) => format!(" {}", what()),
-                        None => what().get().to_owned(),
+                        None => what(),
                     })
                     .text_color(move || colors().text_secondary),
                 ),
@@ -887,7 +887,7 @@ fn notice_strip(state: State) -> impl IntoElement {
             motion::enter(notice(line), theme::SPACE_2, 1.0)
         }))
         .child(dynamic(move || {
-            why().map(|word| motion::enter(problem(word), theme::SPACE_2, 1.0))
+            why().map(|_| motion::enter(problem(why), theme::SPACE_2, 1.0))
         }))
 }
 
@@ -949,6 +949,7 @@ fn notice(line: ReadSignal<NoticeLine>) -> View {
         NoticeLine::Room(n) => scene::notice_action(n.kind),
         NoticeLine::Copied => strings::INVITE_COPIED,
     };
+    let what = move || what().get().to_owned();
     let id = if line.get_untracked() == NoticeLine::Copied {
         "invite-copied"
     } else {
@@ -959,9 +960,10 @@ fn notice(line: ReadSignal<NoticeLine>) -> View {
         .test_id(id)
 }
 
-/// Why a picture or a file did not go.
-fn problem(line: Word) -> View {
-    notice_row(move || ("alert", colors().danger), || None, move || line)
+/// Why a picture or a file did not go, while `line` gives it.
+fn problem(line: impl Fn() -> Option<String> + Copy + 'static) -> View {
+    let what = move || line().unwrap_or_default();
+    notice_row(move || ("alert", colors().danger), || None, what)
         .accessibility_live_region(|| LiveRegion::Polite)
         .test_id("bad-image")
 }

@@ -51,6 +51,23 @@ fn notice_until() -> u64 {
     now_ms() + theme::DURATION_NOTICE as u64
 }
 
+/// Why the last message, picture or file went nowhere: what the app found,
+/// or what the core said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatProblem {
+    File(FileProblem),
+    Unsent(NotSent),
+}
+
+impl ChatProblem {
+    fn line(self) -> String {
+        match self {
+            ChatProblem::File(why) => files::problem_line(why),
+            ChatProblem::Unsent(why) => drafts::unsent_line(why),
+        }
+    }
+}
+
 fn active_notice<T: Copy + 'static>(now: Signal<u64>, sig: Signal<Option<(T, u64)>>) -> Option<T> {
     let (val, until) = sig.get()?;
     (now.get() < until).then_some(val)
@@ -269,7 +286,7 @@ pub struct Live {
     pub viewing: Signal<Option<(ServerKey, i64)>>,
     /// Why the last message, picture or file the user sent, or file they
     /// asked for, went nowhere, until the time in ms since the Unix epoch.
-    pub chat_problem: Signal<Option<(Word, u64)>>,
+    pub chat_problem: Signal<Option<(ChatProblem, u64)>>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
     /// The views that show each `Feed`.
@@ -649,14 +666,9 @@ impl Live {
         });
     }
 
-    /// Shows `line` under the chat's field for a while.
-    fn chat_problem(self, line: Word) {
-        self.chat_problem.set(Some((line, notice_until())));
-    }
-
     /// Shows why a file the user chose or asked for went nowhere.
     fn refuse_file(self, why: FileProblem) {
-        self.chat_problem(files::problem_line(why));
+        (self.chat_problem).set(Some((ChatProblem::File(why), notice_until())));
     }
 
     /// The core's answer to a draft sent: the draft goes, or stays and a
@@ -670,18 +682,18 @@ impl Live {
 
     /// Shows why the core kept no message the user sent.
     fn refuse_send(self, why: NotSent) {
-        self.chat_problem(drafts::unsent_line(why));
+        (self.chat_problem).set(Some((ChatProblem::Unsent(why), notice_until())));
     }
 
     /// The line that says why the last message or file went nowhere, while
     /// it shows.
-    pub fn chat_problem_line(&self) -> Option<Word> {
-        active_notice(self.now, self.chat_problem)
+    pub fn chat_problem_line(&self) -> Option<String> {
+        active_notice(self.now, self.chat_problem).map(ChatProblem::line)
     }
 
     /// The line under the chat's field at `at`: why the last message or
     /// file went nowhere, while it shows, else why the draft cannot go.
-    pub fn composer_line(&self, at: Option<&Place>) -> Option<Word> {
+    pub fn composer_line(&self, at: Option<&Place>) -> Option<String> {
         self.chat_problem_line().or_else(|| {
             let at = at?;
             self.drafts.with(|d| drafts::draft_line(d.get(at)))
@@ -1838,14 +1850,14 @@ mod tests {
             live.fetch_file(A, &file, Some(later.clone()));
             live.apply(Bare(live), fetched(Err(Unfetched::Gone)));
             let line = untracked(|| live.chat_problem_line());
-            assert_eq!(line, Some(crate::strings::FILE_EXPIRED));
+            assert_eq!(line.as_deref(), Some(crate::strings::FILE_EXPIRED.get()));
             assert!(live.handing.get_untracked().is_empty());
             assert!(!later.exists());
 
             live.fetch_file(A, &file, Some(dir.join("unsaved.txt")));
             live.apply(Bare(live), fetched(Err(Unfetched::Failed)));
             let line = untracked(|| live.chat_problem_line());
-            assert_eq!(line, Some(crate::strings::FILE_NOT_SAVED));
+            assert_eq!(line.as_deref(), Some(crate::strings::FILE_NOT_SAVED.get()));
             assert!(live.handing.get_untracked().is_empty());
             std::fs::remove_dir_all(dir).unwrap();
             let stats = howl_client::ShareStats::default();
@@ -1874,7 +1886,10 @@ mod tests {
             live.answer(drafts::Answer { sent, kept });
             assert_eq!(live.drafts.with_untracked(|d| d.get(&at).to_owned()), "长");
             let line = || untracked(|| live.chat_problem_line());
-            assert_eq!(line(), Some(crate::strings::MESSAGE_TOO_LONG));
+            assert_eq!(
+                line().as_deref(),
+                Some(crate::strings::MESSAGE_TOO_LONG.get())
+            );
             live.now.set(live.chat_problem.get_untracked().unwrap().1);
             assert_eq!(line(), None);
         });

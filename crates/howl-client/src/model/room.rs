@@ -24,6 +24,8 @@ pub(super) struct RoomState {
     pub(super) relay_bitrate: u32,
     pub(super) relay_ceiling: u32,
     pub(super) open: bool,
+    /// `ServerInfo::max_file`.
+    pub(super) max_file: usize,
     pub(super) members: Vec<Mem>,
     /// How many members are admins, online or not, as the server last
     /// said: 0 until it says.
@@ -54,6 +56,7 @@ impl RoomState {
         Self {
             me,
             version,
+            max_file: server.max_file(),
             icon: server.icon,
             channels: server.channels,
             relay_bitrate: server.relay_bitrate,
@@ -112,6 +115,7 @@ impl RoomState {
 
     /// The server's new channels and settings; its name.
     pub(super) fn server(&mut self, info: ServerInfo) -> Option<String> {
+        self.max_file = info.max_file();
         self.icon = info.icon;
         self.channels = info.channels;
         self.relay_bitrate = info.relay_bitrate;
