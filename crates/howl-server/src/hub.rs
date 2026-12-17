@@ -31,6 +31,11 @@ const UNNAMED: usize = 2;
 /// so that it cannot slow down the others.
 pub const OUTBOX: usize = 256;
 
+/// The answers one session may have waiting for the disk. One that asks
+/// for more is dropped as too slow, so a disk that refuses writes holds at
+/// most `MAX_ONLINE` times this.
+const HELD: usize = 16;
+
 /// The addresses no new link may come from, which each link reads as it
 /// starts.
 pub type IpBans = watch::Sender<HashSet<BanTarget>>;
@@ -170,6 +175,16 @@ struct Session {
     /// The last blobs this session stored, which it may be about to name:
     /// a picture names two. They stay through an eviction until it does.
     stored: VecDeque<Hash>,
+    /// Oldest first, each with the number of the book the disk must keep
+    /// before it goes.
+    held: VecDeque<(u64, Held)>,
+}
+
+/// What a session gets only once the disk keeps the book it depends on.
+enum Held {
+    /// Lets the link send its `Welcome`.
+    Welcome(oneshot::Sender<()>),
+    Answer(Box<ServerMsg>),
 }
 
 /// What one user may still put and fetch. It outlasts the user's sessions,
@@ -249,17 +264,8 @@ struct Hub {
     ip_bans: IpBans,
     /// The admins everyone online last heard of.
     admins: u16,
-    /// Answers to invites, oldest first, each held until the disk keeps
-    /// the book it was made with.
-    unsaved: VecDeque<Unsaved>,
-}
-
-/// An answer that goes to the session on `conn` once `kept` hears.
-struct Unsaved {
-    kept: oneshot::Receiver<()>,
-    to: UserId,
-    conn: u64,
-    msg: ServerMsg,
+    /// The number of the newest book on the disk.
+    saved: watch::Receiver<u64>,
 }
 
 pub async fn run(
@@ -288,14 +294,8 @@ pub async fn run(
                 let news = hub.shares.expire(Instant::now());
                 hub.deliver(news);
             }
-            heard = async { (&mut hub.unsaved.front_mut().unwrap().kept).await },
-                if !hub.unsaved.is_empty() =>
-            {
-                let Unsaved { to, conn, msg, .. } = hub.unsaved.pop_front().unwrap();
-                if heard.is_ok() && hub.online.get(&to).is_some_and(|s| s.conn == conn) {
-                    hub.send(To::User(to), msg);
-                }
-            }
+            // `Writes` keeps the sender, so this never fails.
+            _ = hub.saved.changed() => hub.release(),
         }
         hub.settle();
     }
@@ -320,6 +320,7 @@ impl Hub {
         let max_file = index.large_quota().min(MAX_FILE as u64);
         book.info.max_file = Some(max_file as u32);
         let book_admins = book.admins();
+        let saved = writes.saved();
         let hub = Self {
             recent,
             reads,
@@ -337,7 +338,7 @@ impl Hub {
             last_ips: HashMap::new(),
             ip_bans,
             admins: book_admins,
-            unsaved: VecDeque::new(),
+            saved,
         };
         hub.tell_voice();
         hub.ip_bans.send_replace(hub.book.ip_bans());
@@ -390,7 +391,7 @@ impl Hub {
         let members = &self.book.members;
         self.last_ips.retain(|m, _| members.contains_key(m));
         self.last_ips.insert(id, ip);
-        self.keep_book(Some(saved));
+        let kept = self.keep_book();
         self.end(id, Ending::Closed(CloseReason::Replaced));
         // One the server lacks counts as none; the client sees so in the
         // Welcome and uploads it.
@@ -446,8 +447,10 @@ impl Hub {
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
             stored: VecDeque::new(),
+            held: VecDeque::new(),
         };
         self.online.insert(id, session);
+        self.hold(id, kept, Held::Welcome(saved));
         let now = Instant::now();
         let online = &self.online;
         (self.budgets).retain(|id, b| online.contains_key(id) || !b.idle(now));
@@ -692,22 +695,23 @@ impl Hub {
                 Ok(())
             }
             ClientMsg::Invite { days, admin } => {
-                let (saved, kept) = oneshot::channel();
-                let answer = match self.book.invite(by, days, admin, now) {
+                if self.online.get(&by).is_some_and(|s| s.held.len() >= HELD) {
+                    return self.end(by, Ending::Closed(CloseReason::TooSlow));
+                }
+                // The token leaves the server with the answer, so it goes
+                // only once the disk keeps it.
+                let (kept, answer) = match self.book.invite(by, days, admin, now) {
                     Ok((token, expires)) => {
-                        self.keep_book(Some(saved));
-                        ServerMsg::Invite {
+                        let msg = ServerMsg::Invite {
                             token,
                             expires,
                             addr: self.address.clone(),
-                        }
+                        };
+                        (self.keep_book(), msg)
                     }
-                    Err(denied) => {
-                        let _ = saved.send(());
-                        ServerMsg::InviteDenied(denied)
-                    }
+                    Err(denied) => (0, ServerMsg::InviteDenied(denied)),
                 };
-                return self.answer_invite(by, answer, kept);
+                return self.hold(by, kept, Held::Answer(Box::new(answer)));
             }
             ClientMsg::Redeem(token) => {
                 if self.book.redeem(by, token, now) {
@@ -1113,37 +1117,52 @@ impl Hub {
         }
     }
 
-    /// Queues a copy of the book for the disk once it changed, or once
-    /// someone waits to hear that it is there.
-    fn keep_book(&mut self, saved: Option<oneshot::Sender<()>>) {
-        if self.book.take_changed() || saved.is_some() {
-            // The book drops what is read by those no longer members and
-            // in channels gone, as the disk does when it keeps the book.
-            let (members, info) = (&self.book.members, &self.book.info);
-            (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
-            self.writes.send_book(self.book.clone(), saved);
+    /// Queues a copy of the book for the disk once it changed, and gives
+    /// the number the disk must reach to hold the book as it is now.
+    fn keep_book(&mut self) -> u64 {
+        if !self.book.take_changed() {
+            return self.writes.last_book();
+        }
+        // The book drops what is read by those no longer members and in
+        // channels gone, as the disk does when it keeps the book.
+        let (members, info) = (&self.book.members, &self.book.info);
+        (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
+        self.writes.send_book(self.book.clone())
+    }
+
+    /// Gives `held` to the session of `id` once the disk reaches the book
+    /// numbered `kept`, and after all it holds already: a client pairs
+    /// answers with its requests in order.
+    fn hold(&mut self, id: UserId, kept: u64, held: Held) {
+        if let Some(s) = self.online.get_mut(&id) {
+            s.held.push_back((kept, held));
+            self.release();
         }
     }
 
-    /// The token leaves the server with the answer, so it goes only once the
-    /// disk keeps it. A client takes these answers in the order it asked,
-    /// so a refusal waits behind the answers held before it.
-    fn answer_invite(&mut self, by: UserId, msg: ServerMsg, kept: oneshot::Receiver<()>) {
-        if let Some(s) = self.online.get(&by) {
-            let conn = s.conn;
-            (self.unsaved).push_back(Unsaved {
-                kept,
-                to: by,
-                conn,
-                msg,
-            });
+    /// Gives each session what it holds for a book now on the disk.
+    fn release(&mut self) {
+        let saved = *self.saved.borrow_and_update();
+        let mut answers = Vec::new();
+        for (id, s) in &mut self.online {
+            while let Some((_, held)) = s.held.pop_front_if(|(kept, _)| *kept <= saved) {
+                match held {
+                    Held::Welcome(saved) => {
+                        let _ = saved.send(());
+                    }
+                    Held::Answer(msg) => answers.push((*id, *msg)),
+                }
+            }
+        }
+        for (id, msg) in answers {
+            self.send(To::User(id), msg);
         }
     }
 
     /// After each message: queues the book for the disk, and drops what
     /// outgrew the quota once a blob lost its pin.
     fn settle(&mut self) {
-        self.keep_book(None);
+        self.keep_book();
         if std::mem::take(&mut self.pins_dropped) {
             self.evict();
         }
