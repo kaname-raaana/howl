@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
 use std::thread;
 
 use crate::{Boundary, Canceller};
+use flush::Flush;
 
 /// Gate states. A period enters only from OPEN, and nothing leaves CLOSED.
 const OPEN: u8 = 0;
@@ -138,6 +139,7 @@ impl Feed {
             // broken, so the gate stays closed. A panic that left it
             // IN_CALL would keep `close` waiting forever.
             let epoch = self.shared.boundary.epoch();
+            let _flush = Flush::new();
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
                 let heard = pull(input, epoch);
                 if !heard {
@@ -165,6 +167,76 @@ impl Feed {
             }
         }
         gate.store(next, Release);
+    }
+}
+
+/// While it lives, this thread reads subnormal floats as zero and writes
+/// zero for them. On x86 each operation on one takes a microcode assist,
+/// and RNNoise's and Opus's filters decay through them when the microphone
+/// goes silent. The bits stay set for Sonora, whose own guard then changes
+/// nothing. Elsewhere it does nothing.
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse"
+))]
+mod flush {
+    use std::arch::asm;
+
+    /// MXCSR's flush-to-zero (bit 15) and denormals-are-zero (bit 6).
+    const BITS: u32 = 0x8040;
+
+    /// The thread's MXCSR from before, if this changed it.
+    pub(super) struct Flush(Option<u32>);
+
+    impl Flush {
+        pub(super) fn new() -> Self {
+            let before = read();
+            if before & BITS == BITS {
+                return Self(None);
+            }
+            write(before | BITS);
+            Self(Some(before))
+        }
+    }
+
+    impl Drop for Flush {
+        fn drop(&mut self) {
+            if let Some(before) = self.0 {
+                write(before);
+            }
+        }
+    }
+
+    fn read() -> u32 {
+        let mut word = 0;
+        // SAFETY: `stmxcsr` stores MXCSR in the 4 bytes of `word`.
+        unsafe {
+            asm!("stmxcsr [{p}]", p = in(reg) &raw mut word, options(nostack, preserves_flags));
+        }
+        word
+    }
+
+    fn write(word: u32) {
+        // SAFETY: `word` differs from what `read` gave only in `BITS`. What
+        // runs meanwhile is audio DSP, which never tells a subnormal from
+        // zero. WebRTC runs its audio pipeline with the same bits.
+        unsafe {
+            asm!("ldmxcsr [{p}]", p = in(reg) &raw const word, options(nostack, readonly, preserves_flags));
+        }
+    }
+}
+
+#[cfg(not(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse"
+)))]
+mod flush {
+    pub(super) struct Flush;
+
+    impl Flush {
+        pub(super) fn new() -> Self {
+            Self
+        }
     }
 }
 
