@@ -1492,13 +1492,22 @@ fn older_messages(app: &mut Headless, os: Os, dirs: &std::path::Path) {
     // Up a step at a time, until the chat asks: the page lands without a
     // finger on the list.
     let kept = &text(17);
+    let more = |a: &Headless| older_line(a).as_deref() == Some("加载更早的消息");
+    let offset = |a: &Headless| {
+        place(a, "id:messages").1 + howl_ui::theme::PHONE.message_list_y - place(a, "id:older").1
+    };
     let mut before = place(app, kept).1;
-    for _ in 0..400 {
-        if older_line(app).as_deref() != Some("加载更早的消息") {
-            break;
-        }
+    while more(app) {
         before = place(app, kept).1;
-        app.scroll("id:messages", px(-10.0)).unwrap();
+        // A drag (`scroll`) runs over frames toward the offset it started
+        // for, so a page landing meanwhile would be dragged back: one
+        // wheel step moves 10 points in one frame.
+        app.wheel("id:messages", point(px(0.0), px(-10.0))).unwrap();
+        // A step near the top asks, and the core's answer comes back from
+        // its own threads frames later: no next step before it.
+        until(app, "the step settled", |a| {
+            !more(a) || offset(a) > howl_ui::theme::OLDER_EDGE
+        });
     }
     // The page before is the first: fewer than a page.
     until(app, "the page before", |a| {
