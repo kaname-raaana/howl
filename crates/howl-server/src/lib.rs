@@ -877,6 +877,50 @@ mod tests {
         );
     }
 
+    /// The writer may still write after `run` ends or is dropped; until it
+    /// is done, a second server finds the database in use.
+    #[tokio::test]
+    async fn the_database_stays_locked_while_the_writer_still_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("server.db");
+        let bind = || {
+            Server::bind(
+                "127.0.0.1:0",
+                Keypair::generate(),
+                vec!["Lobby".into()],
+                &db,
+            )
+        };
+        let first = bind().await.unwrap();
+        // A reader that holds the log keeps the writer's last checkpoint
+        // waiting.
+        let reader = Connection::open(&db).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let count = "SELECT count(*) FROM sqlite_schema";
+        reader
+            .query_row(count, [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let running = timeout(Duration::from_millis(100), first.run(pending())).await;
+        assert!(running.is_err(), "the server stopped by itself");
+
+        let second = bind().await;
+        assert_eq!(
+            second.err().map(|e| e.kind()),
+            Some(io::ErrorKind::ResourceBusy)
+        );
+        reader.execute_batch("COMMIT").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match bind().await {
+                Ok(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::ResourceBusy && Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
     #[test]
     fn handshake_permits_enforce_per_ip_and_global_limits() {
         let handshakes = Handshakes::default();
