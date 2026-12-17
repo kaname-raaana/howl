@@ -9,7 +9,7 @@ use std::{array, iter, mem};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::gate::{Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
+use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::{
     Cue, DEFAULT_BITRATE, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
     SAMPLE_RATE, Track, Vad,
@@ -490,14 +490,8 @@ impl Media {
         // Rated also when the frame goes out as captured: the rating decides
         // whether it goes out at all.
         let voice = self.denoiser.process(&mut clean);
-        // On the captured frame, as the gate's constants were measured.
-        let silero = self.vad.process(&self.captured);
         let level = level(&clean);
-        let threshold = match self.shared.threshold.load(Relaxed) {
-            AUTO => Threshold::Auto,
-            db => Threshold::Level(db),
-        };
-        let talk = self.talk(threshold.hears(voice, silero, level));
+        let talk = self.talk(voice, level);
         self.show(level, talk);
         if !sending {
             self.frame = self.frame.wrapping_add(1);
@@ -545,8 +539,9 @@ impl Media {
     }
 
     /// Only a real release starts the tail: a press ends it, and switching
-    /// to the key, or a boundary, starts none.
-    fn talk(&mut self, heard: Heard) -> Talk {
+    /// to the key, or a boundary, starts none. `voice` is RNNoise's rating
+    /// and `level` the denoised level.
+    fn talk(&mut self, voice: f32, level: f32) -> Talk {
         match self.shared.talk.load(Acquire) {
             KEY_DOWN => {
                 self.gate.close();
@@ -569,7 +564,16 @@ impl Media {
             _ => {
                 self.key_down = false;
                 self.tail = 0;
-                Talk::Voice(self.gate.step(heard))
+                // Only the gate reads Silero. A switch to or from the key
+                // crosses the capture boundary, which resets it, so the
+                // gate starts on a fresh one. On the captured frame, as
+                // the gate's constants were measured.
+                let silero = self.vad.process(&self.captured);
+                let threshold = match self.shared.threshold.load(Relaxed) {
+                    AUTO => Threshold::Auto,
+                    db => Threshold::Level(db),
+                };
+                Talk::Voice(self.gate.step(threshold.hears(voice, silero, level)))
             }
         }
     }
