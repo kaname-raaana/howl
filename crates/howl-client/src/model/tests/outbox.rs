@@ -211,3 +211,25 @@ fn an_image_setting_denied_for_its_blob_goes_once_more() {
     assert_eq!(t.msg(A, link, denied), []);
     assert_eq!(t.bad_images(), [ImageError::NotSaved]);
 }
+
+/// A failed file goes again only within the server's limit as it is now:
+/// one over a limit lowered since stays failed and goes nowhere.
+#[test]
+fn a_resent_file_over_the_servers_limit_now_stays_failed() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    let out = t.ask();
+    let file = Made::File(hash(7), Content::Bytes(vec![1; 1000]));
+    assert_eq!(t.made(&out, Ok(file)).0, Some(Ok(())));
+    t.blob(A, link, BlobEvent::Unstored(hash(7)));
+    assert_eq!(t.said(A), [s("", Delivery::Failed)]);
+    let info = ServerInfo {
+        max_file: Some(500),
+        ..two_channels()
+    };
+    t.msg(A, link, ServerMsg::Server(info));
+    let id = t.chat(A).unwrap().messages[0].id;
+    let out = t.act(Action::Resend(id));
+    assert_eq!(out, [], "nothing goes");
+    assert_eq!(t.said(A), [s("", Delivery::Failed)]);
+}
