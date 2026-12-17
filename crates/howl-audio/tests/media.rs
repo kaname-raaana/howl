@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use std::{iter, thread};
 
 use howl_audio::{
-    CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET, Media, MicLevel,
-    Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
+    Boundary, CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET, Media,
+    MicLevel, Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
 };
 
 #[global_allocator]
@@ -21,8 +21,11 @@ fn without_heap(what: &str, f: impl FnOnce()) {
     assert_eq!(counting(f).1.heap(), 0, "{what} touched the heap");
 }
 
-fn process(media: &mut Media, input: &[f32], output: &mut [f32]) {
-    without_heap("process", || media.process(input, output));
+/// Runs a callback as a Duplex does, with the capture boundary's epoch it
+/// read for `input`.
+fn process(media: &mut Media, boundary: &Boundary, input: &[f32], output: &mut [f32]) {
+    let epoch = boundary.epoch();
+    without_heap("process", || media.process(input, epoch, output));
 }
 
 /// What a plain Opus decoder makes of `packets`.
@@ -73,15 +76,25 @@ fn transmit(inputs: &[&[f32]], chunks: &[usize], setup: impl FnOnce(&mut Port)) 
     for &n in chunks {
         let span = at..at + n;
         for (speaker, ((sender, link), input)) in senders.iter_mut().zip(inputs).enumerate() {
-            process(sender, &input[span.clone()], &mut scratch[..n]);
+            process(
+                sender,
+                &link.boundary(),
+                &input[span.clone()],
+                &mut scratch[..n],
+            );
             link.collect(|frame, packet| port.deliver(speaker as u32, frame, packet));
         }
-        process(&mut receiver, &silence[span.clone()], &mut heard[span]);
+        process(
+            &mut receiver,
+            &port.boundary(),
+            &silence[span.clone()],
+            &mut heard[span],
+        );
         port.collect(|_, _| {});
         at += n;
     }
     let mut tail = [0.0; TAIL];
-    process(&mut receiver, &[0.0; TAIL], &mut tail);
+    process(&mut receiver, &port.boundary(), &[0.0; TAIL], &mut tail);
     heard.extend(tail);
     heard
 }
@@ -233,7 +246,7 @@ fn a_packet_of_one_to_max_packet_bytes_plays_and_others_cost_nothing() {
             without_heap("a long packet", || port.deliver(1, frame, &long));
             without_heap("an empty packet", || port.deliver(2, frame, &[]));
         }
-        process(&mut receiver, &[0.0; FRAME], out);
+        process(&mut receiver, &port.boundary(), &[0.0; FRAME], out);
         port.collect(|_, _| {});
     }
     assert_plays(&heard, &play(&packets), FRAME, "1 and MAX_PACKET bytes");
@@ -256,7 +269,7 @@ fn a_quiet_speakers_track_is_freed_after_a_second_and_made_anew_when_it_speaks()
             }
         }
         let mut out = [0.0; FRAME];
-        process(&mut receiver, &[0.0; FRAME], &mut out);
+        process(&mut receiver, &port.boundary(), &[0.0; FRAME], &mut out);
         port.collect(|_, _| {});
         heard.push(out);
         held.push(counts().since(base).live);
@@ -280,9 +293,10 @@ fn a_full_queue_drops_instead_of_blocking() {
     // on collect rather than sent seconds late, and fresh frames go out next.
     let (mut sender, mut link) = media().unwrap();
     let talk = sine(440.0, 0.5, 4);
+    let boundary = link.boundary();
     let mut sender = thread::spawn(move || {
         for input in talk.chunks(256) {
-            process(&mut sender, input, &mut [0.0; 256]);
+            process(&mut sender, &boundary, input, &mut [0.0; 256]);
         }
         sender
     })
@@ -298,7 +312,7 @@ fn a_full_queue_drops_instead_of_blocking() {
     // After draining, fresh capture resumes cleanly without stale residue.
     let mut fresh = Vec::new();
     for chunk in sine(440.0, 0.5, 1).as_chunks::<FRAME>().0.iter().take(4) {
-        process(&mut sender, chunk, &mut [0.0; FRAME]);
+        process(&mut sender, &link.boundary(), chunk, &mut [0.0; FRAME]);
         link.collect(|frame, packet| fresh.push((frame, packet.to_vec())));
     }
     assert_eq!(fresh.len(), 4);
@@ -334,11 +348,11 @@ fn a_full_queue_drops_instead_of_blocking() {
     wait.expect("a packet waited for room");
     // Speaker 1 gets its track with its next packet.
     let mut port = port.join().unwrap();
-    process(&mut receiver, &[], &mut []);
+    process(&mut receiver, &port.boundary(), &[], &mut []);
     port.collect(|_, _| {});
     port.deliver(1, 1, &packet);
     let mut heard = [0.0; 3 * FRAME];
-    process(&mut receiver, &[], &mut heard);
+    process(&mut receiver, &port.boundary(), &[], &mut heard);
     assert!(
         level(&heard[FRAME..2 * FRAME]) > 0.1,
         "speaker 1 is not heard"
@@ -356,7 +370,7 @@ fn past_64_tracks_a_new_speaker_is_heard_once_a_track_is_free() {
         port.deliver(speaker, 0, &packet);
     }
     let mut heard = [0.0; 3 * FRAME];
-    process(&mut receiver, &[], &mut heard);
+    process(&mut receiver, &port.boundary(), &[], &mut heard);
     port.collect(|_, _| {});
     let one = play(std::slice::from_ref(&packet));
     let tracks: Vec<f32> = one
@@ -366,13 +380,18 @@ fn past_64_tracks_a_new_speaker_is_heard_once_a_track_is_free() {
     assert!(heard[FRAME..2 * FRAME] == tracks[..], "not 64 tracks heard");
     // A second on, the tracks are freed, and speaker 69 is heard when it
     // talks again.
-    process(&mut receiver, &[], &mut vec![0.0; SAMPLE_RATE as usize]);
+    process(
+        &mut receiver,
+        &port.boundary(),
+        &[],
+        &mut vec![0.0; SAMPLE_RATE as usize],
+    );
     port.collect(|_, _| {});
-    process(&mut receiver, &[], &mut []);
+    process(&mut receiver, &port.boundary(), &[], &mut []);
     port.collect(|_, _| {});
     let loud = encode(&sine(440.0, 0.5, 1)).swap_remove(0);
     port.deliver(69, 1, &loud);
-    process(&mut receiver, &[], &mut heard);
+    process(&mut receiver, &port.boundary(), &[], &mut heard);
     assert!(
         level(&heard[FRAME..2 * FRAME]) > 0.1,
         "speaker 69 is not heard"
@@ -390,23 +409,33 @@ fn a_release_beyond_the_inbox_waits_for_a_later_collect() {
     for speaker in 0..64 {
         port.deliver(speaker, 0, &packet);
     }
-    process(&mut receiver, &[], &mut []);
+    process(&mut receiver, &port.boundary(), &[], &mut []);
     port.collect(|_, _| {});
     let tracks = counts().since(base).live;
     // A second on, 63 are quiet. Speaker 0 talks on while the audio
     // thread stalls, and leaves the inbox room for 10 releases.
-    process(&mut receiver, &[], &mut vec![0.0; SAMPLE_RATE as usize]);
+    process(
+        &mut receiver,
+        &port.boundary(),
+        &[],
+        &mut vec![0.0; SAMPLE_RATE as usize],
+    );
     for frame in 1..247 {
         port.deliver(0, frame, &packet);
     }
     port.collect(|_, _| {});
-    process(&mut receiver, &[], &mut []);
+    process(&mut receiver, &port.boundary(), &[], &mut []);
     port.collect(|_, _| {});
     // Then speaker 0 goes quiet too.
-    process(&mut receiver, &[], &mut vec![0.0; SAMPLE_RATE as usize]);
+    process(
+        &mut receiver,
+        &port.boundary(),
+        &[],
+        &mut vec![0.0; SAMPLE_RATE as usize],
+    );
     for _ in 0..2 {
         port.collect(|_, _| {});
-        process(&mut receiver, &[], &mut []);
+        process(&mut receiver, &port.boundary(), &[], &mut []);
     }
     port.collect(|_, _| {});
     let left = counts().since(base).live;
@@ -423,7 +452,7 @@ fn the_audio_thread_frees_nothing_while_collect_is_late() {
     // their lists wait in `returns`.
     for speaker in 0..100 {
         port.deliver(speaker, 0, &packet);
-        process(&mut receiver, &[], &mut []);
+        process(&mut receiver, &port.boundary(), &[], &mut []);
     }
 }
 
@@ -434,7 +463,7 @@ fn the_audio_thread_frees_nothing_while_collect_is_late() {
 fn queued(packet: &[u8]) -> (Media, Port) {
     let (mut media, mut port) = media().unwrap();
     port.deliver(0, 0, packet);
-    process(&mut media, &[], &mut []);
+    process(&mut media, &port.boundary(), &[], &mut []);
     port.collect(|_, _| {});
     for speaker in [1, 2] {
         for _ in 0..126 {
@@ -462,6 +491,7 @@ fn amid_callback(
             "never caught a callback mid-queue"
         );
         let (mut media, mut port) = queued();
+        let boundary = port.boundary();
         let (act, sent) = (&act, &sent);
         let (amid, port) = thread::scope(|s| {
             let (ready, go) = mpsc::channel();
@@ -480,7 +510,7 @@ fn amid_callback(
                 (first && later.heap() == 0, port)
             });
             go.recv().expect("the Port thread died before the callback");
-            process(&mut media, input, output);
+            process(&mut media, &boundary, input, output);
             port_side.join().unwrap()
         });
         if amid {
@@ -501,7 +531,7 @@ fn a_callback_leaves_what_lands_while_it_runs() {
             port.deliver(0, 1, late);
         }
         let mut heard = [0.0; 4 * FRAME];
-        process(&mut media, &[], &mut heard);
+        process(&mut media, &port.boundary(), &[], &mut heard);
         heard
     };
     let without = heard(None);
@@ -524,14 +554,15 @@ fn collect_ends_while_the_audio_thread_keeps_encoding() {
     let tone = sine(440.0, 0.5, 1);
     let frames = tone.as_chunks::<FRAME>().0;
     let (mut sender, mut link) = keyed();
-    process(&mut sender, &frames[0], &mut [0.0; FRAME]);
+    let boundary = link.boundary();
+    process(&mut sender, &boundary, &frames[0], &mut [0.0; FRAME]);
     let mut sent = Vec::with_capacity(frames.len());
     // Each send takes a frame's time, in which the audio thread encodes
     // another frame.
     link.collect(|frame, _| {
         sent.push(frame);
         if let Some(next) = frames.get(sent.len()) {
-            process(&mut sender, next, &mut [0.0; FRAME]);
+            process(&mut sender, &boundary, next, &mut [0.0; FRAME]);
         }
     });
     assert_eq!(sent, [0]);
@@ -556,9 +587,14 @@ fn speech_after_unmute_starts_whole_in_any_callback_size() {
             let mut heard = Vec::with_capacity(tone.len());
             for at in (0..tone.len() - n).step_by(n) {
                 link.mute().set((from..to).contains(&at));
-                process(&mut sender, &tone[at..at + n], &mut scratch);
+                process(
+                    &mut sender,
+                    &link.boundary(),
+                    &tone[at..at + n],
+                    &mut scratch,
+                );
                 link.collect(|frame, packet| port.deliver(0, frame, packet));
-                process(&mut receiver, &silence, &mut out);
+                process(&mut receiver, &port.boundary(), &silence, &mut out);
                 port.collect(|_, _| {});
                 heard.extend_from_slice(&out);
             }
@@ -596,14 +632,29 @@ fn nothing_captured_while_muted_is_ever_sent() {
         let (mut sender, mut link) = keyed();
         link.set_denoise(denoise);
         // 10 ms (half frame) of loud tone before mute.
-        process(&mut sender, &tone[..FRAME / 2], &mut [0.0; FRAME / 2]);
+        process(
+            &mut sender,
+            &link.boundary(),
+            &tone[..FRAME / 2],
+            &mut [0.0; FRAME / 2],
+        );
         // 5 ms muted, then unmute and feed pure silence.
         link.mute().set(true);
-        process(&mut sender, &tone[..FRAME / 4], &mut [0.0; FRAME / 4]);
+        process(
+            &mut sender,
+            &link.boundary(),
+            &tone[..FRAME / 4],
+            &mut [0.0; FRAME / 4],
+        );
         link.mute().set(false);
         let mut sent = Vec::new();
         for _ in 0..6 {
-            process(&mut sender, &[0.0; FRAME], &mut [0.0; FRAME]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &[0.0; FRAME],
+                &mut [0.0; FRAME],
+            );
             link.collect(|frame, packet| sent.push((frame, packet.to_vec())));
         }
         assert_eq!(sent.len(), 6, "denoise={denoise}");
@@ -639,6 +690,7 @@ fn a_crossing_drops_queued_packets_and_resets_half_frame_and_history() {
         // Feed 2.5 frames of tone so outbox holds 2 packets and captured holds half a frame.
         process(
             &mut sender,
+            &link.boundary(),
             &tone[..2 * FRAME + FRAME / 2],
             &mut vec![0.0; 2 * FRAME + FRAME / 2],
         );
@@ -651,7 +703,12 @@ fn a_crossing_drops_queued_packets_and_resets_half_frame_and_history() {
         // Silence after reset decodes to silence (no half frame, no denoiser/encoder tail).
         let mut after = Vec::new();
         for _ in 0..4 {
-            process(&mut sender, &[0.0; FRAME], &mut [0.0; FRAME]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &[0.0; FRAME],
+                &mut [0.0; FRAME],
+            );
             link.collect(|frame, pkt| after.push((frame, pkt.to_vec())));
         }
         assert_eq!(after.len(), 4);
@@ -681,7 +738,7 @@ fn reset_playback_discards_stale_audio_and_preserves_gain() {
     // Start playing a couple frames so jitter buffer and decoder hold state.
     let mut out = [0.0; FRAME];
     for _ in 0..3 {
-        process(&mut receiver, &[0.0; FRAME], &mut out);
+        process(&mut receiver, &port.boundary(), &[0.0; FRAME], &mut out);
     }
     // Queue more packets before a device stop, then reset playback.
     for (frame, pkt) in talk.iter().enumerate().skip(10).take(10) {
@@ -691,7 +748,7 @@ fn reset_playback_discards_stale_audio_and_preserves_gain() {
     // Subsequent callbacks without new packets play exact silence (no stale peak).
     let mut peak = 0.0_f32;
     for _ in 0..10 {
-        process(&mut receiver, &[0.0; FRAME], &mut out);
+        process(&mut receiver, &port.boundary(), &[0.0; FRAME], &mut out);
         peak = peak.max(out.iter().fold(0.0_f32, |m, s| m.max(s.abs())));
     }
     assert_eq!(peak, 0.0, "stale playback leaked after reset_playback");
@@ -700,7 +757,7 @@ fn reset_playback_discards_stale_audio_and_preserves_gain() {
     let mut after = Vec::new();
     for (frame, pkt) in talk.iter().enumerate().take(20) {
         port.deliver(0, 100 + frame as u32, pkt);
-        process(&mut receiver, &[0.0; FRAME], &mut out);
+        process(&mut receiver, &port.boundary(), &[0.0; FRAME], &mut out);
         after.extend_from_slice(&out);
     }
     let after_peak = after.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
@@ -788,7 +845,7 @@ fn a_malformed_packet_turns_no_one_else_down_for_long() {
                 port.deliver(2, 0, &bad);
             }
             let mut out = [0.0; FRAME];
-            process(&mut receiver, &[0.0; FRAME], &mut out);
+            process(&mut receiver, &port.boundary(), &[0.0; FRAME], &mut out);
             port.collect(|_, _| {});
             heard.push(out);
         }
@@ -812,7 +869,7 @@ fn talks_twice(mut act: impl FnMut(usize, &mut Port)) -> Vec<[f32; FRAME]> {
         }
         act(callback, &mut port);
         let mut out = [0.0; FRAME];
-        process(&mut receiver, &[0.0; FRAME], &mut out);
+        process(&mut receiver, &port.boundary(), &[0.0; FRAME], &mut out);
         port.collect(|_, _| {});
         heard.push(out);
     }
@@ -868,10 +925,20 @@ fn deafened_plays_silence_from_the_next_callback_also_inside_a_frame() {
         let (mut receiver, mut port) = media().unwrap();
         let mut heard = vec![0.0; 150 * N];
         for at in (0..heard.len()).step_by(N) {
-            process(&mut sender, &talk[at..at + N], &mut [0.0; N]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &talk[at..at + N],
+                &mut [0.0; N],
+            );
             link.collect(|frame, packet| port.deliver(0, frame, packet));
             port.set_deafened(deafen && at >= AT);
-            process(&mut receiver, &[0.0; N], &mut heard[at..at + N]);
+            process(
+                &mut receiver,
+                &port.boundary(),
+                &[0.0; N],
+                &mut heard[at..at + N],
+            );
             port.collect(|_, _| {});
         }
         heard
@@ -886,9 +953,9 @@ fn deafened_plays_silence_from_the_next_callback_also_inside_a_frame() {
 #[test]
 fn a_deafen_during_a_callback_leaves_that_callback_whole() {
     let tone = encode(&sine(440.0, 0.5, 1)).swap_remove(0);
-    let (mut media, _port) = queued(&tone);
+    let (mut media, port) = queued(&tone);
     let mut plain = [0.0; 4 * FRAME];
-    process(&mut media, &[], &mut plain);
+    process(&mut media, &port.boundary(), &[], &mut plain);
     assert!(level(&plain) > 0.1);
     let mut amid = [0.0; 4 * FRAME];
     let deafen = |port: &mut Port| port.set_deafened(true);
@@ -922,7 +989,7 @@ fn voice_and_share(mut act: impl FnMut(usize, &mut Port)) -> Vec<[f32; FRAME]> {
         port.deliver(1, n as u32, voice);
         port.deliver_share(2, n as u32, share, Duration::ZERO);
         let mut out = [0.0; FRAME];
-        process(&mut media, &[], &mut out);
+        process(&mut media, &port.boundary(), &[], &mut out);
         port.collect(|_, _| {});
         heard.push(out);
     }
@@ -964,7 +1031,7 @@ fn deafened_still_sends() {
     link.set_deafened(true);
     let mut sent = Vec::new();
     for frame in talk.as_chunks::<FRAME>().0.iter().take(10) {
-        process(&mut sender, frame, &mut [0.0; FRAME]);
+        process(&mut sender, &link.boundary(), frame, &mut [0.0; FRAME]);
         link.collect(|frame, packet| sent.push((frame, packet.to_vec())));
     }
     let frames = talk[..10 * FRAME].to_vec();
@@ -1004,7 +1071,7 @@ fn the_gate_rates_the_capture_and_frames_go_denoised_only_when_asked() {
         link.set_denoise(denoise);
         let mut sent = Vec::new();
         for frame in talk.chunks(256) {
-            process(&mut sender, frame, &mut [0.0; 256]);
+            process(&mut sender, &link.boundary(), frame, &mut [0.0; 256]);
             link.collect(|frame, packet| sent.push((frame, packet.to_vec())));
         }
         let encoded = encode(if denoise { &clean } else { &talk });
@@ -1019,7 +1086,7 @@ fn metered(media: &mut Media, port: &mut Port, input: &[f32]) -> (usize, Vec<Mic
     let input = [vec![0.0; 10 * FRAME], input.to_vec()].concat();
     let (mut sent, mut levels) = (0, Vec::new());
     for frame in input.chunks(FRAME) {
-        process(media, frame, &mut [0.0; FRAME]);
+        process(media, &port.boundary(), frame, &mut [0.0; FRAME]);
         port.collect(|_, _| sent += 1);
         levels.push(port.level());
     }
@@ -1099,15 +1166,28 @@ fn the_meter_rises_at_once_and_falls_30_db_a_second() {
 fn collect_releases_by_the_clock_after_its_sends() {
     let (talk, packet) = (sine(440.0, 0.2, 1), encode(&[0.0; FRAME]).swap_remove(0));
     let (mut media, mut port) = keyed();
+    let boundary = port.boundary();
     let base = counts();
     port.deliver(0, 0, &packet);
-    process(&mut media, &talk[..FRAME], &mut [0.0; FRAME]);
+    process(&mut media, &boundary, &talk[..FRAME], &mut [0.0; FRAME]);
     port.collect(|_, _| {});
     let track = counts().since(base).live;
-    process(&mut media, &talk[FRAME..2 * FRAME], &mut [0.0; FRAME]);
-    port.collect(|_, _| process(&mut media, &[], &mut vec![0.0; SAMPLE_RATE as usize]));
+    process(
+        &mut media,
+        &boundary,
+        &talk[FRAME..2 * FRAME],
+        &mut [0.0; FRAME],
+    );
+    port.collect(|_, _| {
+        process(
+            &mut media,
+            &boundary,
+            &[],
+            &mut vec![0.0; SAMPLE_RATE as usize],
+        )
+    });
     // The audio thread hands the track back, and the next collect frees it.
-    process(&mut media, &[], &mut []);
+    process(&mut media, &boundary, &[], &mut []);
     port.collect(|_, _| {});
     let left = counts().since(base).live;
     assert!(left < track / 10, "{left} of {track} bytes left");
@@ -1122,6 +1202,7 @@ fn the_clock_counts_a_callback_once_it_has_played() {
     let talk = encode(&sine(440.0, 0.5, 4));
     let run = |watch: bool| {
         let (mut media, mut port) = media().unwrap();
+        let boundary = port.boundary();
         for (frame, packet) in talk.iter().enumerate() {
             port.deliver(0, frame as u32, packet);
         }
@@ -1138,7 +1219,7 @@ fn the_clock_counts_a_callback_once_it_has_played() {
                 });
                 go.recv().unwrap();
             }
-            process(&mut media, &[], &mut heard);
+            process(&mut media, &boundary, &[], &mut heard);
         });
         heard
     };
@@ -1206,16 +1287,21 @@ fn a_playback_reset_still_frees_the_tracks_of_speakers_gone_quiet() {
     for speaker in 0..64 {
         port.deliver(speaker, 0, &quiet);
     }
-    process(&mut receiver, &[], &mut [0.0; FRAME]);
+    process(&mut receiver, &port.boundary(), &[], &mut [0.0; FRAME]);
     port.reset_playback();
     // A second on, the 64 who left are quiet.
-    process(&mut receiver, &[], &mut vec![0.0; SAMPLE_RATE as usize]);
+    process(
+        &mut receiver,
+        &port.boundary(),
+        &[],
+        &mut vec![0.0; SAMPLE_RATE as usize],
+    );
     port.collect(|_, _| {});
-    process(&mut receiver, &[], &mut []);
+    process(&mut receiver, &port.boundary(), &[], &mut []);
     port.collect(|_, _| {});
     port.deliver(100, 0, &loud);
     let mut heard = [0.0; 3 * FRAME];
-    process(&mut receiver, &[], &mut heard);
+    process(&mut receiver, &port.boundary(), &[], &mut heard);
     assert!(
         level(&heard[FRAME..2 * FRAME]) > 0.1,
         "a new speaker is not heard"
@@ -1235,23 +1321,23 @@ fn a_playback_reset_drops_the_mixed_frame_and_the_turned_down_gain() {
     }
     let mut out = [0.0; FRAME];
     for _ in 0..5 {
-        process(&mut receiver, &[], &mut out);
+        process(&mut receiver, &port.boundary(), &[], &mut out);
     }
     let mut half = [0.0; FRAME / 2];
-    process(&mut receiver, &[], &mut half);
+    process(&mut receiver, &port.boundary(), &[], &mut half);
     assert!(peak(&half) > 0.5, "the two speakers are not heard");
     port.reset_playback();
-    process(&mut receiver, &[], &mut half);
+    process(&mut receiver, &port.boundary(), &[], &mut half);
     assert_eq!(peak(&half), 0.0, "the rest of the mixed frame played");
     // Back to a frame's start, as on the fresh receiver.
-    process(&mut receiver, &[], &mut half);
+    process(&mut receiver, &port.boundary(), &[], &mut half);
 
     let quiet = encode(&sine(440.0, 0.5, 1));
     let mut after = |receiver: &mut Media, port: &mut Port| {
         let mut heard = Vec::new();
         for (frame, packet) in quiet.iter().enumerate().take(10) {
             port.deliver(2, frame as u32, packet);
-            process(receiver, &[], &mut out);
+            process(receiver, &port.boundary(), &[], &mut out);
             heard.extend_from_slice(&out);
         }
         heard
@@ -1272,7 +1358,12 @@ fn a_playback_reset_drops_the_mixed_frame_and_the_turned_down_gain() {
 fn a_crossing_during_collect_stops_the_rest_of_the_batch() {
     let tone = sine(440.0, 0.5, 1);
     let (mut sender, mut link) = keyed();
-    process(&mut sender, &tone[..4 * FRAME], &mut vec![0.0; 4 * FRAME]);
+    process(
+        &mut sender,
+        &link.boundary(),
+        &tone[..4 * FRAME],
+        &mut vec![0.0; 4 * FRAME],
+    );
     let boundary = link.boundary();
     let mut sent = Vec::new();
     link.collect(|frame, _| {
@@ -1292,14 +1383,25 @@ fn after_a_cut_frame_the_next_number_follows_the_time_that_passed() {
     // Frame 0 goes out; frame 1 is cut at half.
     process(
         &mut sender,
+        &link.boundary(),
         &tone[..FRAME + FRAME / 2],
         &mut [0.0; FRAME + FRAME / 2],
     );
     link.mute().set(true);
-    process(&mut sender, &tone[..FRAME], &mut [0.0; FRAME]);
+    process(
+        &mut sender,
+        &link.boundary(),
+        &tone[..FRAME],
+        &mut [0.0; FRAME],
+    );
     link.mute().set(false);
     // 2.5 frames have passed, so this frame is number 3.
-    process(&mut sender, &tone[..FRAME], &mut [0.0; FRAME]);
+    process(
+        &mut sender,
+        &link.boundary(),
+        &tone[..FRAME],
+        &mut [0.0; FRAME],
+    );
     let mut sent = Vec::new();
     link.collect(|frame, _| sent.push(frame));
     assert_eq!(sent, [3]);
@@ -1316,18 +1418,18 @@ fn the_first_callback_after_a_stall_plays_nothing_from_before_it() {
     for (frame, packet) in talk.iter().enumerate().take(20) {
         port.deliver(0, frame as u32, packet);
         if frame < 6 {
-            process(&mut receiver, &[], &mut out);
+            process(&mut receiver, &port.boundary(), &[], &mut out);
         }
     }
     assert!(level(&out) > 0.1, "the speaker is not heard");
     thread::sleep(Duration::from_millis(300));
     let mut heard = vec![0.0; 10 * FRAME];
-    process(&mut receiver, &[], &mut heard);
+    process(&mut receiver, &port.boundary(), &[], &mut heard);
     assert_eq!(peak(&heard), 0.0, "the talk from before the stall played");
     let mut fresh = Vec::new();
     for (frame, packet) in talk.iter().enumerate().skip(20).take(10) {
         port.deliver(0, frame as u32, packet);
-        process(&mut receiver, &[], &mut out);
+        process(&mut receiver, &port.boundary(), &[], &mut out);
         fresh.extend_from_slice(&out);
     }
     assert!(level(&fresh) > 0.1, "the talk after the stall is not heard");
@@ -1346,23 +1448,38 @@ fn nothing_captured_before_a_stall_goes_out_after_it() {
         // A frame of tone, then in the first order a half frame; in the
         // others 3.5 frames more: tone packets wait, and a half frame.
         let (first, rest) = tone[..4 * FRAME + FRAME / 2].split_at(FRAME);
-        process(&mut sender, first, &mut [0.0; FRAME]);
+        process(&mut sender, &link.boundary(), first, &mut [0.0; FRAME]);
         if order == "audio stalls" {
             link.collect(|_, _| {});
-            process(&mut sender, &rest[..FRAME / 2], &mut [0.0; FRAME / 2]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &rest[..FRAME / 2],
+                &mut [0.0; FRAME / 2],
+            );
             for _ in 0..30 {
                 thread::sleep(Duration::from_millis(10));
                 link.collect(|_, packet| sent.push(packet.to_vec()));
             }
         } else {
-            process(&mut sender, rest, &mut vec![0.0; rest.len()]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                rest,
+                &mut vec![0.0; rest.len()],
+            );
             thread::sleep(Duration::from_millis(300));
             if order == "collect first" {
                 link.collect(|_, packet| sent.push(packet.to_vec()));
             }
         }
         for _ in 0..4 {
-            process(&mut sender, &[0.0; FRAME], &mut [0.0; FRAME]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &[0.0; FRAME],
+                &mut [0.0; FRAME],
+            );
             link.collect(|_, packet| sent.push(packet.to_vec()));
         }
         assert!(sent.len() >= 3, "{order}: {} packets", sent.len());
@@ -1382,7 +1499,7 @@ fn sends(link: &mut Port, sender: &mut Media, before: &[&dyn Fn(&Port)]) -> Vec<
     let mut sent = Vec::new();
     for step in before {
         step(link);
-        process(sender, &tone[..FRAME], &mut [0.0; FRAME]);
+        process(sender, &link.boundary(), &tone[..FRAME], &mut [0.0; FRAME]);
         let mut went = false;
         link.collect(|_, _| went = true);
         sent.push(went);
@@ -1478,10 +1595,20 @@ fn the_first_frame_after_a_press_holds_nothing_from_before_it() {
             } else {
                 8 * FRAME
             };
-            process(&mut sender, &tone[..before], &mut vec![0.0; before]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &tone[..before],
+                &mut vec![0.0; before],
+            );
             link.collect(|frame, _| panic!("frame {frame} went with the key up"));
             link.talk().set(Some(true));
-            process(&mut sender, &[0.0; FRAME], &mut [0.0; FRAME]);
+            process(
+                &mut sender,
+                &link.boundary(),
+                &[0.0; FRAME],
+                &mut [0.0; FRAME],
+            );
             let mut sent = Vec::new();
             link.collect(|_, packet| sent.push(packet.to_vec()));
             assert_eq!(sent.len(), 1, "denoise={denoise} half={half}");
@@ -1502,12 +1629,22 @@ fn the_first_frame_after_a_press_holds_nothing_from_before_it() {
 fn switching_to_the_key_drops_the_voice_frames_queued_before_it() {
     let tone = sine(440.0, 0.5, 1);
     let (mut sender, mut link) = media().unwrap();
-    process(&mut sender, &tone[..2 * FRAME], &mut [0.0; 2 * FRAME]);
+    process(
+        &mut sender,
+        &link.boundary(),
+        &tone[..2 * FRAME],
+        &mut [0.0; 2 * FRAME],
+    );
     link.talk().set(Some(false));
     // Had they come, the gate would have sent them on the second.
     let mut sent = 0;
     link.collect(|_, _| sent += 1);
-    process(&mut sender, &tone[..FRAME], &mut [0.0; FRAME]);
+    process(
+        &mut sender,
+        &link.boundary(),
+        &tone[..FRAME],
+        &mut [0.0; FRAME],
+    );
     link.collect(|_, _| sent += 1);
     assert_eq!(sent, 0);
 }
@@ -1565,9 +1702,9 @@ fn a_cue_plays_over_the_voice_and_while_deafened() {
         if frame == 10 {
             cued_port.cue(Cue::Join);
         }
-        process(&mut plain, &[], &mut out);
+        process(&mut plain, &plain_port.boundary(), &[], &mut out);
         voice.extend_from_slice(&out);
-        process(&mut cued, &[], &mut out);
+        process(&mut cued, &cued_port.boundary(), &[], &mut out);
         both.extend_from_slice(&out);
     }
     assert!(
@@ -1589,7 +1726,7 @@ fn a_cue_plays_over_the_voice_and_while_deafened() {
     port.set_deafened(true);
     port.cue(Cue::Deafen);
     let mut heard = vec![0.0; Cue::Deafen.samples() + FRAME];
-    process(&mut media, &[], &mut heard);
+    process(&mut media, &port.boundary(), &[], &mut heard);
     let (sound, after) = heard.split_at(Cue::Deafen.samples());
     assert!(peak(sound) > 0.03);
     assert_eq!(sound, cue_samples(Cue::Deafen));
@@ -1613,9 +1750,9 @@ fn a_cue_over_a_loud_voice_turns_the_sum_down_and_never_clips() {
         if frame == 10 {
             cued_port.cue(Cue::Join);
         }
-        process(&mut plain, &[], &mut out);
+        process(&mut plain, &plain_port.boundary(), &[], &mut out);
         voice.extend_from_slice(&out);
-        process(&mut cued, &[], &mut out);
+        process(&mut cued, &cued_port.boundary(), &[], &mut out);
         heard.extend_from_slice(&out);
     }
     assert!(peak(&voice) < 1.0, "the voice at 0 dB was turned down");
@@ -1642,9 +1779,9 @@ fn a_cue_asked_again_goes_on_and_another_takes_its_place() {
     let (mut media, port) = media().unwrap();
     let mut heard = vec![0.0; 2000];
     port.cue(Cue::Join);
-    process(&mut media, &[], &mut heard[..1000]);
+    process(&mut media, &port.boundary(), &[], &mut heard[..1000]);
     port.cue(Cue::Join);
-    process(&mut media, &[], &mut heard[1000..]);
+    process(&mut media, &port.boundary(), &[], &mut heard[1000..]);
     assert_eq!(heard, cue_samples(Cue::Join)[..2000]);
 
     // Leave comes as Join is at its loudest.
@@ -1656,9 +1793,9 @@ fn a_cue_asked_again_goes_on_and_another_takes_its_place() {
     let (mut fresh, port) = howl_audio::media().unwrap();
     let mut heard = vec![0.0; at + 2000];
     port.cue(Cue::Join);
-    process(&mut fresh, &[], &mut heard[..at]);
+    process(&mut fresh, &port.boundary(), &[], &mut heard[..at]);
     port.cue(Cue::Leave);
-    process(&mut fresh, &[], &mut heard[at..]);
+    process(&mut fresh, &port.boundary(), &[], &mut heard[at..]);
     let fade = SAMPLE_RATE as usize / 200;
     assert_eq!(heard[..at], join[..at]);
     assert_eq!(heard[at + fade..], leave[fade..2000]);
@@ -1674,10 +1811,10 @@ fn a_cue_asked_again_after_it_ended_plays_again() {
     let cue = cue_samples(Cue::Join);
     let mut heard = vec![0.0; cue.len()];
     port.cue(Cue::Join);
-    process(&mut media, &[], &mut heard);
+    process(&mut media, &port.boundary(), &[], &mut heard);
     assert_eq!(heard, cue);
     port.cue(Cue::Join);
-    process(&mut media, &[], &mut heard);
+    process(&mut media, &port.boundary(), &[], &mut heard);
     assert_eq!(heard, cue);
 }
 
@@ -1688,11 +1825,11 @@ fn a_cue_cut_off_by_a_long_stop_does_not_finish_late() {
     let (mut media, port) = media().unwrap();
     let mut heard = vec![0.0; 480];
     port.cue(Cue::Leave);
-    process(&mut media, &[], &mut heard);
+    process(&mut media, &port.boundary(), &[], &mut heard);
     assert!(peak(&heard) > 0.01, "Leave did not start");
     thread::sleep(CUE_LATE);
     let mut later = vec![0.0; Cue::Leave.samples()];
-    process(&mut media, &[], &mut later);
+    process(&mut media, &port.boundary(), &[], &mut later);
     assert_eq!(peak(&later), 0.0);
 }
 
@@ -1704,7 +1841,7 @@ fn a_cue_asked_long_before_the_device_runs_never_plays() {
     port.cue(Cue::Mute);
     thread::sleep(CUE_LATE);
     let mut heard = vec![0.0; Cue::Mute.samples()];
-    process(&mut media, &[], &mut heard);
+    process(&mut media, &port.boundary(), &[], &mut heard);
     assert_eq!(peak(&heard), 0.0);
 }
 
@@ -1733,7 +1870,12 @@ fn the_talk_key_neither_stops_nor_restarts_a_cue() {
                 (part + 1) * third
             };
             let span = part * third..end;
-            process(&mut media, &tone[span.clone()], &mut heard[span]);
+            process(
+                &mut media,
+                &port.boundary(),
+                &tone[span.clone()],
+                &mut heard[span],
+            );
             port.collect(|_, _| sent += 1);
         }
         assert_eq!(heard, cue, "deafened={deafened}");
@@ -1755,7 +1897,7 @@ fn a_new_bitrate_applies_from_the_next_frame_without_a_break() {
         let mut bytes = Vec::new();
         for _ in 0..50 {
             let noise: Vec<f32> = (0..FRAME).map(|_| rng.unit() as f32 - 0.5).collect();
-            process(&mut sender, &noise, &mut [0.0; FRAME]);
+            process(&mut sender, &link.boundary(), &noise, &mut [0.0; FRAME]);
             link.collect(|frame, packet| {
                 sent.push(frame);
                 bytes.push(packet.len());

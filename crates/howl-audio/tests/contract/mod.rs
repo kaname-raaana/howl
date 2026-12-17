@@ -155,7 +155,7 @@ pub fn switched(events: &mpsc::Receiver<DeviceEvent>) -> (Device, Device) {
 /// after that.
 pub fn open(
     choice: Choice,
-    callback: impl FnMut(&[f32], &mut [f32]) + Send + 'static,
+    callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
 ) -> (Duplex, mpsc::Receiver<DeviceEvent>, (Device, Device)) {
     let (record, received) = recorder();
     let duplex = Duplex::open(choice, Boundary::default(), record, callback).unwrap();
@@ -182,7 +182,7 @@ struct Counts {
 pub fn runs_one_callback_until_dropped(expect: DuplexExpect) {
     let counts = Arc::new(Counts::default());
     let seen = Arc::clone(&counts);
-    let (duplex, events, _) = open(Choice::default(), move |input, output| {
+    let (duplex, events, _) = open(Choice::default(), move |input, _, output| {
         output.fill(0.0);
         seen.calls.fetch_add(1, Relaxed);
         seen.frames.fetch_add(output.len() as u64, Relaxed);
@@ -260,7 +260,7 @@ pub fn runs_one_callback_until_dropped(expect: DuplexExpect) {
 pub fn panics_once_and_runs_on(expect: DuplexExpect) {
     let calls = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&calls);
-    let (duplex, events, _) = open(Choice::default(), move |_, output| {
+    let (duplex, events, _) = open(Choice::default(), move |_, _, output| {
         output.fill(0.0);
         seen.fetch_add(1, Relaxed);
         panic!("a bug in the callback");
@@ -291,7 +291,7 @@ pub fn panics_once_and_runs_on(expect: DuplexExpect) {
 /// One Duplex in the process has audio at a time: a second one waits until
 /// the first drops.
 pub fn takes_turns() {
-    let (first, _, _) = open(Choice::default(), |_, output| output.fill(0.0));
+    let (first, _, _) = open(Choice::default(), |_, _, output| output.fill(0.0));
     let frames = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&frames);
     let (record, events) = recorder();
@@ -299,7 +299,7 @@ pub fn takes_turns() {
         Choice::default(),
         Boundary::default(),
         record,
-        move |_, output| {
+        move |_, _, output| {
             output.fill(0.0);
             seen.fetch_add(output.len() as u64, Relaxed);
         },
@@ -352,7 +352,7 @@ pub fn a_chosen_device_runs_and_a_missing_one_falls_back() {
         choice.clone(),
         Boundary::default(),
         record,
-        move |_, output| {
+        move |_, _, output| {
             seen.fetch_add(output.len() as u64, Relaxed);
         },
     )

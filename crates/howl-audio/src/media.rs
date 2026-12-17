@@ -304,7 +304,11 @@ impl Media {
     /// it begins, at most 256 packets and speaker changes, even while the
     /// Port keeps sending. Each walks the voice list once, so that work is
     /// bounded by 256 times 64 voices.
-    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
+    ///
+    /// `epoch` is the capture boundary's epoch for `input`, as the Duplex
+    /// gives it: a crossing after the Duplex read it counts from the next
+    /// call, as it does for the Duplex.
+    pub fn process(&mut self, input: &[f32], epoch: u64, output: &mut [f32]) {
         // From the last call's end, so a slow call is no stall.
         if self.ended.is_some_and(|at| at.elapsed() >= STALL) {
             self.shared.playback_epoch.fetch_add(1, AcqRel);
@@ -317,7 +321,6 @@ impl Media {
         // Before the inbox: `input` was captured before this call began, so
         // an unmute or reset that lands during the call must not send it.
         let muted = self.shared.muted.load(Acquire);
-        let capture_epoch = self.shared.capture.epoch();
         let playback_epoch = self.shared.playback_epoch.load(Acquire);
         let deafened = self.shared.deafened.load(Relaxed);
         let asked = self.shared.cue.swap(0, Acquire);
@@ -355,8 +358,8 @@ impl Media {
             }
         }
 
-        if capture_epoch != self.capture_epoch {
-            self.capture_epoch = capture_epoch;
+        if epoch != self.capture_epoch {
+            self.capture_epoch = epoch;
             self.reset_capture();
         }
         // Each mute and the overflow crossed the boundary, so nothing is

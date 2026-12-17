@@ -123,6 +123,7 @@ struct Run {
 /// `periods` samples in turn. The canceller runs as a Duplex runs it.
 fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> Run {
     let (mut media, mut port): (Media, Port) = media().unwrap();
+    let boundary = port.boundary();
     let packets = encode(far);
     let mut canceller = Canceller::new();
     let len = near.len();
@@ -151,7 +152,7 @@ fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> R
         let start = Instant::now();
         let ((), captured) = counting(|| canceller.capture(&mut mic[..n]));
         let capture = start.elapsed();
-        media.process(&mic[..n], &mut out[..n]);
+        media.process(&mic[..n], boundary.epoch(), &mut out[..n]);
         let start = Instant::now();
         let ((), rendered) = counting(|| canceller.render(&out[..n]));
         took.push(capture + start.elapsed());

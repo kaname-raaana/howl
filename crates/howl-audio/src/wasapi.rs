@@ -982,7 +982,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, _| {
+            move |input, _, _| {
                 let now = Instant::now();
                 if let Some(last) = last {
                     seen.gap.fetch_max((now - last).as_micros() as u64, SeqCst);
@@ -1182,7 +1182,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, output| {
+            move |input, _, output| {
                 let clean = &mut clean[..input.len()];
                 clean.copy_from_slice(input);
                 canceller.capture(clean);

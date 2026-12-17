@@ -108,7 +108,9 @@ impl Duplex {
     ///
     /// `callback` then runs on a real-time audio thread until the Duplex
     /// drops: it gets microphone samples and fills as many speaker samples,
-    /// 48 kHz mono. The length can change between calls. Where a
+    /// 48 kHz mono. It also gets the capture boundary's epoch for the
+    /// samples, which `Media::process` takes. The length can change between
+    /// calls. Where a
     /// `Canceller` runs, the microphone samples come 9 ms late, and less
     /// than 10 ms more for periods that are not whole 10 ms chunks.
     /// Samples it leaves unwritten play as silence. A switch silences it
@@ -150,7 +152,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
     ) -> Result<Self, DeviceError> {
         Self::start(choice, boundary, on_event, callback, backend::start)
     }
@@ -160,7 +162,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
         start: impl FnOnce(&Arc<Control>, &Arc<Shared>, Emit) -> Result<B, DeviceError> + Send + 'static,
     ) -> Result<Self, DeviceError> {
         let shared = Arc::new(Shared::new(boundary, callback));
@@ -304,7 +306,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _| {},
+            |_, _, _| {},
             move |_, _, _| Ok(Probe(looks)),
         )
         .unwrap();

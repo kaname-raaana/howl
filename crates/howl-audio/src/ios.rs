@@ -688,7 +688,7 @@ mod tests {
         // SAFETY: `component` came from FindNext, and `unit` outlives the call.
         let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
         assert_eq!(status, 0);
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
         drop(vpio::tests::idle(unit, &shared));
         // The session stays active: deactivated right after this dispose,
         // it made a later test's New abort on an RPC timeout in the
@@ -723,7 +723,7 @@ mod tests {
         let (seen, stopper) = (Arc::clone(&events), Arc::clone(&control));
         let calls = Arc::new(AtomicUsize::new(0));
         let called = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _| {
             called.fetch_add(1, SeqCst);
         }));
         let emit = control.reporter(move |event| {

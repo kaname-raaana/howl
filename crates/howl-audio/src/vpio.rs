@@ -557,7 +557,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_period_that_the_input_cannot_hold_plays_silence_and_does_not_count() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, output| {
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output| {
             output.fill(1.0)
         }));
         // CoreAudio refuses a null unit, so the microphone reads as silence.
@@ -581,7 +581,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_start_counts_a_stall_from_when_the_start_returns() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
         let mut unit = fake(&shared);
         // SAFETY: no period runs, so nothing else touches `io`.
         unsafe { unit.io.as_mut() }.started = Instant::now() - Duration::from_secs(2);
@@ -599,7 +599,7 @@ pub(crate) mod tests {
     fn a_unit_that_will_not_go_keeps_its_io_and_leaves_the_callback() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _| {
             seen.fetch_add(1, SeqCst);
         }));
         let unit = fake(&shared);
