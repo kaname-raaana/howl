@@ -1033,10 +1033,9 @@ async fn a_frame_not_whole_in_time_makes_the_watcher_ask() {
     assert_eq!(peer.drain(0).await, [written(Packet::Keyframe)]);
 }
 
-/// A watcher keeps the share to go back in, and the sharer makes a
-/// keyframe 10 s into the frames since its last, so a seek decodes at
-/// most that much. From a sharer that makes none, the watcher asks 2 s
-/// later, as the next frame comes.
+/// A watcher keeps the share to go back in, and asks for a keyframe as a
+/// frame comes 12 s into the frames since its newest, so a seek decodes
+/// at most about that much.
 #[tokio::test]
 async fn a_watcher_asks_for_the_keyframe_a_sharer_is_late_with() {
     let t = Instant::now();
@@ -1058,11 +1057,10 @@ async fn a_watcher_asks_for_the_keyframe_a_sharer_is_late_with() {
     }
 }
 
-/// Each layer makes a keyframe unasked 10 s after the first frame since
-/// its newest: what its watchers keep to go back in decodes from one. A
-/// still picture makes none.
+/// A layer makes no keyframe unasked, however long since its newest: a
+/// watcher that keeps the share to go back in asks for one.
 #[tokio::test]
-async fn a_layer_makes_a_keyframe_10_s_into_the_frames_since_its_last() {
+async fn a_layer_makes_no_keyframe_unasked() {
     let t = Instant::now();
     let video = LayeredPreviews::default();
     let keys = video.1.clone();
@@ -1072,13 +1070,54 @@ async fn a_layer_makes_a_keyframe_10_s_into_the_frames_since_its_last() {
     asked_key(&keys, 0).await;
     each_layer(&mut p, 1, true, t + S);
     keys.lock().unwrap().clear();
-    p.tick(t + 30 * S);
-    assert!(!asked_key(&keys, 0).await, "a still picture");
-    each_layer(&mut p, 2, false, t + 31 * S);
-    p.tick(t + 40_999 * MS);
-    assert!(!asked_key(&keys, 0).await, "not yet");
-    p.tick(t + 41 * S);
-    assert!(asked_key(&keys, 0).await);
+    for s in [2, 12, 31] {
+        each_layer(&mut p, s, false, t + s * S);
+        p.tick(t + s * S);
+    }
+    assert!(top_layer(&p).is_some_and(|l| l.running), "still shares");
+    assert!(!asked_key(&keys, 0).await);
+}
+
+/// Two watchers that ask for a keyframe at once get one: the second ask
+/// went before the first's keyframe could reach its watcher. An ask
+/// that comes later gets the next keyframe.
+#[tokio::test]
+async fn watchers_that_ask_at_once_get_one_keyframe() {
+    let t = Instant::now();
+    let video = LayeredPreviews::default();
+    let keys = video.1.clone();
+    let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, Shape::default()).await;
+    each_layer(&mut p, 0, true, t);
+    p.tick(t + S);
+    asked_key(&keys, 0).await;
+    each_layer(&mut p, 1, true, t + S);
+    let on = |p: &Bound, id| match &p.lanes[&LaneId(id)].end {
+        End::Sharer(s) => s.choice.target(),
+        End::Watcher(_) => None,
+    };
+    assert_eq!([on(&p, 1), on(&p, 2)], [Some(0); 2]);
+    // The worker takes asks in order: once it has the lowest layer's, it
+    // has every ask before.
+    let asked = async |p: &mut Bound, now| {
+        let e = p.encoder.as_mut().unwrap();
+        let lowest = e.layers.len() - 1;
+        e.layers[lowest].keys.wanted = true;
+        p.tick(now);
+        assert!(asked_key(&keys, lowest as u8).await);
+        let all = std::mem::take(&mut *keys.lock().unwrap());
+        all.iter().filter(|&&l| l == 0).count()
+    };
+    let at = t + 5 * S;
+    keys.lock().unwrap().clear();
+    one.send(0, &p, Packet::Keyframe).await;
+    take(&mut p, at).await;
+    two.send(0, &p, Packet::Keyframe).await;
+    take(&mut p, at + 10 * MS).await;
+    assert_eq!(asked(&mut p, at + S).await, 1);
+
+    two.send(0, &p, Packet::Keyframe).await;
+    take(&mut p, at + 2 * S).await;
+    assert_eq!(asked(&mut p, at + 3 * S).await, 1, "asks again");
 }
 
 /// The core hears where the watch plays as the user moves it.

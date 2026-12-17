@@ -9,7 +9,7 @@ use std::{array, iter, mem};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::gate::{Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
+use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::{
     Cue, DEFAULT_BITRATE, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
     SAMPLE_RATE, Track, Vad,
@@ -304,7 +304,11 @@ impl Media {
     /// it begins, at most 256 packets and speaker changes, even while the
     /// Port keeps sending. Each walks the voice list once, so that work is
     /// bounded by 256 times 64 voices.
-    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
+    ///
+    /// `epoch` is the capture boundary's epoch for `input`, as the Duplex
+    /// gives it: a crossing after the Duplex read it counts from the next
+    /// call, as it does for the Duplex.
+    pub fn process(&mut self, input: &[f32], epoch: u64, output: &mut [f32]) {
         // From the last call's end, so a slow call is no stall.
         if self.ended.is_some_and(|at| at.elapsed() >= STALL) {
             self.shared.playback_epoch.fetch_add(1, AcqRel);
@@ -317,7 +321,6 @@ impl Media {
         // Before the inbox: `input` was captured before this call began, so
         // an unmute or reset that lands during the call must not send it.
         let muted = self.shared.muted.load(Acquire);
-        let capture_epoch = self.shared.capture.epoch();
         let playback_epoch = self.shared.playback_epoch.load(Acquire);
         let deafened = self.shared.deafened.load(Relaxed);
         let asked = self.shared.cue.swap(0, Acquire);
@@ -355,8 +358,8 @@ impl Media {
             }
         }
 
-        if capture_epoch != self.capture_epoch {
-            self.capture_epoch = capture_epoch;
+        if epoch != self.capture_epoch {
+            self.capture_epoch = epoch;
             self.reset_capture();
         }
         // Each mute and the overflow crossed the boundary, so nothing is
@@ -490,14 +493,8 @@ impl Media {
         // Rated also when the frame goes out as captured: the rating decides
         // whether it goes out at all.
         let voice = self.denoiser.process(&mut clean);
-        // On the captured frame, as the gate's constants were measured.
-        let silero = self.vad.process(&self.captured);
         let level = level(&clean);
-        let threshold = match self.shared.threshold.load(Relaxed) {
-            AUTO => Threshold::Auto,
-            db => Threshold::Level(db),
-        };
-        let talk = self.talk(threshold.hears(voice, silero, level));
+        let talk = self.talk(voice, level);
         self.show(level, talk);
         if !sending {
             self.frame = self.frame.wrapping_add(1);
@@ -545,8 +542,9 @@ impl Media {
     }
 
     /// Only a real release starts the tail: a press ends it, and switching
-    /// to the key, or a boundary, starts none.
-    fn talk(&mut self, heard: Heard) -> Talk {
+    /// to the key, or a boundary, starts none. `voice` is RNNoise's rating
+    /// and `level` the denoised level.
+    fn talk(&mut self, voice: f32, level: f32) -> Talk {
         match self.shared.talk.load(Acquire) {
             KEY_DOWN => {
                 self.gate.close();
@@ -569,7 +567,16 @@ impl Media {
             _ => {
                 self.key_down = false;
                 self.tail = 0;
-                Talk::Voice(self.gate.step(heard))
+                // Only the gate reads Silero. A switch to or from the key
+                // crosses the capture boundary, which resets it, so the
+                // gate starts on a fresh one. On the captured frame, as
+                // the gate's constants were measured.
+                let silero = self.vad.process(&self.captured);
+                let threshold = match self.shared.threshold.load(Relaxed) {
+                    AUTO => Threshold::Auto,
+                    db => Threshold::Level(db),
+                };
+                Talk::Voice(self.gate.step(threshold.hears(voice, silero, level)))
             }
         }
     }
@@ -909,5 +916,27 @@ impl Port {
     /// The call's talk switch, which starts at `None`.
     pub fn talk(&self) -> TalkSwitch {
         TalkSwitch(self.shared.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With the talk key down, then up, nothing reads Silero's score, so
+    /// it hears nothing.
+    #[test]
+    fn the_talk_key_leaves_silero_idle() {
+        let (mut media, mut port) = media().unwrap();
+        let tone: [f32; FRAME] = array::from_fn(|i| 0.1 * (i as f32 * 0.13).sin());
+        for key in [true, false] {
+            port.talk().set(Some(key));
+            for _ in 0..20 {
+                let epoch = media.shared.capture.epoch();
+                media.process(&tone, epoch, &mut [0.0; FRAME]);
+                port.collect(|_, _| {});
+            }
+            assert!(media.vad.is_fresh(), "key down {key}");
+        }
     }
 }

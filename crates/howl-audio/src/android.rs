@@ -1373,7 +1373,7 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&heard);
         let boundary = Boundary::default();
-        let shared = Arc::new(Shared::new(boundary.clone(), move |input, _| {
+        let shared = Arc::new(Shared::new(boundary.clone(), move |input, _, _| {
             lock(&sink).extend_from_slice(input);
         }));
         let mut period = idle_period(&shared);
@@ -1392,7 +1392,7 @@ mod tests {
     #[test]
     fn retire_waits_for_a_running_period_and_keeps_late_ones_out() {
         let slot = Slot::new();
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
         let generation = slot.generation();
         slot.arm(generation, idle_period(&shared));
         let (inside, leave) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -1429,7 +1429,7 @@ mod tests {
     fn a_long_speaker_period_reaches_the_callback_in_slices() {
         let lengths = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&lengths);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, output| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, output| {
             assert_eq!(input.len(), output.len());
             output.fill(1.0);
             lock(&seen).push(output.len());
@@ -1597,7 +1597,7 @@ mod tests {
             }
             lock(&seen).push(event);
         });
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
         Rig {
             follower: Follower::new(&control, &shared, emit),
             events,
@@ -1867,7 +1867,7 @@ mod tests {
         let _turns = lock(&TESTS);
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&inputs);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, _| {
             lock(&seen).push(input.iter().all(|&s| s == 0.0));
         }));
         let (streams, mic_err) = Streams::open(0, false, true, &shared, &health()).unwrap();
@@ -2104,7 +2104,7 @@ mod tests {
         let _turns = lock(&TESTS);
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _| {
             counted.fetch_add(1, SeqCst);
         }));
         let generation = SLOT.generation();
@@ -2150,7 +2150,7 @@ mod tests {
     fn after_a_failed_microphone_read_the_callback_hears_silence() {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&heard);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, _| {
             lock(&seen).extend_from_slice(input);
         }));
         let mut period = idle_period(&shared);

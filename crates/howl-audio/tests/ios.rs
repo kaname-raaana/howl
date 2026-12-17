@@ -61,7 +61,7 @@ fn a_chosen_input_runs_and_a_missing_one_falls_back_to_the_default() {
             output: Some("no such device".into()),
             ..Choice::default()
         };
-        let duplex = Duplex::open(choice, Boundary::default(), record, move |_, output| {
+        let duplex = Duplex::open(choice, Boundary::default(), record, move |_, _, output| {
             seen.fetch_add(output.len() as u64, Relaxed);
         })
         .unwrap();
@@ -133,7 +133,7 @@ fn a_duplex_dropped_in_on_event_returns_at_once_and_its_callback_stops() {
             Choice::default(),
             Boundary::default(),
             on_event,
-            move |_, output| {
+            move |_, _, output| {
                 output.fill(0.0);
                 seen.fetch_add(1, SeqCst);
             },
@@ -155,7 +155,7 @@ fn a_duplex_dropped_in_on_event_returns_at_once_and_its_callback_stops() {
             Choice::default(),
             Boundary::default(),
             record,
-            |_, output| output.fill(0.0),
+            |_, _, output| output.fill(0.0),
         )
         .unwrap();
         let opened = opening.elapsed();
@@ -181,7 +181,7 @@ fn a_drop_while_on_event_runs_returns_after_its_wait_and_no_event_follows() {
             Choice::default(),
             Boundary::default(),
             on_event,
-            |_, output| output.fill(0.0),
+            |_, _, output| output.fill(0.0),
         )
         .unwrap();
         let first = received.recv_timeout(Duration::from_secs(5)).unwrap();

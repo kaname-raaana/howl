@@ -765,7 +765,7 @@ mod tests {
             .unwrap()
         };
         let (before, known) = (streams(), lock(&ECHOES).known.clone());
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
         // No device has this ID, so the open fails after New.
         let mic = (999_999, device("none", false));
         let mac = Mac(Arc::new(Control::new(Choice::default())));
@@ -801,7 +801,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |_, output| {
+            move |_, _, output| {
                 output.fill(0.0);
                 lock(&seen).push(Instant::now());
             },
@@ -891,7 +891,7 @@ mod tests {
                         let _ = dropped.send(start.elapsed());
                     }
                 },
-                |_, output| output.fill(0.0),
+                |_, _, output| output.fill(0.0),
             )
             .unwrap(),
         );

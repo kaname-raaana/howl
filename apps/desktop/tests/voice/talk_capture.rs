@@ -9,10 +9,21 @@ use howl_ui::strings;
 use nsh_core::platform::Os;
 use nsh_testing::Headless;
 
-/// Starts a binding from the row and waits for the listener to hear it.
+/// The row asks for a key: the window's own state, which comes from the
+/// core after the listener is told.
+fn waits(app: &Headless) -> bool {
+    picked(app, "说话按键")
+        .is_some_and(|v| v == strings::PRESS_A_KEY.get() || v == strings::PRESS_A_MODIFIER.get())
+}
+
+/// Starts a binding from the row and waits until the listener hears it
+/// and the row shows it: what the window does on leaving the row, or on
+/// a second press, follows the row.
 fn capture(app: &mut Headless, fake: &Fake) -> u64 {
     app.press("role:button[说话按键]").unwrap();
-    until(app, "the capture", |_| fake.capturing().is_some());
+    until(app, "the capture", |a| {
+        fake.capturing().is_some() && waits(a)
+    });
     fake.capturing().unwrap()
 }
 
@@ -120,7 +131,9 @@ fn under_secure_input_esc_or_the_row_ends_a_binding(app: &mut Headless, fake: &F
                 .contains(&strings::KEYS_HIDDEN_CAPTURE.get())
     });
     app.press_key("escape").unwrap();
-    until(app, "Esc ended it", |_| fake.capturing().is_none());
+    until(app, "Esc ended it", |a| {
+        fake.capturing().is_none() && !waits(a)
+    });
     assert!(named(app, "说话按键").is_some(), "settings stay open");
 
     capture(app, fake);

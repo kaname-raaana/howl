@@ -146,13 +146,13 @@ pub fn relay_quality(bitrate: u32) -> ShareQuality {
 /// How long a watcher waits for the keyframe it asked for before it asks
 /// again: the request or the keyframe may be lost.
 const KEY_RETRY: Duration = Duration::from_millis(250);
-/// How long after the first frame since a layer's newest keyframe the
-/// sharer makes the next: a watcher's seek in what it keeps decodes at
-/// most this long of frames, and a still picture costs none.
+/// How long of frames since its newest keyframe a watcher that keeps the
+/// share lets come before it wants the next: a seek in what it keeps
+/// decodes at most about this much, and a still picture costs none.
 const KEY_EVERY: Duration = Duration::from_secs(10);
-/// How much longer a watcher waits for that keyframe before it asks for
-/// one, from a sharer that makes none unasked: an ask that crossed the
-/// sharer's own keyframe on the way would make a second.
+/// How much longer that watcher waits before it asks: a 0.1 sharer makes
+/// one unasked at `KEY_EVERY`, and an ask that crossed it would make a
+/// second.
 const KEY_LATE: Duration = Duration::from_secs(2);
 /// The most frames a watch decodes without showing at a time, before the
 /// link's task does what else is due: a seek may pass hundreds.
@@ -1290,11 +1290,6 @@ impl Plane {
         };
         let (frame, sized) = (f.frame, layer.size != Some(f.size));
         layer.size = Some(f.size);
-        if frame.keyframe {
-            layer.keys.stale_from = None;
-        } else if layer.keys.stale_from.is_none() {
-            layer.keys.stale_from = Some(now);
-        }
         layer.meter.add(frame.data.len(), 1);
         if sized {
             self.weigh(now);
@@ -1316,6 +1311,9 @@ impl Plane {
             }
             None => (layer.owed, layer.made_at) = (0.0, None),
         }
+        if frame.keyframe {
+            layer.keys.pending = false;
+        }
         // The preview shows the top layer, the one closest to the source.
         if n == 0
             && let Some(preview) = &mut self.previewer
@@ -1335,7 +1333,7 @@ impl Plane {
             .collect();
         // Lanes that number the frame alike share its fragments.
         let mut numbered: Vec<(u32, Vec<Arc<[u8]>>)> = Vec::new();
-        let mut moved = Vec::new();
+        let (mut moved, mut dropped) = (Vec::new(), false);
         for (&id, lane) in &mut self.lanes {
             let (End::Sharer(s), Some(path)) = (&mut lane.end, lane.path.map(|p| p.at)) else {
                 continue;
@@ -1365,8 +1363,17 @@ impl Plane {
                     numbered.len() - 1
                 }
             };
-            s.frame(&numbered[at].1, frame.keyframe, now);
+            dropped |= !s.frame(&numbered[at].1, frame.keyframe, now);
             s.pace(now, &mut lane.seal, path, &mut self.wire.out);
+        }
+        // A dropped frame shows the watcher no gap until a later frame
+        // comes, and none may, as when the picture stands still. A
+        // keyframe already asked for comes after it.
+        if dropped
+            && let Some(l) = (self.encoder.as_mut()).and_then(|e| e.layers.get_mut(n))
+            && !l.keys.pending
+        {
+            l.keys.wanted = true;
         }
         if !moved.is_empty() {
             // The layer a lane left may pause.
@@ -1514,7 +1521,14 @@ impl Plane {
                     self.wire.send(&mut lane.seal, Packet::Punch(via), from);
                 }
             },
-            (Packet::Keyframe, End::Sharer(s)) => key = s.choice.target(),
+            // An ask that comes within a round trip of the layer's last
+            // keyframe went before that keyframe reached the watcher, as
+            // when another watcher's ask made it. `KEY_RETRY` more allows
+            // for the encoder; a watcher still in need asks again.
+            (Packet::Keyframe, End::Sharer(s)) => {
+                let fresh = KEY_RETRY + s.rtt().unwrap_or_default();
+                key = s.choice.target().map(|layer| (layer, fresh));
+            }
             (Packet::Feedback(f), End::Sharer(sending)) => {
                 // A report says what came of this end's datagrams, so it
                 // proves the way there and back as an answer does: on an
@@ -1527,7 +1541,7 @@ impl Plane {
             }
             (Packet::Nack(n), End::Sharer(s)) => {
                 if !s.nack(&n, now) {
-                    key = s.choice.target();
+                    key = s.choice.target().map(|layer| (layer, Duration::ZERO));
                 }
             }
             (Packet::Want(want), End::Sharer(s)) if s.choice.want != want => {
@@ -1536,9 +1550,10 @@ impl Plane {
             }
             _ => {}
         }
-        if let Some(layer) = key
+        if let Some((layer, fresh)) = key
             && let Some(l) =
                 (self.encoder.as_mut()).and_then(|e| e.layers.get_mut(usize::from(layer)))
+            && !l.keys.asked_within(fresh, now)
         {
             l.keys.wanted = true;
         }
@@ -1579,10 +1594,7 @@ impl Plane {
     /// When `tick` has work next.
     pub fn deadline(&self) -> Option<Instant> {
         let layers = self.encoder.iter().flat_map(|e| &e.layers);
-        let keys = layers.filter_map(|l| {
-            let due = l.keys.due().filter(|_| l.running);
-            (l.keys.wanted.then_some(l.keys.next).into_iter().chain(due)).min()
-        });
+        let keys = layers.filter_map(|l| l.keys.wanted.then_some(l.keys.next));
         let lanes = self.lanes.values();
         lanes
             .filter_map(Lane::deadline)
@@ -1593,18 +1605,18 @@ impl Plane {
     }
 
     /// Asks each layer for the keyframe its watchers want, unless one
-    /// went too recently, or for the one `KEY_EVERY` after its newest.
+    /// went too recently. A watcher that keeps the share to go back in
+    /// asks for the keyframes that bound its seeks.
     fn key_if_due(&mut self, now: Instant) {
         let Some(e) = self.encoder.as_mut() else {
             return;
         };
         for (n, layer) in e.layers.iter_mut().enumerate() {
-            let due = layer.running && layer.keys.due().is_some_and(|at| now >= at);
-            if (layer.keys.wanted || due) && now >= layer.keys.next {
+            if layer.keys.wanted && now >= layer.keys.next {
                 layer.keys = KeyPace {
                     wanted: false,
+                    pending: true,
                     next: now + KEY_GAP,
-                    stale_from: None,
                 };
                 self.worker.keyframe(n as u8);
             }
@@ -1900,31 +1912,30 @@ impl Wire {
     }
 }
 
-/// When a share may make its next keyframe, and whether a watcher wants
-/// one.
+/// When a share may make its next keyframe, whether a watcher wants one,
+/// and whether the encoder has yet to give the one asked for.
 #[derive(Clone, Copy)]
 struct KeyPace {
     wanted: bool,
+    pending: bool,
     next: Instant,
-    /// When the first frame after the layer's newest keyframe, or the
-    /// one asked for, came: a watcher's seek decodes the frames since.
-    stale_from: Option<Instant>,
+}
+
+impl KeyPace {
+    /// Whether the encoder was asked for a keyframe less than `span`
+    /// before `now`.
+    fn asked_within(&self, span: Duration, now: Instant) -> bool {
+        now + KEY_GAP < self.next + span
+    }
 }
 
 impl Default for KeyPace {
     fn default() -> Self {
         Self {
             wanted: false,
+            pending: false,
             next: Instant::now(),
-            stale_from: None,
         }
-    }
-}
-
-impl KeyPace {
-    /// When the layer makes its next keyframe unasked.
-    fn due(&self) -> Option<Instant> {
-        self.stale_from.map(|at| (at + KEY_EVERY).max(self.next))
     }
 }
 
@@ -2312,9 +2323,10 @@ impl Watch {
     }
 
     /// When it asks for a keyframe: at once while the decoder needs one
-    /// live or what is kept does, else once a frame comes after the
-    /// sharer's `KEY_EVERY` one is `KEY_LATE`. A share that sends no frame,
-    /// paused or still, needs no keyframe to seek, and would make none.
+    /// live or what is kept does, else as a frame comes `KEY_EVERY` and
+    /// `KEY_LATE` after the first since its newest. A share that sends no
+    /// frame, paused or still, needs no keyframe to seek, and would make
+    /// none.
     /// Not while one is on its way: a newer one would take the sharer's
     /// queue from it.
     fn asks_at(&self) -> Option<Instant> {
@@ -2731,8 +2743,8 @@ mod tests {
         assert_eq!(numbers, [70, 71, 72]);
     }
 
-    /// The sharer makes a keyframe 10 s into the frames since its last;
-    /// one that does not gets asked 2 s later. A still picture costs none.
+    /// A watcher asks for a keyframe as a frame comes 12 s into the frames
+    /// since its newest. A still picture costs none.
     #[test]
     fn a_watcher_asks_for_the_keyframe_a_sharer_is_late_with() {
         let t = Instant::now();

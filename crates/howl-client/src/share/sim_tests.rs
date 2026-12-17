@@ -346,7 +346,8 @@ struct Sim {
     /// The size in bytes of each keyframe, else six frames' worth at the
     /// bitrate. Each other frame is one frame's worth.
     keyframe: Option<usize>,
-    /// The picture stands still, so the encoder makes no frame.
+    /// The picture stands still, so the encoder makes only the keyframes
+    /// asked for.
     still: bool,
     /// The hosts no longer reach each other straight, only through the
     /// server.
@@ -358,10 +359,10 @@ struct Sim {
     /// When the sharer asked for the relay, and when it gave it back.
     asked: Vec<Instant>,
     unrelayed: Vec<Instant>,
-    /// The frames made, the keyframes among them, and when each frame
-    /// the watcher decoded was.
+    /// The frames made, when each keyframe among them was, and when each
+    /// frame the watcher decoded was.
     made: u32,
-    keys: u32,
+    keys: Vec<Instant>,
     shown: Vec<(Instant, u32)>,
     /// The encoder's bitrate every 100 ms.
     bitrates: Vec<(Instant, u32)>,
@@ -449,7 +450,7 @@ impl Sim {
             asked: Vec::new(),
             unrelayed: Vec::new(),
             made: 0,
-            keys: 0,
+            keys: Vec::new(),
             shown: Vec::new(),
             bitrates: Vec::new(),
             trace: Vec::new(),
@@ -636,11 +637,9 @@ impl Sim {
 
     /// The sharer's next frame of each layer that runs: a keyframe when
     /// its encoder was asked for one, about six frames' worth, else a
-    /// frame at the layer's bitrate.
+    /// frame at the layer's bitrate. A still picture gives only the
+    /// keyframes asked for, as the encoders make them of the last picture.
     fn frame(&mut self) {
-        if self.still {
-            return;
-        }
         let Some(e) = self.hosts[0].plane.encoder.as_ref() else {
             return;
         };
@@ -652,14 +651,16 @@ impl Sim {
         let sizes = [top]
             .into_iter()
             .chain(LOWER.into_iter().filter(|&(w, h)| w < top.0 && h < top.1));
+        let mut made = false;
         for (n, ((running, asked, bitrate), size)) in runs.into_iter().zip(sizes).enumerate() {
-            if !running {
+            let keyframe = self.keyed[n] != Some(asked);
+            if !running || self.still && !keyframe {
                 continue;
             }
-            let keyframe = self.keyed[n] != Some(asked);
+            made = true;
             if keyframe {
                 self.keyed[n] = Some(asked);
-                self.keys += 1;
+                self.keys.push(self.now);
             }
             let frame = bitrate.unwrap_or(8_000_000) as usize / 8 / 60;
             let size_bytes = match self.keyframe {
@@ -679,8 +680,62 @@ impl Sim {
             let s = &mut self.hosts[0].plane;
             s.captured(Ok(Item::Frame(self.number, frame)), self.now);
         }
+        if made {
+            self.number += 1;
+            self.made += 1;
+        }
+    }
+
+    /// The top layer's encoder gives a frame of `bytes` now, out of turn;
+    /// its number.
+    fn frame_of(&mut self, bytes: usize) -> u32 {
+        let number = self.number;
+        let size = top_layer(&self.hosts[0].plane).and_then(|l| l.size);
+        let mut data = vec![0x55; bytes.max(8)];
+        data[..4].copy_from_slice(&number.to_be_bytes());
+        let frame = VideoFrame {
+            codec: Codec::H264,
+            keyframe: false,
+            data,
+        };
+        let frame = LayerFrame {
+            layer: 0,
+            size: size.expect("a frame showed the size"),
+            frame,
+        };
+        (self.hosts[0].plane).captured(Ok(Item::Frame(number, frame)), self.now);
         self.number += 1;
         self.made += 1;
+        number
+    }
+
+    /// Both ends start over on a lane of wire rev `rev`, as a release
+    /// that speaks it would.
+    fn rev(&mut self, rev: u16) {
+        for (n, h) in self.hosts.iter_mut().enumerate() {
+            let video: Arc<dyn Video> = Arc::new(Device {
+                decoded: self.decoded.clone(),
+                layers: h.plane.video.layers(),
+            });
+            h.plane = Plane::new(self.server, video);
+            ask(&mut h.plane, n);
+        }
+        self.setup = LaneSetup::generate(LANE, rev);
+        self.open_lane();
+    }
+
+    /// The watcher keeps the share to go back in, as a phone does.
+    fn rewinds(&mut self, rewinds: bool) {
+        if let Some(l) = self.hosts[1].plane.lanes.get_mut(&LANE)
+            && let End::Watcher(watch) = &mut l.end
+        {
+            watch.rewinds = rewinds;
+        }
+    }
+
+    /// The newest frame the watcher showed.
+    fn last_shown(&self) -> Option<u32> {
+        self.shown.last().map(|(_, n)| *n)
     }
 
     /// Runs the network and both planes for `secs`.
@@ -1221,6 +1276,57 @@ fn a_still_picture_after_congestion_keeps_the_watch() {
     assert!(s.target() >= FLOOR, "{}", s.target());
 }
 
+/// A still picture's last update goes in one datagram, which is lost.
+/// Only the next keepalive shows the watcher the gap, after the sharer's
+/// resend history would have let the datagram go; the watcher shows the
+/// update in the end, on both wire revs, whether it keeps the share or
+/// not. The late resend leaves the round trip the sharer shows as it was.
+#[test]
+fn a_still_picture_shows_its_last_update_though_its_datagram_was_lost() {
+    for rev in [howl_proto::WIRE_REV, 1] {
+        for rewinds in [false, true] {
+            let mut sim = Sim::layered(FAST, [AT_HOME; 2], 1);
+            sim.rev(rev);
+            sim.rewinds(rewinds);
+            sim.run(3.0);
+            sim.still = true;
+            sim.run(0.2);
+            let last = sim.frame_of(100);
+            let lost: Vec<_> = sim.hosts[0].plane.sent().collect();
+            assert_eq!(lost.len(), 1, "one datagram");
+            sim.run(30.0);
+            let shown = sim.last_shown();
+            assert!(
+                shown >= Some(last),
+                "rev {rev} rewinds {rewinds}: {shown:?}"
+            );
+            let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
+                panic!("the sharer's lane")
+            };
+            assert!(s.rtt() <= Some(50 * MS), "{:?}", s.rtt());
+        }
+    }
+}
+
+/// A still picture's last update comes while the lane's queue is full,
+/// so the sharer drops it: the watcher shows the picture in the end.
+#[test]
+fn a_still_picture_shows_its_last_update_though_the_sharer_dropped_it() {
+    let mut sim = Sim::layered(FAST, [AT_HOME; 2], 1);
+    sim.run(3.0);
+    sim.still = true;
+    sim.run(0.2);
+    let End::Sharer(s) = &mut sim.hosts[0].plane.lanes.get_mut(&LANE).unwrap().end else {
+        panic!("the sharer's lane")
+    };
+    s.cap(1_000_000);
+    sim.frame_of(60_000);
+    let last = sim.frame_of(100);
+    sim.run(30.0);
+    let shown = sim.last_shown();
+    assert!(shown >= Some(last), "{shown:?}");
+}
+
 /// The straight path dies while the share runs: the lane finds a path
 /// through the relay, starts its estimate over there, and the watch goes
 /// on.
@@ -1463,6 +1569,8 @@ struct Got {
     /// The keyframes made, and the frames.
     keys: u32,
     frames: u32,
+    /// The longest time with no keyframe made.
+    key_gap: Duration,
     /// How soon after the last phase began it got the top layer at 90 %
     /// of its ceiling again.
     back: Option<Duration>,
@@ -1513,6 +1621,8 @@ struct Run {
     asks: Option<Duration>,
     /// The size of each keyframe, else six frames' worth.
     keyframe: Option<usize>,
+    /// The watcher keeps the share to go back in, as a phone does.
+    rewinds: bool,
 }
 
 /// Two hosts on one network run `phases` after 10 s on the first, and
@@ -1527,8 +1637,9 @@ fn run(how: Run, phases: &[Phase]) -> Got {
     sim.hosts[1].up.loss = phases[0].2;
     sim.timer = how.windows.then_some(WINDOWS_TIMER);
     sim.keyframe = how.keyframe;
+    sim.rewinds(how.rewinds);
     sim.run(10.0);
-    let (since, made, keys) = (sim.now, sim.made, sim.keys);
+    let (since, made, keys) = (sim.now, sim.made, sim.keys.len());
     for &(secs, up, loss) in phases {
         (sim.hosts[0].up, sim.hosts[1].up.loss) = (up, loss);
         let end = sim.now + Duration::from_secs_f64(secs);
@@ -1547,6 +1658,12 @@ fn run(how: Run, phases: &[Phase]) -> Got {
     let trace: Vec<_> = sim.trace.iter().filter(|s| s.at >= since).collect();
     let n = trace.len().max(1) as f64;
     let (shown, gap) = sim.shown_since(since);
+    let made_keys = sim.keys[keys..].iter().copied();
+    let edges: Vec<_> = [since]
+        .into_iter()
+        .chain(made_keys)
+        .chain([sim.now])
+        .collect();
     Got {
         mean: trace.iter().map(|s| f64::from(s.bitrate)).sum::<f64>() / n,
         least: trace.iter().map(|s| s.bitrate).min().unwrap_or(0),
@@ -1554,8 +1671,13 @@ fn run(how: Run, phases: &[Phase]) -> Got {
         low: trace.iter().map(|s| s.estimate).min().unwrap_or(0),
         shown,
         gap,
-        keys: sim.keys - keys,
+        keys: (sim.keys.len() - keys) as u32,
         frames: sim.made - made,
+        key_gap: edges
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .max()
+            .unwrap_or_default(),
         back: (trace.iter())
             .find(|s| s.at >= last && s.on == Some(0) && f64::from(s.bitrate) >= 0.9 * TOP_CEILING)
             .map(|s| s.at - last),
@@ -1598,6 +1720,28 @@ fn keyframes_asked_every_10_s_do_not_lower_the_rate() {
         assert!(got.keys >= 3, "{got:?}");
         assert!(got.ended.is_none() && got.top == 1.0, "{got:?}");
         assert!(got.mean >= 0.9 * TOP_CEILING, "{got:?}");
+    }
+}
+
+/// A sharer makes only the keyframes its watcher asks for: a desktop
+/// watcher, which keeps nothing to go back in, needs none after its
+/// first. A phone watcher keeps the share to go back in, and asks for
+/// one `KEY_LATE` after `KEY_EVERY` of frames since its newest.
+#[test]
+fn a_sharer_makes_only_the_keyframes_its_watcher_asks_for() {
+    for rewinds in [false, true] {
+        let how = Run {
+            layers: 1,
+            rewinds,
+            ..Run::default()
+        };
+        let got = run(how, &steady(link(20.0, 30, 0.0, 0), 30.0));
+        if rewinds {
+            assert!(got.key_gap <= KEY_EVERY + KEY_LATE + 200 * MS, "{got:?}");
+        } else {
+            assert_eq!(got.keys, 0, "{got:?}");
+        }
+        assert!(got.shown >= 0.99, "{got:?}");
     }
 }
 

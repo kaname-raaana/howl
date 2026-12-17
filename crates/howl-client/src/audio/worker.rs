@@ -42,7 +42,7 @@ impl DeviceHandle for Duplex {
 }
 
 pub(super) type EventCb = Box<dyn FnMut(DeviceEvent) + Send>;
-pub(super) type AudioCb = Box<dyn FnMut(&[f32], &mut [f32]) + Send>;
+pub(super) type AudioCb = Box<dyn FnMut(&[f32], u64, &mut [f32]) + Send>;
 pub(super) type Opener = Box<
     dyn FnMut(Choice, Boundary, EventCb, AudioCb) -> Result<Box<dyn DeviceHandle>, DeviceError>
         + Send,
@@ -171,14 +171,14 @@ struct CallbackGuard {
 }
 
 impl CallbackGuard {
-    fn call(&mut self, input: &[f32], output: &mut [f32]) {
+    fn call(&mut self, input: &[f32], epoch: u64, output: &mut [f32]) {
         let Some((media, tap)) = &mut self.state else {
             return;
         };
         if let Some(tap) = tap {
-            tap(input, output, &mut |i, o| media.process(i, o));
+            tap(input, output, &mut |i, o| media.process(i, epoch, o));
         } else {
-            media.process(input, output);
+            media.process(input, epoch, output);
         }
     }
 }
@@ -342,7 +342,8 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                 let on_event: EventCb = Box::new(move |event| {
                     let _ = to.send((tag.load(Relaxed), event));
                 });
-                let callback: AudioCb = Box::new(move |input, output| guard.call(input, output));
+                let callback: AudioCb =
+                    Box::new(move |input, epoch, output| guard.call(input, epoch, output));
                 match open(choice, boundary.clone(), on_event, callback) {
                     Ok(handle) => duplex = Some(handle),
                     Err(error) => {

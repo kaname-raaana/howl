@@ -11,13 +11,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
 use std::thread;
 
 use crate::{Boundary, Canceller};
+use flush::Flush;
 
 /// Gate states. A period enters only from OPEN, and nothing leaves CLOSED.
 const OPEN: u8 = 0;
 const IN_CALL: u8 = 1;
 const CLOSED: u8 = 2;
 
-type Callback = Box<dyn FnMut(&[f32], &mut [f32]) + Send>;
+type Callback = Box<dyn FnMut(&[f32], u64, &mut [f32]) + Send>;
 
 /// What outlives each unit: the callback, which holds the call's state, and
 /// the gate that lets one period at a time touch it, whichever unit runs it.
@@ -36,7 +37,7 @@ unsafe impl Sync for Shared {}
 impl Shared {
     pub(crate) fn new(
         boundary: Boundary,
-        callback: impl FnMut(&[f32], &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
     ) -> Self {
         Self {
             gate: AtomicU8::new(OPEN),
@@ -114,10 +115,11 @@ impl Feed {
     }
 
     /// Runs one period. `output` arrives silent, and `pull` fills its
-    /// argument with the period's microphone samples or returns false; it
-    /// gets the capture boundary's epoch, so a backlog drops what it held
-    /// from before a crossing. A period longer than the buffer plays
-    /// silence.
+    /// argument with the period's microphone samples or returns false. The
+    /// capture boundary's epoch is read once per period, and `pull`, the
+    /// canceller and the callback all get it, so all of them act on the
+    /// same crossings: a backlog drops what it held from before one. A
+    /// period longer than the buffer plays silence.
     pub(crate) fn run(&self, output: &mut [f32], pull: impl FnOnce(&mut [f32], u64) -> bool) {
         let gate = &self.shared.gate;
         if gate.compare_exchange(OPEN, IN_CALL, Acquire, Relaxed) != Ok(OPEN) {
@@ -138,6 +140,7 @@ impl Feed {
             // broken, so the gate stays closed. A panic that left it
             // IN_CALL would keep `close` waiting forever.
             let epoch = self.shared.boundary.epoch();
+            let _flush = Flush::new();
             let result = panic::catch_unwind(AssertUnwindSafe(|| {
                 let heard = pull(input, epoch);
                 if !heard {
@@ -152,7 +155,7 @@ impl Feed {
                     }
                     canceller.capture(input);
                 }
-                callback(input, output);
+                callback(input, epoch, output);
                 if let Some(canceller) = canceller {
                     canceller.render(output);
                 }
@@ -168,6 +171,76 @@ impl Feed {
     }
 }
 
+/// While it lives, this thread reads subnormal floats as zero and writes
+/// zero for them. On x86 each operation on one takes a microcode assist,
+/// and RNNoise's and Opus's filters decay through them when the microphone
+/// goes silent. The bits stay set for Sonora, whose own guard then changes
+/// nothing. Elsewhere it does nothing.
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse"
+))]
+mod flush {
+    use std::arch::asm;
+
+    /// MXCSR's flush-to-zero (bit 15) and denormals-are-zero (bit 6).
+    const BITS: u32 = 0x8040;
+
+    /// The thread's MXCSR from before, if this changed it.
+    pub(super) struct Flush(Option<u32>);
+
+    impl Flush {
+        pub(super) fn new() -> Self {
+            let before = read();
+            if before & BITS == BITS {
+                return Self(None);
+            }
+            write(before | BITS);
+            Self(Some(before))
+        }
+    }
+
+    impl Drop for Flush {
+        fn drop(&mut self) {
+            if let Some(before) = self.0 {
+                write(before);
+            }
+        }
+    }
+
+    fn read() -> u32 {
+        let mut word = 0;
+        // SAFETY: `stmxcsr` stores MXCSR in the 4 bytes of `word`.
+        unsafe {
+            asm!("stmxcsr [{p}]", p = in(reg) &raw mut word, options(nostack, preserves_flags));
+        }
+        word
+    }
+
+    fn write(word: u32) {
+        // SAFETY: `word` differs from what `read` gave only in `BITS`. What
+        // runs meanwhile is audio DSP, which never tells a subnormal from
+        // zero. WebRTC runs its audio pipeline with the same bits.
+        unsafe {
+            asm!("ldmxcsr [{p}]", p = in(reg) &raw const word, options(nostack, readonly, preserves_flags));
+        }
+    }
+}
+
+#[cfg(not(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse"
+)))]
+mod flush {
+    pub(super) struct Flush;
+
+    impl Flush {
+        pub(super) fn new() -> Self {
+            Self
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -178,7 +251,7 @@ mod tests {
 
     const FRAMES: usize = 4;
 
-    fn feed(callback: impl FnMut(&[f32], &mut [f32]) + Send + 'static) -> Feed {
+    fn feed(callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static) -> Feed {
         Feed::new(
             &Arc::new(Shared::new(Boundary::default(), callback)),
             FRAMES,
@@ -196,7 +269,7 @@ mod tests {
         let mine = Arc::clone(&got);
         let mut phase = 0.0_f32;
         let boundary = Boundary::default();
-        let shared = Arc::new(Shared::new(boundary.clone(), move |input, output| {
+        let shared = Arc::new(Shared::new(boundary.clone(), move |input, _, output| {
             for sample in output.iter_mut() {
                 phase += 0.05;
                 *sample = 0.3 * phase.sin();
@@ -280,22 +353,26 @@ mod tests {
     }
 
     /// The microphone keeps hearing noise across the crossing: the silence
-    /// ends, and what it captured after the crossing goes on.
+    /// ends within a chunk of its blank, and what it captured after the
+    /// crossing goes on.
     #[test]
     fn a_crossing_silences_the_canceller_for_its_blank_alone() {
         let (input, _) = echo_run(Echo::Software, Some(20));
         let start: usize = PERIODS.iter().cycle().take(20).sum();
-        assert!(input[start..start + BLANK].iter().all(|&s| s == 0.0));
-        let next = &input[start + BLANK..start + BLANK + CHUNK];
+        let quiet = input[start..].iter().position(|&s| s != 0.0).unwrap();
+        assert!((BLANK..BLANK + CHUNK).contains(&quiet), "{quiet}");
+        let next = &input[start + quiet..start + quiet + CHUNK];
         assert!(next.iter().all(|&s| s != 0.0));
     }
 
     /// The talk key goes down after periods of `period` samples in which
     /// the microphone heard a 1 kHz tone, or silence when not `voiced`, and
-    /// hears silence from then on. The Feed runs the canceller in front of
-    /// a Media. Returns what the callback got from the press on, and the
-    /// frames the Port sent, decoded.
-    fn press(voiced: bool, period: usize) -> (Vec<f32>, Vec<f32>) {
+    /// hears silence from then on. `during` a period, the press lands while
+    /// the microphone is read, so that period was captured before it. The
+    /// Feed runs the canceller in front of a Media. Returns what the
+    /// callback got from the press on, and the frames the Port sent,
+    /// decoded.
+    fn press(voiced: bool, period: usize, during: bool) -> (Vec<f32>, Vec<f32>) {
         use std::f32::consts::PI;
         use std::sync::Mutex;
 
@@ -305,20 +382,23 @@ mod tests {
         talk.set(Some(false));
         let got = Arc::new(Mutex::new(Vec::new()));
         let mine = Arc::clone(&got);
-        let shared = Arc::new(Shared::new(port.boundary(), move |input, output| {
+        let shared = Arc::new(Shared::new(port.boundary(), move |input, epoch, output| {
             mine.lock().unwrap().extend_from_slice(input);
-            media.process(input, output);
+            media.process(input, epoch, output);
         }));
-        let feed = Feed::new(&shared, 1024, Echo::Software);
+        let feed = Feed::new(&shared, period, Echo::Software);
         let mut decoder = Decoder::new().unwrap();
         let (mut sent, mut start) = (Vec::new(), 0);
         let pressed = 2 * SAMPLE_RATE as usize / period;
-        for i in 0..pressed + 30 {
-            if i == pressed {
+        for i in 0..=pressed + (15 * FRAME).div_ceil(period) {
+            if i == pressed && !during {
                 talk.set(Some(true));
                 start = got.lock().unwrap().len();
             }
             feed.run(&mut vec![0.0; period], |input, _| {
+                if i == pressed && during {
+                    talk.set(Some(true));
+                }
                 for (j, sample) in input.iter_mut().enumerate() {
                     let t = (i * period + j) as f32 / SAMPLE_RATE as f32;
                     let tone = 0.1 * (2.0 * PI * 1000.0 * t).sin();
@@ -326,6 +406,9 @@ mod tests {
                 }
                 true
             });
+            if i == pressed && during {
+                start = got.lock().unwrap().len();
+            }
             port.collect(|_, packet| {
                 let mut frame = [0.0; FRAME];
                 decoder.decode(packet, &mut frame).unwrap();
@@ -341,34 +424,35 @@ mod tests {
     }
 
     /// Nothing the microphone captured before a press goes out after it,
-    /// whether the press falls on a chunk's edge (480) or inside one (441):
-    /// against a run that heard silence all along, what the callback gets
-    /// and what the Port sends stay within 3 dB, or under -120 dBFS.
+    /// whether the press falls on a chunk's edge (480) or inside one, for
+    /// periods shorter and longer than a chunk, between periods or during
+    /// one: against a run that heard silence all along, what the callback
+    /// gets and what the Port sends stay within 3 dB, or under -120 dBFS.
     #[test]
     fn nothing_captured_before_a_press_goes_out_after_it() {
         use crate::FRAME;
         let floor = |quiet: &[f32]| 2_f32.sqrt() * rms(quiet) + 1e-6;
-        for period in [480, 441] {
-            let (input, sent) = press(true, period);
-            let (quiet_input, quiet_sent) = press(false, period);
-            assert_eq!(input[..BLANK], quiet_input[..BLANK], "period {period}");
+        let periods = [480, 441, 256, 1024, 1056, 2180, 2181, 8192];
+        for (period, during) in periods.into_iter().flat_map(|p| [(p, false), (p, true)]) {
+            let at = format!("period {period}, during {during}");
+            let (input, sent) = press(true, period, during);
+            let (quiet_input, quiet_sent) = press(false, period, during);
+            assert_eq!(input[..BLANK], quiet_input[..BLANK], "{at}");
             let windows = input.chunks(48).zip(quiet_input.chunks(48));
             for (i, (window, quiet)) in windows.enumerate() {
                 let (got, floor) = (rms(window), floor(quiet));
-                assert!(
-                    got <= floor,
-                    "period {period}, window {i}: {got:e} > {floor:e}"
-                );
+                assert!(got <= floor, "{at}, window {i}: {got:e} > {floor:e}");
             }
-            assert_eq!(sent.len(), quiet_sent.len());
-            assert!(sent.len() >= 10 * FRAME, "{} frames", sent.len() / FRAME);
+            assert_eq!(sent.len(), quiet_sent.len(), "{at}");
+            assert!(
+                sent.len() >= 10 * FRAME,
+                "{at}: {} frames",
+                sent.len() / FRAME
+            );
             for (i, (frame, quiet)) in sent.chunks(FRAME).zip(quiet_sent.chunks(FRAME)).enumerate()
             {
                 let (got, floor) = (rms(frame), floor(quiet));
-                assert!(
-                    got <= floor,
-                    "period {period}, frame {i}: {got:e} > {floor:e}"
-                );
+                assert!(got <= floor, "{at}, frame {i}: {got:e} > {floor:e}");
             }
         }
     }
@@ -377,7 +461,7 @@ mod tests {
     fn a_failed_mic_reads_as_silence_with_the_canceller_too() {
         let quiet = Arc::new(AtomicBool::new(true));
         let seen = Arc::clone(&quiet);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, output| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, output| {
             output.fill(0.1);
             seen.fetch_and(input.iter().all(|&s| s == 0.0), SeqCst);
         }));
@@ -401,7 +485,7 @@ mod tests {
     #[test]
     fn each_feed_crosses_the_capture_boundary_before_its_unit_runs() {
         let boundary = Boundary::default();
-        let shared = Arc::new(Shared::new(boundary.clone(), |_, _| {}));
+        let shared = Arc::new(Shared::new(boundary.clone(), |_, _, _| {}));
         let before = boundary.epoch();
         let _first = Feed::new(&shared, FRAMES, Echo::Platform);
         let second = Feed::new(&shared, FRAMES, Echo::Platform);
@@ -428,7 +512,7 @@ mod tests {
         }
         let (back, returned) = std::sync::mpsc::channel();
         let held = Back(back);
-        let feed = feed(move |_, output| {
+        let feed = feed(move |_, _, output| {
             let _held = &held;
             output.fill(1.0);
         });
@@ -441,9 +525,30 @@ mod tests {
         feed.shared.close();
     }
 
+    /// On x86 each operation on a subnormal float takes a microcode assist,
+    /// and filters decay through them when the microphone goes silent. So
+    /// the callback reads them as zero, and the thread's own mode comes
+    /// back after.
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse"
+    ))]
+    #[test]
+    fn the_callback_reads_subnormals_as_zero_on_x86() {
+        use std::hint::black_box;
+        use std::sync::atomic::AtomicU32;
+        let product = || black_box(f32::MIN_POSITIVE / 4.0) * black_box(1.0);
+        let seen = Arc::new(AtomicU32::new(u32::MAX));
+        let mine = Arc::clone(&seen);
+        let feed = feed(move |_, _, _| mine.store(product().to_bits(), SeqCst));
+        feed.run(&mut [0.0; FRAMES], |_, _| true);
+        assert_eq!(f32::from_bits(seen.load(SeqCst)), 0.0);
+        assert_eq!(product(), f32::MIN_POSITIVE / 4.0, "after the period");
+    }
+
     #[test]
     fn a_failed_mic_reads_as_silence() {
-        let feed = feed(|input, output| {
+        let feed = feed(|input, _, output| {
             for (output, input) in output.iter_mut().zip(input) {
                 *output = input + 1.0;
             }
@@ -458,7 +563,7 @@ mod tests {
 
     #[test]
     fn a_period_longer_than_the_mic_buffer_plays_silence() {
-        let feed = feed(|_, output| output.fill(1.0));
+        let feed = feed(|_, _, output| output.fill(1.0));
         let mut output = [0.0; FRAMES + 1];
         feed.run(&mut output, |_, _| true);
         assert_eq!(output, [0.0; FRAMES + 1]);
@@ -467,7 +572,7 @@ mod tests {
     #[test]
     fn a_panicking_callback_plays_silence_and_is_not_called_again() {
         let mut first = true;
-        let feed = feed(move |_, output| {
+        let feed = feed(move |_, _, output| {
             output.fill(1.0);
             if mem::take(&mut first) {
                 panic!("a bug in the callback");
@@ -483,7 +588,7 @@ mod tests {
     #[test]
     fn close_waits_for_a_running_callback_and_keeps_later_ones_out() {
         static PHASE: AtomicUsize = AtomicUsize::new(0);
-        let feed = feed(|_, _| {
+        let feed = feed(|_, _, _| {
             PHASE.fetch_add(1, SeqCst);
             thread::sleep(Duration::from_millis(50));
             PHASE.fetch_add(1, SeqCst);
@@ -502,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_microphone_read_that_panics_plays_silence_and_lets_close_return() {
-        let feed = feed(|_, output| output.fill(1.0));
+        let feed = feed(|_, _, output| output.fill(1.0));
         let mut output = [0.0; FRAMES];
         feed.run(&mut output, |_, _| panic!("a bug in the microphone read"));
         assert_eq!(output, [0.0; FRAMES]);

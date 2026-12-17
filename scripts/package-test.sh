@@ -149,6 +149,31 @@ test_phone_lock() {
     run check_phone_lock "$tmp/root.lock" "$tmp/missing-phone.lock" && fail "missing phone lockfile passed"
 }
 
+test_nsh() {
+    printf 'version = 4\n\n[[package]]\nname = "nsh-core"\nversion = "0.9.0"\n\n[[package]]\nname = "nsh-macros"\nversion = "0.9.0"\n' >"$tmp/nsh.lock"
+    stub nsh 'echo "nsh 0.9.0 (24aaed6)"'
+    run check_nsh "$tmp/nsh.lock" || fail "nsh 0.9.0 for crates 0.9.0 failed: $(cat "$tmp/err")"
+    stub nsh 'echo "nsh 0.8.1 (1234567)"'
+    run check_nsh "$tmp/nsh.lock" && fail "nsh 0.8.1 for crates 0.9.0 passed"
+    rg -qF "nsh 0.8.1" "$tmp/err" && rg -qF "0.9.0" "$tmp/err" || fail "the nsh report: $(cat "$tmp/err")"
+    printf '\n[[package]]\nname = "nsh-base"\nversion = "0.8.1"\n' >>"$tmp/nsh.lock"
+    run check_nsh "$tmp/nsh.lock" && fail "crates of two nsh versions passed"
+    rm -f "$tmp/bin/nsh"
+}
+
+test_nsh_json() {
+    printf '{"name": "Howl", "version": "9.9.9", "build": 9009009}' >"$tmp/nsh.json"
+    version=9.9.9 build=9009009 run check_nsh_json "$tmp/nsh.json" ||
+        fail "a matching nsh.json failed: $(cat "$tmp/err")"
+    version=9.9.10 build=9009010 run check_nsh_json "$tmp/nsh.json" && fail "nsh.json 9.9.9 passed for 9.9.10"
+    rg -qF "9.9.10" "$tmp/err" || fail "the nsh.json report: $(cat "$tmp/err")"
+    version=9.9.9 build=9009010 run check_nsh_json "$tmp/nsh.json" && fail "nsh.json build 9009009 passed for 9009010"
+    printf '{"name": "Howl"}' >"$tmp/nsh.json"
+    version=9.9.9 build=9009009 run check_nsh_json "$tmp/nsh.json" && fail "an nsh.json without version passed"
+    (read_version && read_build "$version" && check_nsh_json "$here/../apps/mobile/nsh.json") ||
+        fail "apps/mobile/nsh.json differs from the workspace's version"
+}
+
 test_weak_framework() {
     local flags
     flags=$(RUSTFLAGS="--remap-path-prefix=/a=/b" bash -c "source '$here/package.sh'; ios_rustflags")
@@ -299,7 +324,7 @@ test_manifest() {
     [ "$(jq -r '.version' "$out")" = "9.9.9" ] || fail "latest.json version mismatch"
 }
 
-for t in checkout version build scan setup phone_lock weak_framework sign_apk sign_mac tools minos mac_icon sums manifest; do
+for t in checkout version build scan setup phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums manifest; do
     "test_$t"
 done
 if [ "$failed" -ne 0 ]; then

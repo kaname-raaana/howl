@@ -34,9 +34,10 @@
 # Release checklist:
 # 1. Version PR: raise `version` in [workspace.package] of Cargo.toml and
 #    commit the Cargo.lock that the next build writes. Set the same
-#    version and the next build in apps/mobile/nsh.json, and add the
-#    release to RELEASES in crates/howl-proto/src/rev.rs. Run
-#    scripts/compat-e2e.sh against each release in the window.
+#    version and build in apps/mobile/nsh.json (package.sh refuses a
+#    mismatch), and add the release to RELEASES in
+#    crates/howl-proto/src/rev.rs. Run scripts/compat-e2e.sh against each
+#    release in the window.
 # 2. On the merge commit, in a clean checkout: scripts/package.sh
 # 3. Before a server update: howl-server backup --db <db> <new file>
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and
@@ -213,6 +214,28 @@ check_phone_lock() {
     if [ -n "$drift" ]; then
         echo "the phone app's lock takes other versions than Cargo.lock:" >&2
         echo "$drift" >&2
+        return 1
+    fi
+}
+
+# Fails unless `nsh --version` is the one version of the nsh-* crates in
+# the Cargo.lock $1: another CLI may write no phone lock, or one of its own.
+check_nsh() {
+    local cli crates
+    cli=$(nsh --version | awk '$1 == "nsh" {print $2}')
+    crates=$(lock_versions "$1" | awk '$1 ~ /^nsh-/ {print $2}' | sort -u | paste -sd ' ' -)
+    if [ -z "$crates" ] || [ "$cli" != "$crates" ]; then
+        echo "nsh ${cli:-unknown} does not match the nsh crates of Cargo.lock (${crates:-none}): install that version" >&2
+        return 1
+    fi
+}
+
+# Fails unless the phone app's nsh.json $1 holds $version and $build.
+check_nsh_json() {
+    local json
+    json=$(jq -r '"\(.version) \(.build)"' "$1") || return 1
+    if [ "$json" != "$version $build" ]; then
+        echo "$1 holds version and build $json, not $version $build: set them" >&2
         return 1
     fi
 }
@@ -584,6 +607,10 @@ main() {
     read_version
     read_build "$version"
     read_scheme
+    check_nsh_json "$root/apps/mobile/nsh.json"
+    if [[ " ${targets[*]} " =~ " "(android|ios)" " ]]; then
+        check_nsh "$root/Cargo.lock"
+    fi
     if [[ $HOME$root =~ [[:space:]] ]]; then
         echo "the home or the checkout's path has white space, which RUSTFLAGS cannot hold" >&2
         return 1
