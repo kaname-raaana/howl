@@ -86,7 +86,7 @@ pub struct Server {
     udp: UdpSocket,
     key: Arc<Keypair>,
     db: Connection,
-    _lock: DbLock,
+    lock: DbLock,
     kept: Kept,
     blob_kbps: Option<u32>,
     /// Where each `Put`'s bytes wait until the database takes them.
@@ -130,7 +130,7 @@ impl Server {
             udp,
             key: Arc::new(key),
             db,
-            _lock: lock,
+            lock,
             kept,
             blob_kbps: None,
             incoming,
@@ -231,14 +231,14 @@ impl Server {
     /// when the tasks took longer than `STOP_WAIT` to stop. The writer is a
     /// thread, which no abort reaches: after such a stop, or when `run` is
     /// dropped, it still writes what it holds, unless the process ends
-    /// first.
+    /// first, and keeps the database locked until then.
     pub async fn run(self, stop: impl Future<Output = ()>) -> io::Result<()> {
         let (hub_tx, hub_rx) = mpsc::channel(hub::INBOX);
         let (voice_tx, voice_rx) = mpsc::unbounded_channel();
         let bounds = Bounds {
             relay_bitrates: howl_proto::relay_bitrates(hub::relay_ceiling(self.relay_mbps)),
         };
-        let (writes, writer) = store::writer(self.db);
+        let (writes, writer) = store::writer(self.db, self.lock);
         let shared = Arc::new(Shared::new(writes.disk(), self.blob_kbps, self.incoming));
         let (ip_bans, bans) = watch::channel(self.kept.book.ip_bans());
         let mut tasks = Tasks::default();
@@ -275,9 +275,7 @@ impl Server {
                 Some(handshake),
             )
         };
-        let served = serve(tasks, self.listener, link, hub_tx, stop).await;
-        drop(self._lock);
-        served
+        serve(tasks, self.listener, link, hub_tx, stop).await
     }
 }
 

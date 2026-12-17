@@ -1890,8 +1890,8 @@ mod tests {
     /// A hub whose writes reach a database in `dir`, with `quota`.
     fn hub_on_disk(dir: &std::path::Path, quota: u64) -> (Hub, std::thread::JoinHandle<()>) {
         let seed = ["Lobby".into(), "Side".into()];
-        let (db, _lock) = crate::store::open(&dir.join("chat.db"), &seed).unwrap();
-        let (writes, thread) = crate::store::writer(db);
+        let (db, lock) = crate::store::open(&dir.join("chat.db"), &seed).unwrap();
+        let (writes, thread) = crate::store::writer(db, lock);
         let (hub, _voice) = hub();
         let kept = Kept {
             recent: hub.recent,

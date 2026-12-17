@@ -918,8 +918,8 @@ pub fn next_seq(db: &Connection, now_ms: u64) -> io::Result<u64> {
 /// Starts the thread that writes behind the hub and reads blob parts and pages
 /// of chat for the links. It ends when the hub drops `Writes`, after it
 /// has written all that is queued, or with an error if the disk still
-/// refuses a batch then.
-pub fn writer(mut db: Connection) -> (Writes, thread::JoinHandle<io::Result<()>>) {
+/// refuses a batch then. It holds `lock` until it has closed `db`.
+pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<io::Result<()>>) {
     let (writes, shared) = Writes::new();
     let thread = thread::spawn(move || {
         let (queue, wake) = &*shared;
@@ -997,6 +997,8 @@ pub fn writer(mut db: Connection) -> (Writes, thread::JoinHandle<io::Result<()>>
             ),
             Err(e) => eprintln!("the server database was not checkpointed: {e}"),
         }
+        drop(db);
+        drop(lock);
         result
     });
     (writes, thread)
@@ -1459,7 +1461,7 @@ mod tests {
     fn a_refused_book_lands_once_the_disk_takes_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (mut db, _lock) = open(&path).unwrap();
+        let (mut db, lock) = open(&path).unwrap();
         let (id, member) = bob();
         let mut live = Book::new(
             ServerInfo::default(),
@@ -1469,7 +1471,7 @@ mod tests {
         keep(&mut db, &live).unwrap();
         let side = Connection::open(&path).unwrap();
         side.execute_batch(REFUSE).unwrap();
-        let (writes, thread) = writer(db);
+        let (writes, thread) = writer(db, lock);
         let (saved, mut hears) = oneshot::channel();
         live.members.clear();
         writes.send_book(live.clone(), Some(saved));
@@ -1492,7 +1494,7 @@ mod tests {
     fn the_writer_reports_a_book_the_disk_still_refuses_at_the_end() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (mut db, _lock) = open(&path).unwrap();
+        let (mut db, lock) = open(&path).unwrap();
         let (id, member) = bob();
         let members = HashMap::from([(id, member)]);
         keep(
@@ -1501,7 +1503,7 @@ mod tests {
         )
         .unwrap();
         db.execute_batch(REFUSE).unwrap();
-        let (writes, thread) = writer(db);
+        let (writes, thread) = writer(db, lock);
         let (saved, mut hears) = oneshot::channel();
         writes.send_book(Book::default(), Some(saved));
         drop(writes);
@@ -1806,11 +1808,11 @@ mod tests {
     fn a_refused_batch_lands_once_the_disk_takes_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (db, _lock) = open(&path).unwrap();
+        let (db, lock) = open(&path).unwrap();
         db.busy_timeout(Duration::ZERO).unwrap();
         let side = Connection::open(&path).unwrap();
         side.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let (writes, thread) = writer(db);
+        let (writes, thread) = writer(db, lock);
         assert!(writes.send_chat(LOBBY, chat(1, "kept")));
         let (BlobWrite::Put(blob), mut stored) = put(Hash([7; 32]), vec![1], meta(1)) else {
             unreachable!()
@@ -1841,11 +1843,11 @@ mod tests {
     fn chats_the_writer_holds_count_against_the_queue() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (db, _lock) = open(&path).unwrap();
+        let (db, lock) = open(&path).unwrap();
         db.busy_timeout(RETRY).unwrap();
         let side = Connection::open(&path).unwrap();
         side.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let (writes, thread) = writer(db);
+        let (writes, thread) = writer(db, lock);
         for seq in 0..WRITES as u64 {
             assert!(writes.send_chat(LOBBY, chat(seq, "hi")));
         }
