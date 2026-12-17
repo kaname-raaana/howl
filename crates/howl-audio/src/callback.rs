@@ -294,10 +294,12 @@ mod tests {
 
     /// The talk key goes down after periods of `period` samples in which
     /// the microphone heard a 1 kHz tone, or silence when not `voiced`, and
-    /// hears silence from then on. The Feed runs the canceller in front of
-    /// a Media. Returns what the callback got from the press on, and the
-    /// frames the Port sent, decoded.
-    fn press(voiced: bool, period: usize) -> (Vec<f32>, Vec<f32>) {
+    /// hears silence from then on. `during` a period, the press lands while
+    /// the microphone is read, so that period was captured before it. The
+    /// Feed runs the canceller in front of a Media. Returns what the
+    /// callback got from the press on, and the frames the Port sent,
+    /// decoded.
+    fn press(voiced: bool, period: usize, during: bool) -> (Vec<f32>, Vec<f32>) {
         use std::f32::consts::PI;
         use std::sync::Mutex;
 
@@ -316,11 +318,14 @@ mod tests {
         let (mut sent, mut start) = (Vec::new(), 0);
         let pressed = 2 * SAMPLE_RATE as usize / period;
         for i in 0..pressed + 30 {
-            if i == pressed {
+            if i == pressed && !during {
                 talk.set(Some(true));
                 start = got.lock().unwrap().len();
             }
             feed.run(&mut vec![0.0; period], |input, _| {
+                if i == pressed && during {
+                    talk.set(Some(true));
+                }
                 for (j, sample) in input.iter_mut().enumerate() {
                     let t = (i * period + j) as f32 / SAMPLE_RATE as f32;
                     let tone = 0.1 * (2.0 * PI * 1000.0 * t).sin();
@@ -328,6 +333,9 @@ mod tests {
                 }
                 true
             });
+            if i == pressed && during {
+                start = got.lock().unwrap().len();
+            }
             port.collect(|_, packet| {
                 let mut frame = [0.0; FRAME];
                 decoder.decode(packet, &mut frame).unwrap();
@@ -343,34 +351,34 @@ mod tests {
     }
 
     /// Nothing the microphone captured before a press goes out after it,
-    /// whether the press falls on a chunk's edge (480) or inside one (441):
-    /// against a run that heard silence all along, what the callback gets
-    /// and what the Port sends stay within 3 dB, or under -120 dBFS.
+    /// whether the press falls on a chunk's edge (480) or inside one (441),
+    /// between periods or during one: against a run that heard silence all
+    /// along, what the callback gets and what the Port sends stay within
+    /// 3 dB, or under -120 dBFS.
     #[test]
     fn nothing_captured_before_a_press_goes_out_after_it() {
         use crate::FRAME;
         let floor = |quiet: &[f32]| 2_f32.sqrt() * rms(quiet) + 1e-6;
-        for period in [480, 441] {
-            let (input, sent) = press(true, period);
-            let (quiet_input, quiet_sent) = press(false, period);
-            assert_eq!(input[..BLANK], quiet_input[..BLANK], "period {period}");
+        for (period, during) in [(480, false), (441, false), (480, true), (441, true)] {
+            let at = format!("period {period}, during {during}");
+            let (input, sent) = press(true, period, during);
+            let (quiet_input, quiet_sent) = press(false, period, during);
+            assert_eq!(input[..BLANK], quiet_input[..BLANK], "{at}");
             let windows = input.chunks(48).zip(quiet_input.chunks(48));
             for (i, (window, quiet)) in windows.enumerate() {
                 let (got, floor) = (rms(window), floor(quiet));
-                assert!(
-                    got <= floor,
-                    "period {period}, window {i}: {got:e} > {floor:e}"
-                );
+                assert!(got <= floor, "{at}, window {i}: {got:e} > {floor:e}");
             }
-            assert_eq!(sent.len(), quiet_sent.len());
-            assert!(sent.len() >= 10 * FRAME, "{} frames", sent.len() / FRAME);
+            assert_eq!(sent.len(), quiet_sent.len(), "{at}");
+            assert!(
+                sent.len() >= 10 * FRAME,
+                "{at}: {} frames",
+                sent.len() / FRAME
+            );
             for (i, (frame, quiet)) in sent.chunks(FRAME).zip(quiet_sent.chunks(FRAME)).enumerate()
             {
                 let (got, floor) = (rms(frame), floor(quiet));
-                assert!(
-                    got <= floor,
-                    "period {period}, frame {i}: {got:e} > {floor:e}"
-                );
+                assert!(got <= floor, "{at}, frame {i}: {got:e} > {floor:e}");
             }
         }
     }
