@@ -1311,6 +1311,9 @@ impl Plane {
             }
             None => (layer.owed, layer.made_at) = (0.0, None),
         }
+        if frame.keyframe {
+            layer.keys.pending = false;
+        }
         // The preview shows the top layer, the one closest to the source.
         if n == 0
             && let Some(preview) = &mut self.previewer
@@ -1330,7 +1333,7 @@ impl Plane {
             .collect();
         // Lanes that number the frame alike share its fragments.
         let mut numbered: Vec<(u32, Vec<Arc<[u8]>>)> = Vec::new();
-        let mut moved = Vec::new();
+        let (mut moved, mut dropped) = (Vec::new(), false);
         for (&id, lane) in &mut self.lanes {
             let (End::Sharer(s), Some(path)) = (&mut lane.end, lane.path.map(|p| p.at)) else {
                 continue;
@@ -1360,8 +1363,17 @@ impl Plane {
                     numbered.len() - 1
                 }
             };
-            s.frame(&numbered[at].1, frame.keyframe, now);
+            dropped |= !s.frame(&numbered[at].1, frame.keyframe, now);
             s.pace(now, &mut lane.seal, path, &mut self.wire.out);
+        }
+        // A dropped frame shows the watcher no gap until a later frame
+        // comes, and none may, as when the picture stands still. A
+        // keyframe already asked for comes after it.
+        if dropped
+            && let Some(l) = (self.encoder.as_mut()).and_then(|e| e.layers.get_mut(n))
+            && !l.keys.pending
+        {
+            l.keys.wanted = true;
         }
         if !moved.is_empty() {
             // The layer a lane left may pause.
@@ -1509,7 +1521,14 @@ impl Plane {
                     self.wire.send(&mut lane.seal, Packet::Punch(via), from);
                 }
             },
-            (Packet::Keyframe, End::Sharer(s)) => key = s.choice.target(),
+            // An ask that comes within a round trip of the layer's last
+            // keyframe went before that keyframe reached the watcher, as
+            // when another watcher's ask made it. `KEY_RETRY` more allows
+            // for the encoder; a watcher still in need asks again.
+            (Packet::Keyframe, End::Sharer(s)) => {
+                let fresh = KEY_RETRY + s.rtt().unwrap_or_default();
+                key = s.choice.target().map(|layer| (layer, fresh));
+            }
             (Packet::Feedback(f), End::Sharer(sending)) => {
                 // A report says what came of this end's datagrams, so it
                 // proves the way there and back as an answer does: on an
@@ -1522,7 +1541,7 @@ impl Plane {
             }
             (Packet::Nack(n), End::Sharer(s)) => {
                 if !s.nack(&n, now) {
-                    key = s.choice.target();
+                    key = s.choice.target().map(|layer| (layer, Duration::ZERO));
                 }
             }
             (Packet::Want(want), End::Sharer(s)) if s.choice.want != want => {
@@ -1531,9 +1550,10 @@ impl Plane {
             }
             _ => {}
         }
-        if let Some(layer) = key
+        if let Some((layer, fresh)) = key
             && let Some(l) =
                 (self.encoder.as_mut()).and_then(|e| e.layers.get_mut(usize::from(layer)))
+            && !l.keys.asked_within(fresh, now)
         {
             l.keys.wanted = true;
         }
@@ -1595,6 +1615,7 @@ impl Plane {
             if layer.keys.wanted && now >= layer.keys.next {
                 layer.keys = KeyPace {
                     wanted: false,
+                    pending: true,
                     next: now + KEY_GAP,
                 };
                 self.worker.keyframe(n as u8);
@@ -1891,18 +1912,28 @@ impl Wire {
     }
 }
 
-/// When a share may make its next keyframe, and whether a watcher wants
-/// one.
+/// When a share may make its next keyframe, whether a watcher wants one,
+/// and whether the encoder has yet to give the one asked for.
 #[derive(Clone, Copy)]
 struct KeyPace {
     wanted: bool,
+    pending: bool,
     next: Instant,
+}
+
+impl KeyPace {
+    /// Whether the encoder was asked for a keyframe less than `span`
+    /// before `now`.
+    fn asked_within(&self, span: Duration, now: Instant) -> bool {
+        now + KEY_GAP < self.next + span
+    }
 }
 
 impl Default for KeyPace {
     fn default() -> Self {
         Self {
             wanted: false,
+            pending: false,
             next: Instant::now(),
         }
     }
