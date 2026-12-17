@@ -189,4 +189,38 @@ mod tests {
         CascadedBiQuadFilter::new(&HIGH_PASS).process_in_place(&mut ours);
         assert_eq!(ours, sonoras[0]);
     }
+
+    /// Where a click into the microphone peaks in what comes out, in
+    /// periods of `period` samples, and how late the canceller said its
+    /// output was.
+    fn lag(period: usize, at: usize) -> usize {
+        let mut canceller = Canceller::new();
+        let mut mic = vec![0.0; SAMPLE_RATE as usize / 4];
+        mic[at] = 0.5;
+        let mut out = Vec::new();
+        for span in mic.chunks(period) {
+            let mut samples = span.to_vec();
+            canceller.capture(&mut samples);
+            canceller.render(&vec![0.0; samples.len()]);
+            out.extend(samples);
+        }
+        let peak = (0..out.len()).max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()));
+        peak.unwrap() - at
+    }
+
+    /// AEC3 itself holds 430 samples. Periods of whole chunks wait for no
+    /// more, and other periods for less than a chunk more.
+    #[test]
+    fn the_microphone_waits_only_for_what_the_period_shape_needs() {
+        for at in [4800, 4801, 5039, 5279] {
+            for period in [480, 960] {
+                assert_eq!(lag(period, at), 430, "period {period}, click at {at}");
+            }
+            for period in [441, 192, 240, 256, 1024] {
+                let lag = lag(period, at);
+                assert!(lag < 430 + CHUNK, "period {period}, click at {at}: {lag}");
+            }
+        }
+    }
 }
+
