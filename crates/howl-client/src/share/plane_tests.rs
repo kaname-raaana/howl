@@ -1058,11 +1058,10 @@ async fn a_watcher_asks_for_the_keyframe_a_sharer_is_late_with() {
     }
 }
 
-/// Each layer makes a keyframe unasked 10 s after the first frame since
-/// its newest: what its watchers keep to go back in decodes from one. A
-/// still picture makes none.
+/// A layer makes no keyframe unasked, however long since its newest: a
+/// watcher that keeps the share to go back in asks for one.
 #[tokio::test]
-async fn a_layer_makes_a_keyframe_10_s_into_the_frames_since_its_last() {
+async fn a_layer_makes_no_keyframe_unasked() {
     let t = Instant::now();
     let video = LayeredPreviews::default();
     let keys = video.1.clone();
@@ -1072,13 +1071,12 @@ async fn a_layer_makes_a_keyframe_10_s_into_the_frames_since_its_last() {
     asked_key(&keys, 0).await;
     each_layer(&mut p, 1, true, t + S);
     keys.lock().unwrap().clear();
-    p.tick(t + 30 * S);
-    assert!(!asked_key(&keys, 0).await, "a still picture");
-    each_layer(&mut p, 2, false, t + 31 * S);
-    p.tick(t + 40_999 * MS);
-    assert!(!asked_key(&keys, 0).await, "not yet");
-    p.tick(t + 41 * S);
-    assert!(asked_key(&keys, 0).await);
+    for s in [2, 12, 31] {
+        each_layer(&mut p, s, false, t + s * S);
+        p.tick(t + s * S);
+    }
+    assert!(top_layer(&p).is_some_and(|l| l.running), "still shares");
+    assert!(!asked_key(&keys, 0).await);
 }
 
 /// The core hears where the watch plays as the user moves it.
