@@ -513,10 +513,11 @@ fn short_answers_after_silence_open_and_keep_first_frame() {
         for denoise in [false, true] {
             let (mut m, mut port) = media().unwrap();
             port.set_denoise(denoise);
+            let boundary = port.boundary();
             let mut sent: Vec<(u32, Vec<u8>)> = Vec::new();
             let mut open_at = None;
             for (at, f) in (0..).zip(frames(&pcm)) {
-                m.process(&f, &mut [0.0; FRAME]);
+                m.process(&f, boundary.epoch(), &mut [0.0; FRAME]);
                 port.collect(|frame, pkt| {
                     // The gate opens on the frame the pre-roll goes with.
                     open_at.get_or_insert(at);

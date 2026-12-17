@@ -146,9 +146,11 @@ impl FakeRig {
         }
     }
 
+    /// Runs a period as a Duplex does, with the capture boundary's epoch.
     fn process(&self, input: &[f32], output: &mut [f32]) {
+        let epoch = lock(&self.0.boundary).as_ref().map_or(0, Boundary::epoch);
         if let Some(cb) = lock(&self.0.audio_cb).as_mut() {
-            cb(input, output);
+            cb(input, epoch, output);
         }
     }
 
@@ -614,6 +616,7 @@ fn the_talk_key_sends_quiet_frames_and_drops_the_gate_pre_roll() {
 #[test]
 fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let (mut media, port) = howl_audio::media().unwrap();
+    let boundary = port.boundary();
     let mut voice = Voice::from_port(port);
     voice.set_mic(true);
     let mut out = [0.0; FRAME];
@@ -621,17 +624,17 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();
     // Frame 0: Silero has no full window yet, so the gate holds it.
-    media.process(talk.next().unwrap(), &mut out);
+    media.process(talk.next().unwrap(), boundary.epoch(), &mut out);
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(talk.next().unwrap(), &mut out);
+    media.process(talk.next().unwrap(), boundary.epoch(), &mut out);
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
     for chunk in talk {
-        media.process(chunk, &mut out);
+        media.process(chunk, boundary.epoch(), &mut out);
         voice.collect(&mut |f, _| sent.push(f));
     }
     assert!(!sent.is_empty(), "the gate sends speech again");

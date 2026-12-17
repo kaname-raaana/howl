@@ -982,7 +982,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, _| {
+            move |input, _, _| {
                 let now = Instant::now();
                 if let Some(last) = last {
                     seen.gap.fetch_max((now - last).as_micros() as u64, SeqCst);
@@ -1169,6 +1169,7 @@ mod tests {
         let heard = Arc::new(Mutex::new((
             Vec::with_capacity(len),
             Vec::with_capacity(len),
+            0,
         )));
         let mine = Arc::clone(&heard);
         let mut canceller = Canceller::new();
@@ -1181,7 +1182,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, output| {
+            move |input, _, output| {
                 let clean = &mut clean[..input.len()];
                 clean.copy_from_slice(input);
                 canceller.capture(clean);
@@ -1191,6 +1192,7 @@ mod tests {
                 }
                 canceller.render(output);
                 let mut heard = mine.lock().unwrap();
+                heard.2 = canceller.delay();
                 let room = len - heard.0.len().min(len);
                 heard.0.extend_from_slice(&input[..input.len().min(room)]);
                 heard.1.extend_from_slice(&clean[..input.len().min(room)]);
@@ -1203,8 +1205,8 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
         }
         drop(duplex);
-        let (raw, mut clean) = mem::take(&mut *heard.lock().unwrap());
-        clean.drain(..Canceller::DELAY);
+        let (raw, mut clean, delay) = mem::take(&mut *heard.lock().unwrap());
+        clean.drain(..delay);
         clean.resize(len, 0.0);
         (raw, clean)
     }

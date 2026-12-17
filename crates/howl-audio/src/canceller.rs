@@ -7,11 +7,16 @@ use crate::SAMPLE_RATE;
 /// The 10 ms that AEC3 takes at a time.
 pub(crate) const CHUNK: usize = SAMPLE_RATE as usize / 100;
 
-/// What goes out as silence after a crossing of the capture boundary: the
-/// `Canceller::DELAY` samples made of what the microphone captured before
-/// it, and the few more over which AEC3's band filters spread a sample.
-/// 99 % of a click's energy is out 33 samples after the delay.
-pub(crate) const BLANK: usize = 2 * CHUNK;
+/// How late AEC3 gives back what it takes.
+const LAG: usize = 430;
+
+/// Cleaned samples that go out as silence after a crossing of the capture
+/// boundary: `LAG`, and the few more over which AEC3's band filters spread
+/// a sample. 99 % of a click's energy is out 33 samples after the lag.
+pub(crate) const BLANK: usize = CHUNK;
+
+/// `Canceller::cleaned`'s length.
+const RING: u64 = 2 * CHUNK as u64;
 
 /// Sonora's high-pass filter for 48 kHz, which AEC3 needs in front of it.
 const HIGH_PASS: [BiQuadCoefficients; 3] = [
@@ -39,22 +44,26 @@ const HIGH_PASS: [BiQuadCoefficients; 3] = [
 /// One call frees a buffer once: AEC3's comfort noise lets it go after
 /// 1000 blocks of 4 ms in which the microphone did not clip.
 ///
-/// The microphone comes out `Self::DELAY` samples late.
+/// The microphone comes out `delay` samples late.
 pub struct Canceller {
     /// Howl's, not Sonora's, so that a crossing can clear it: its state
     /// rings on for over 100 ms with what the microphone captured before.
     high_pass: CascadedBiQuadFilter,
     apm: AudioProcessing,
-    /// Microphone samples, the first `at` of them, waiting for a whole
-    /// chunk.
+    /// Microphone samples, the last `taken % CHUNK` of them, waiting for a
+    /// whole chunk.
     captured: [f32; CHUNK],
-    /// The last chunk with the echo removed. Its samples from `at` on have
-    /// not gone out yet.
-    cleaned: [f32; CHUNK],
-    at: usize,
-    /// Samples still to go out as silence after a crossing of the capture
-    /// boundary.
-    blank: usize,
+    /// The last two chunks with the echo removed: the microphone's sample
+    /// `n` at `n % (2 * CHUNK)`.
+    cleaned: [f32; 2 * CHUNK],
+    /// Samples the microphone gave.
+    taken: u64,
+    /// Samples of `cleaned` that went out. Of the `taken` that went out,
+    /// the rest were silence that let a chunk fill.
+    sent: u64,
+    /// `cleaned` goes out as silence before this sample: it holds what the
+    /// microphone captured before a crossing of the capture boundary.
+    quiet: u64,
     played: [f32; CHUNK],
     filled: usize,
     /// Where AEC3 writes the render chunk, which it leaves as it is.
@@ -68,10 +77,6 @@ impl Default for Canceller {
 }
 
 impl Canceller {
-    /// How late the microphone comes out, 19 ms: a chunk to fill, and 430
-    /// samples inside AEC3.
-    pub const DELAY: usize = CHUNK + 430;
-
     pub fn new() -> Self {
         let mut config = Config {
             echo_canceller: Some(EchoCanceller {
@@ -91,51 +96,77 @@ impl Canceller {
                 .render_config(mono)
                 .build(),
             captured: [0.0; CHUNK],
-            cleaned: [0.0; CHUNK],
-            at: 0,
-            blank: 0,
+            cleaned: [0.0; 2 * CHUNK],
+            taken: 0,
+            sent: 0,
+            quiet: 0,
             played: [0.0; CHUNK],
             filled: 0,
             sink: [0.0; CHUNK],
         }
     }
 
+    /// How late the microphone comes out now: 430 samples, and less than
+    /// a chunk more for periods that do not end where chunks do. It grows
+    /// only when a period needs it to, and a crossing lowers it again.
+    pub fn delay(&self) -> usize {
+        LAG + self.held()
+    }
+
+    fn held(&self) -> usize {
+        (self.taken - self.sent) as usize
+    }
+
+    fn at(&self) -> usize {
+        (self.taken % CHUNK as u64) as usize
+    }
+
     /// Replaces `samples`, as the microphone captured them, with what it
-    /// captured `Self::DELAY` samples before, the echo removed. A sample
-    /// that is not finite counts as silence.
+    /// captured `delay` samples before, the echo removed. A sample that is
+    /// not finite counts as silence.
     pub fn capture(&mut self, samples: &mut [f32]) {
+        // Silence first, so that each later sample's chunk is whole by the
+        // time it goes out.
+        let end = (self.at() + samples.len()) % CHUNK;
+        let mut wait = end.saturating_sub(self.held());
         for samples in samples.chunks_mut(CHUNK) {
-            let (now, later) = samples.split_at_mut(samples.len().min(CHUNK - self.at));
-            self.take(now);
-            self.take(later);
+            let (now, later) = samples.split_at_mut(samples.len().min(CHUNK - self.at()));
+            self.take(now, &mut wait);
+            self.take(later, &mut wait);
         }
     }
 
     /// `capture` for samples that reach the end of the current chunk at
     /// most.
-    fn take(&mut self, samples: &mut [f32]) {
-        let span = self.at..self.at + samples.len();
-        let captured = &mut self.captured[span.clone()];
+    fn take(&mut self, samples: &mut [f32], wait: &mut usize) {
+        let at = self.at();
+        let captured = &mut self.captured[at..at + samples.len()];
         for (kept, &sample) in captured.iter_mut().zip(&*samples) {
             *kept = finite(sample);
         }
         self.high_pass.process_in_place(captured);
-        for (sample, &clean) in samples.iter_mut().zip(&self.cleaned[span]) {
-            *sample = match self.blank.checked_sub(1) {
-                Some(left) => {
-                    self.blank = left;
-                    0.0
-                }
-                None => clean,
-            };
-        }
-        self.at += samples.len();
-        if self.at == CHUNK {
-            self.at = 0;
+        self.taken += samples.len() as u64;
+        if at + samples.len() == CHUNK {
+            let slot = ((self.taken - CHUNK as u64) % RING) as usize;
             // Fails only for a stream shape other than the one built.
-            let _ = self
-                .apm
-                .process_capture_f32(&[&self.captured], &mut [&mut self.cleaned]);
+            let _ = self.apm.process_capture_f32(
+                &[&self.captured],
+                &mut [&mut self.cleaned[slot..slot + CHUNK]],
+            );
+        }
+        for sample in samples {
+            if let Some(left) = wait.checked_sub(1) {
+                *wait = left;
+                *sample = 0.0;
+                continue;
+            }
+            let n = self.sent;
+            self.sent += 1;
+            *sample = if n < self.quiet {
+                0.0
+            } else {
+                self.cleaned[(n % RING) as usize]
+            };
         }
     }
 
@@ -153,11 +184,12 @@ impl Canceller {
         }
     }
 
-    /// The capture boundary was crossed: what `capture` and AEC3 still
-    /// hold from before goes out as silence, and the high-pass filter
-    /// forgets it. The echo's model stays, as the room did.
+    /// The capture boundary was crossed: what `capture` holds back from
+    /// before it goes, what AEC3 still holds goes out as silence, and the
+    /// high-pass filter forgets it. The echo's model stays, as the room did.
     pub fn cross(&mut self) {
-        self.blank = BLANK;
+        self.sent = self.taken;
+        self.quiet = self.taken + BLANK as u64;
         self.high_pass.reset();
     }
 }
@@ -188,5 +220,41 @@ mod tests {
         let mut ours = noise;
         CascadedBiQuadFilter::new(&HIGH_PASS).process_in_place(&mut ours);
         assert_eq!(ours, sonoras[0]);
+    }
+
+    /// How late a click into the microphone peaks in what comes out, in
+    /// periods of `period` samples: as late as the canceller says.
+    fn lag(period: usize, at: usize) -> usize {
+        let mut canceller = Canceller::new();
+        let mut mic = vec![0.0; SAMPLE_RATE as usize / 4];
+        mic[at] = 0.5;
+        let (mut out, mut said) = (Vec::new(), Vec::new());
+        for span in mic.chunks(period) {
+            let mut samples = span.to_vec();
+            canceller.capture(&mut samples);
+            canceller.render(&vec![0.0; samples.len()]);
+            out.extend(samples);
+            said.resize(out.len(), canceller.delay());
+        }
+        let peak = (0..out.len()).max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()));
+        let peak = peak.unwrap();
+        assert_eq!(peak - at, said[peak], "period {period}, click at {at}");
+        peak - at
+    }
+
+    /// AEC3 itself holds `LAG` samples. Periods of whole chunks wait for
+    /// no more, and other periods for less than a chunk more, as `delay`
+    /// says.
+    #[test]
+    fn the_microphone_waits_only_for_what_the_period_shape_needs() {
+        for at in [4800, 4801, 5039, 5279] {
+            for period in [480, 960] {
+                assert_eq!(lag(period, at), LAG, "period {period}, click at {at}");
+            }
+            for period in [441, 192, 240, 256, 1024] {
+                let lag = lag(period, at);
+                assert!(lag < LAG + CHUNK, "period {period}, click at {at}: {lag}");
+            }
+        }
     }
 }

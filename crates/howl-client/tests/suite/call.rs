@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::common::TestServer;
-use howl_audio::{FRAME, Media, SAMPLE_RATE, media};
+use howl_audio::{Boundary, FRAME, Media, SAMPLE_RATE, media};
 use howl_client::{
     Action, Captured, Client, Codec, Codecs, Decoding, Encoding, Failed, Heard, LayerFrame, Layout,
     Made, Server, ShareProblem, ShareSource, Update, UserId, Video, VideoFrame, Voice, Volume,
@@ -19,6 +19,8 @@ const PERIOD: usize = SAMPLE_RATE as usize / 100;
 
 struct Phone {
     media: Media,
+    /// The call's capture boundary, which a Duplex would read.
+    boundary: Boundary,
     client: Client,
     /// The servers as the client last showed them.
     shown: Arc<Mutex<Vec<Server>>>,
@@ -30,6 +32,7 @@ fn call(server: &TestServer, n: usize) -> Vec<Phone> {
         .map(|i| {
             let dir = tempfile::tempdir().unwrap();
             let (media, port) = media().unwrap();
+            let boundary = port.boundary();
             let shown = Arc::new(Mutex::new(Vec::new()));
             let into = shown.clone();
             let sink = move |updates: Vec<Update>| {
@@ -52,6 +55,7 @@ fn call(server: &TestServer, n: usize) -> Vec<Phone> {
             client.act(Action::Connect(server.key()));
             Phone {
                 media,
+                boundary,
                 client,
                 shown,
                 _dir: dir,
@@ -166,7 +170,7 @@ fn talk(phones: &mut [Phone], periods: usize, clock: &mut usize) -> Vec<f32> {
         for (i, phone) in phones.iter_mut().enumerate() {
             let mut out = [0.0; PERIOD];
             let input = if i == 0 { &said[..] } else { &silence };
-            phone.media.process(input, &mut out);
+            phone.media.process(input, phone.boundary.epoch(), &mut out);
             let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             loudest[i] = loudest[i].max(peak);
         }
