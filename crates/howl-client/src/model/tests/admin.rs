@@ -445,3 +445,57 @@ fn channel_admin_requests_need_a_known_channel_and_a_valid_name() {
         assert_eq!(t.act(action), [out]);
     }
 }
+
+/// What the user asks of the server while its dropped link retries, as
+/// through the apps' grace that still shows it online, goes once the
+/// next session starts. A server ended for good keeps none of it.
+#[test]
+fn what_an_admin_asks_while_the_link_retries_goes_once_it_is_back() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let rename = || Action::Admin {
+        server: A,
+        change: AdminChange::ServerName("杭州".into()),
+    };
+    let token = Token([4; 16]);
+    let asks = [
+        rename(),
+        Action::RevokeInvite { server: A, token },
+        Action::CreateInvite {
+            server: A,
+            days: 7,
+            admin: false,
+            request: 9,
+        },
+    ];
+    for ask in asks {
+        assert_eq!(t.act(ask), [], "nothing goes while the link is down");
+    }
+    let link = T::dialed(&t.retry(A), A);
+    let sent: Vec<_> = (t.welcome(A, link, &["Lobby"]).into_iter())
+        .filter_map(|o| match o {
+            Out::Send(A, msg) => Some(msg),
+            _ => None,
+        })
+        .collect();
+    let invite = ClientMsg::Invite {
+        days: 7,
+        admin: false,
+    };
+    for msg in [
+        ClientMsg::SetServerName("杭州".into()),
+        ClientMsg::Revoke(token),
+        invite,
+    ] {
+        assert!(sent.contains(&msg), "{msg:?} in {sent:?}");
+    }
+
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    t.act(rename());
+    t.act(Action::Disconnect(A));
+    let link = T::dialed(&t.act(Action::Connect(A)), A);
+    let out = t.welcome(A, link, &["Lobby"]);
+    let renamed = Out::Send(A, ClientMsg::SetServerName("杭州".into()));
+    assert!(!out.contains(&renamed), "a disconnect ends it: {out:?}");
+}
