@@ -444,6 +444,31 @@ async fn an_invite_is_answered_only_once_the_disk_keeps_it() {
     assert_eq!(kept, 1);
 }
 
+/// One admin's invite that waits for the disk holds no one else's answer,
+/// even once that admin has left.
+#[tokio::test]
+async fn an_invite_that_waits_for_the_disk_holds_no_other_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, _running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let mut bob = Session::join(addr, &key, "Bob", ann.invite(false).await).await;
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON invite
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;";
+    side.execute_batch(refuse).unwrap();
+
+    let ask = |admin| ClientMsg::Invite { days: 1, admin };
+    ann.send(ask(true)).await;
+    bob.send(ask(true)).await;
+    let soon = Duration::from_secs(1);
+    let refused = ServerMsg::InviteDenied(Denied::NotAdmin);
+    assert_eq!(timeout(soon, bob.answer()).await, Ok(refused.clone()));
+    drop(ann);
+    bob.send(ask(true)).await;
+    assert_eq!(timeout(soon, bob.answer()).await, Ok(refused));
+}
+
 /// A member online uses an admin invite without logging in again: they
 /// become an admin, everyone hears it, and the session goes on.
 #[tokio::test]

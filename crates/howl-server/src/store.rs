@@ -20,7 +20,7 @@ use howl_proto::{
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
-use tokio::sync::{OwnedSemaphorePermit, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 
 use crate::index::Meta;
 use crate::members::{Book, Invite, Member};
@@ -154,9 +154,8 @@ struct Queue {
     waiting: Batch,
     /// How many books were ever queued: the last one's number.
     queued: u64,
-    /// Each hears once the book of its number, or a newer one, is on the
-    /// disk; dropped unheard if the server stops first.
-    saved: Vec<(u64, oneshot::Sender<()>)>,
+    /// The number of the newest book on the disk.
+    saved: watch::Sender<u64>,
     /// The chats the writer holds, which count against `WRITES`.
     in_hand: usize,
     closed: bool,
@@ -213,14 +212,24 @@ impl Writes {
     }
 
     /// Queues `book`, the whole membership, in place of any older one
-    /// still waiting; `saved` hears once it is on the disk.
-    pub fn send_book(&self, book: Book, saved: Option<oneshot::Sender<()>>) {
+    /// still waiting, and gives its number.
+    pub fn send_book(&self, book: Book) -> u64 {
         let mut q = self.shared.0.lock().unwrap();
         q.queued += 1;
         q.waiting.book = Some(book);
-        let number = q.queued;
-        q.saved.extend(saved.map(|tx| (number, tx)));
         self.shared.1.notify_one();
+        q.queued
+    }
+
+    /// The number of the last book queued, which the disk has once
+    /// `saved` reaches it.
+    pub fn last_book(&self) -> u64 {
+        self.shared.0.lock().unwrap().queued
+    }
+
+    /// The number of the newest book on the disk.
+    pub fn saved(&self) -> watch::Receiver<u64> {
+        self.shared.0.lock().unwrap().saved.subscribe()
     }
 
     /// Notes when a message named the blob or a client fetched it. One
@@ -947,14 +956,8 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
             match written {
                 Ok(()) => {
                     refused = false;
-                    let (done, wait) = std::mem::take(&mut q.saved)
-                        .into_iter()
-                        .partition(|(n, _)| *n <= last);
-                    q.saved = wait;
-                    drop(q);
-                    for (_, saved) in done {
-                        let _ = saved.send(());
-                    }
+                    q.saved
+                        .send_if_modified(|saved| last != std::mem::replace(saved, last));
                 }
                 Err(e) => {
                     refused = true;
@@ -1441,10 +1444,10 @@ mod tests {
     }
 
     /// Whether `saved` hears within `wait`.
-    fn heard(saved: &mut oneshot::Receiver<()>, wait: Duration) -> bool {
+    fn heard(saved: &watch::Receiver<u64>, number: u64, wait: Duration) -> bool {
         let until = Instant::now() + wait;
         while Instant::now() < until {
-            if saved.try_recv().is_ok() {
+            if *saved.borrow() >= number {
                 return true;
             }
             thread::sleep(Duration::from_millis(10));
@@ -1472,15 +1475,15 @@ mod tests {
         let side = Connection::open(&path).unwrap();
         side.execute_batch(REFUSE).unwrap();
         let (writes, thread) = writer(db, lock);
-        let (saved, mut hears) = oneshot::channel();
+        let saved = writes.saved();
         live.members.clear();
-        writes.send_book(live.clone(), Some(saved));
-        assert!(!heard(&mut hears, RETRY + RETRY / 2));
+        let number = writes.send_book(live.clone());
+        assert!(!heard(&saved, number, RETRY + RETRY / 2));
         assert!(holds(&side, id));
         live.info.name = Some("杭州".into());
-        writes.send_book(live, None);
+        writes.send_book(live);
         side.execute_batch("DROP TRIGGER refuse").unwrap();
-        assert!(heard(&mut hears, RETRY * 4));
+        assert!(heard(&saved, number, RETRY * 4));
         assert!(!holds(&side, id));
         let name: String = (side.query_row("SELECT name FROM setting", [], |r| r.get(0))).unwrap();
         assert_eq!(name, "杭州");
@@ -1504,12 +1507,12 @@ mod tests {
         .unwrap();
         db.execute_batch(REFUSE).unwrap();
         let (writes, thread) = writer(db, lock);
-        let (saved, mut hears) = oneshot::channel();
-        writes.send_book(Book::default(), Some(saved));
+        let saved = writes.saved();
+        writes.send_book(Book::default());
         drop(writes);
         let ended = thread.join().unwrap();
         assert!(ended.is_err_and(|e| e.to_string().contains("not saved")));
-        assert_eq!(hears.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_eq!(*saved.borrow(), 0);
     }
 
     /// The channels read back in their order with their settings. One the
