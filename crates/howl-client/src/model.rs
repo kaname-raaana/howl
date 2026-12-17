@@ -1362,7 +1362,7 @@ impl Model {
     pub fn on_time(&mut self, now: Instant) {
         if let Some((key, gone)) = self.shares.wait_over(now) {
             if let Some(room) = entry(&mut self.servers, key).and_then(|e| e.room.as_mut()) {
-                gone.stopped(room, self.next_notice, now);
+                gone.gave_up(room, self.next_notice, now);
                 self.next_notice += 1;
             }
             self.fx.server_changed();

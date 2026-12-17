@@ -998,7 +998,8 @@ pub struct Room {
     pub shares_known: bool,
     /// The share this user asked to watch here, until it ends, this user
     /// moves to another channel, or leaves the server. A share lost with
-    /// its sharer's link ends it after a wait for them to share it again.
+    /// its sharer's link, or one no path reaches its sharer for any more,
+    /// ends it after a wait for them to come back.
     pub watch: Option<WatchGoal>,
     /// The share whose pictures this device shows: its lane is open. A
     /// watch asked for shows here once the server opens it; until then
