@@ -932,7 +932,8 @@ mod tests {
         for key in [true, false] {
             port.talk().set(Some(key));
             for _ in 0..20 {
-                media.process(&tone, &mut [0.0; FRAME]);
+                let epoch = media.shared.capture.epoch();
+                media.process(&tone, epoch, &mut [0.0; FRAME]);
                 port.collect(|_, _| {});
             }
             assert!(media.vad.is_fresh(), "key down {key}");
