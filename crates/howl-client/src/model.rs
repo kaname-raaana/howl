@@ -217,6 +217,9 @@ struct Entry {
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
+    /// What the user asked of the server while its dropped link retries,
+    /// done once the next session starts.
+    later: Vec<Action>,
     /// Until when the devices stay open for the call this link dropped,
     /// while it comes back. Read only while the link is down.
     device_until: Option<Instant>,
@@ -286,6 +289,13 @@ impl Model {
     }
 
     pub fn act(&mut self, action: Action) {
+        if let Some(e) = asks(&action).and_then(|key| entry(&mut self.servers, key))
+            && e.room.is_some()
+            && e.conn.session().is_none()
+        {
+            e.later.push(action);
+            return;
+        }
         match action {
             Action::AddServer {
                 key,
@@ -759,15 +769,13 @@ impl Model {
                 users,
                 server,
                 version,
-            } => e.welcome(
-                self.me,
-                users,
-                server,
-                version,
-                &mut self.voices,
-                now,
-                &mut self.fx,
-            ),
+            } => {
+                let voices = &mut self.voices;
+                e.welcome(self.me, users, server, version, voices, now, &mut self.fx);
+                for action in std::mem::take(&mut e.later) {
+                    self.act(action);
+                }
+            }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
             LinkEvent::Rtt(rtt) => {
                 if let Some(room) = e.room.as_mut() {
@@ -1667,6 +1675,7 @@ impl Entry {
             messages: messages::Messages::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
+            later: Vec::new(),
             device_until: None,
             started: shares::Starts::default(),
         }
@@ -1698,6 +1707,17 @@ impl Entry {
 
 fn entry(servers: &mut [Entry], key: ServerKey) -> Option<&mut Entry> {
     servers.iter_mut().find(|e| e.saved.key == key)
+}
+
+/// The server `action` asks something of: asked while its dropped link
+/// retries, it waits for the next session.
+fn asks(action: &Action) -> Option<ServerKey> {
+    match action {
+        Action::CreateInvite { server, .. }
+        | Action::RevokeInvite { server, .. }
+        | Action::Admin { server, .. } => Some(*server),
+        _ => None,
+    }
 }
 
 impl Model {
