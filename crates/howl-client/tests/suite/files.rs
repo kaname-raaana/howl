@@ -110,6 +110,27 @@ fn a_file_empty_too_large_or_badly_named_says_why_and_a_path_is_cut() {
     assert_eq!(file(&ann, key, 0).unwrap().name, "notes_old.txt");
 }
 
+/// A server that keeps fewer blob bytes than `MAX_FILE` takes smaller
+/// files: the core refuses one over its limit before it goes, and sends
+/// one within it.
+#[test]
+fn a_file_over_a_smaller_servers_limit_is_refused_before_it_goes() {
+    let mut server = TestServer::start(&["Lobby"]);
+    let quota = 4 * 1024 * 1024;
+    server.stop();
+    server.blob_quota = Some(quota);
+    server.run();
+    let key = server.key();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ann = User::start(dir.path(), "Ann", &[&server]);
+    online(&mut ann, key);
+    let over = vec![1; quota as usize + 1];
+    assert_eq!(send(&ann, key, "over.bin", over), Err(NotSent::TooLarge));
+    let within = vec![1; quota as usize / 2];
+    assert_eq!(send(&ann, key, "within.bin", within), Ok(()));
+    ann.until("sent", |u| u.said(key) == [(String::new(), Delivery::Sent)]);
+}
+
 #[test]
 fn a_file_the_server_let_go_shows_as_gone_once_asked_for() {
     let mut server = TestServer::start(&["Lobby"]);
