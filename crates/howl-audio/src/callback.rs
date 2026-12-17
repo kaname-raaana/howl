@@ -441,6 +441,27 @@ mod tests {
         feed.shared.close();
     }
 
+    /// On x86 each operation on a subnormal float takes a microcode assist,
+    /// and filters decay through them when the microphone goes silent. So
+    /// the callback reads them as zero, and the thread's own mode comes
+    /// back after.
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse"
+    ))]
+    #[test]
+    fn the_callback_reads_subnormals_as_zero_on_x86() {
+        use std::hint::black_box;
+        use std::sync::atomic::AtomicU32;
+        let product = || black_box(f32::MIN_POSITIVE / 4.0) * black_box(1.0);
+        let seen = Arc::new(AtomicU32::new(u32::MAX));
+        let mine = Arc::clone(&seen);
+        let feed = feed(move |_, _| mine.store(product().to_bits(), SeqCst));
+        feed.run(&mut [0.0; FRAMES], |_, _| true);
+        assert_eq!(f32::from_bits(seen.load(SeqCst)), 0.0);
+        assert_eq!(product(), f32::MIN_POSITIVE / 4.0, "after the period");
+    }
+
     #[test]
     fn a_failed_mic_reads_as_silence() {
         let feed = feed(|input, output| {
