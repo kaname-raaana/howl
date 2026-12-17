@@ -6,8 +6,8 @@ use howl_proto::{
     BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
     CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, LaneId,
     MAX_CHANNELS, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture, Posted,
-    Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, User, UserId, VoiceId,
-    VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
+    Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS, User, UserId,
+    VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -366,10 +366,10 @@ impl Hub {
         // A link that ended before the hub took its login has dropped its
         // queue. Such a login changes nothing, so no one hears of a user who
         // was never reachable.
-        // The Welcome's parts, the History, the Unread, the Shares and the
-        // Admins. A link's queue holds `OUTBOX`; a test may make one too
-        // small for a split Welcome.
-        let first = (WELCOME_PARTS + 4).min(out.tx.max_capacity());
+        // The Welcome's parts, the History, the Unread's parts, the Shares
+        // and the Admins. A link's queue holds `OUTBOX`; a test may make one
+        // too small for a split Welcome.
+        let first = (WELCOME_PARTS + UNREAD_PARTS + 3).min(out.tx.max_capacity());
         let Ok(first) = out.tx.try_reserve_many(first) else {
             return;
         };
@@ -420,12 +420,15 @@ impl Hub {
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
         let history = self.history(place.channel);
-        let unread = self.reads.unread(id, &self.lasts(rev));
+        let unread = self.reads.unread(id, &self.lasts(rev), rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
-        debug_assert!(welcome.len() + 3 < first.len());
-        let rest = [history, unread, shares, ServerMsg::Admins(admins)];
-        for (permit, msg) in first.zip(welcome.into_iter().chain(rest)) {
+        debug_assert!(welcome.len() + unread.len() + 2 <= first.len());
+        let rest = [shares, ServerMsg::Admins(admins)];
+        let all = (welcome.into_iter().chain([history]))
+            .chain(unread)
+            .chain(rest);
+        for (permit, msg) in first.zip(all) {
             permit.send(msg);
         }
         let session = Session {
@@ -2228,15 +2231,15 @@ mod tests {
                 .is_none_or(|recent| recent.is_empty())
         );
         assert_eq!(
-            hub.reads.unread(bob.id, &[(ChannelId(1), 0)]),
-            ServerMsg::Unread {
+            hub.reads.unread(bob.id, &[(ChannelId(1), 0)], WIRE_REV),
+            [ServerMsg::Unread {
                 channels: vec![howl_proto::ChannelRead {
                     channel: ChannelId(1),
                     last: 0,
                     read: 0,
                 }],
                 mentions: Vec::new(),
-            }
+            }]
         );
     }
 }

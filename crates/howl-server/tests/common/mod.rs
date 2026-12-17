@@ -346,13 +346,23 @@ impl Session {
         assert_eq!(channel, info.channels[0].id, "the first channel's");
         let ServerMsg::Unread {
             channels: reads,
-            mentions,
+            mut mentions,
         } = link.recv().await.unwrap()
         else {
             panic!("no Unread")
         };
-        let ServerMsg::Shares(shares) = link.recv().await.unwrap() else {
-            panic!("no Shares")
+        let shares = loop {
+            match link.recv().await.unwrap() {
+                ServerMsg::Unread {
+                    channels,
+                    mentions: more,
+                } => {
+                    assert_eq!(channels, reads, "each Unread names every channel");
+                    mentions.extend(more);
+                }
+                ServerMsg::Shares(shares) => break shares,
+                other => panic!("no Shares: {other:?}"),
+            }
         };
         let ServerMsg::Admins(admins) = link.recv().await.unwrap() else {
             panic!("no Admins")

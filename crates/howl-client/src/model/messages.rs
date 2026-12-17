@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, HISTORY, Mention, Picture, Posted,
-    SayId, ServerMsg, User, now_ms, valid_say,
+    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, KEPT_MENTIONS, Mention, Picture,
+    Posted, SayId, ServerMsg, User, now_ms, valid_say,
 };
 use tokio::time::Instant;
 
@@ -20,8 +20,6 @@ use crate::view::{ChannelId, Delivery, Hash, Mentioned, Older, ServerKey, UserId
 /// Read marks go to a server at most this often: one that comes with each
 /// message read would spend the link's message budget.
 pub(super) const READ_GAP: Duration = Duration::from_secs(1);
-/// The most mentions a server's entry keeps; older ones fall off.
-const KEPT_MENTIONS: usize = 100;
 
 /// The ids of this device's lines, on from the last the store kept.
 pub(super) struct LineIds(i64);
@@ -65,7 +63,7 @@ pub(super) struct Messages {
     /// newest `KEPT_MENTIONS`; their read state is `reads`'.
     mentions: VecDeque<Mentioned>,
     /// A login's `Unread` came since the link last ended for good, so the
-    /// mentions a later one adds came while the link was down: news.
+    /// mentions a later login adds came while the link was down: news.
     summed: bool,
     /// The channel this user goes to whose `History` came since the link
     /// last ended for good, and the newest seq this device has held there
@@ -86,6 +84,9 @@ pub(super) struct Sent {
     /// The read marks the server holds, by channel, once its `Unread`
     /// told them; marks newer than these go to it.
     sent_reads: Option<HashMap<ChannelId, u64>>,
+    /// Whether the mentions of this login's `Unread` messages are news, as
+    /// the first one found: a login may bring several.
+    unread_news: Option<bool>,
     /// When the next read marks may go.
     read_at: Instant,
 }
@@ -96,6 +97,7 @@ impl Sent {
             paging: None,
             retried: HashSet::new(),
             sent_reads: None,
+            unread_news: None,
             read_at: now,
         }
     }
@@ -426,7 +428,10 @@ impl Messages {
             }
         }
         s.sent_reads = Some(sent);
-        let missed = std::mem::replace(&mut self.summed, true);
+        let summed = &mut self.summed;
+        let missed = *s
+            .unread_news
+            .get_or_insert_with(|| std::mem::replace(summed, true));
         for Posted { channel, chat } in mentions {
             self.mentioned(channel, &chat, missed);
         }
@@ -609,14 +614,16 @@ impl Entry {
                 // After a login, the move back to the channel shown is on
                 // its way.
                 messages.open_viewed(s.presence.going(), Some(room));
-                if chats.len() < HISTORY {
-                    messages.chats.reached_start(channel);
-                } else if let Some(first) = chats.first()
-                    && messages.chats.numbered(first.seq).is_none()
-                {
-                    // Messages may have come between those held and these.
-                    let gone = messages.chats.cut(channel, first.seq);
-                    fx.writes(gone.into_iter().map(Write::RemoveLine));
+                // A short history may be cut to fit one message: only a
+                // page tells the start of a channel that has messages.
+                match chats.first() {
+                    None => messages.chats.reached_start(channel),
+                    Some(first) if messages.chats.numbered(first.seq).is_none() => {
+                        // Messages may have come between those held and these.
+                        let gone = messages.chats.cut(channel, first.seq);
+                        fx.writes(gone.into_iter().map(Write::RemoveLine));
+                    }
+                    Some(_) => {}
                 }
                 for chat in chats {
                     let came = match tail {

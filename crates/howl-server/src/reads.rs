@@ -5,14 +5,14 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use howl_proto::{ChannelId, ChannelRead, Posted, ServerMsg, UNREAD_MENTIONS, UserId};
+use howl_proto::{ChannelId, ChannelRead, KEPT_MENTIONS, Posted, ServerMsg, UserId};
 
 #[derive(Default)]
 pub struct Reads {
     /// By member and channel: the seq of the newest message read. A
     /// channel without one has none read.
     marks: HashMap<UserId, HashMap<ChannelId, u64>>,
-    /// By member: the newest `UNREAD_MENTIONS` messages that mention them
+    /// By member: the newest `KEPT_MENTIONS` messages that mention them
     /// and that they have not read, oldest first.
     mentioned: HashMap<UserId, VecDeque<Posted>>,
 }
@@ -57,16 +57,17 @@ impl Reads {
         named.dedup();
         for user in named.into_iter().filter(|u| *u != posted.chat.from) {
             let mentioned = self.mentioned.entry(user).or_default();
-            if mentioned.len() == UNREAD_MENTIONS {
+            if mentioned.len() == KEPT_MENTIONS {
                 mentioned.pop_front();
             }
             mentioned.push_back(posted.clone());
         }
     }
 
-    /// What a login of `user` hears: `channels`, each with the seq of its
-    /// newest message, as they read them, and the mentions they have not.
-    pub fn unread(&self, user: UserId, channels: &[(ChannelId, u64)]) -> ServerMsg {
+    /// What a login of `user` at `rev` hears: `channels`, each with the seq
+    /// of its newest message, as they read them, and the mentions they
+    /// have not.
+    pub fn unread(&self, user: UserId, channels: &[(ChannelId, u64)], rev: u16) -> Vec<ServerMsg> {
         let channels = (channels.iter())
             .map(|&(channel, last)| ChannelRead {
                 channel,
@@ -75,10 +76,7 @@ impl Reads {
             })
             .collect();
         let mentions = self.mentioned.get(&user).into_iter().flatten();
-        ServerMsg::Unread {
-            channels,
-            mentions: mentions.cloned().collect(),
-        }
+        ServerMsg::unread(channels, mentions.cloned().collect(), rev)
     }
 
     /// Forgets those who are no members and the channels gone.
@@ -100,7 +98,7 @@ impl Reads {
 
 #[cfg(test)]
 mod tests {
-    use howl_proto::{Chat, Color, Mention, SayId};
+    use howl_proto::{Chat, Color, Mention, SayId, WIRE_REV};
 
     use super::*;
 
@@ -133,25 +131,31 @@ mod tests {
     }
 
     /// A mention waits until its channel is read past it; the author's own
-    /// never does, and only the newest `UNREAD_MENTIONS` wait.
+    /// never does, and only the newest `KEPT_MENTIONS` wait.
     #[test]
     fn mentions_wait_until_read_and_only_the_newest_do() {
         let ann = UserId([1; 32]);
         let mut reads = Reads::default();
         reads.said(&posted(LOBBY, 5, 2, &[1, 1, 2]));
         reads.said(&posted(SIDE, 6, 2, &[1]));
-        let unread = |reads: &Reads| match reads.unread(ann, &[(LOBBY, 6), (SIDE, 6)]) {
-            ServerMsg::Unread { mentions, .. } => mentions.iter().map(|p| p.chat.seq).collect(),
-            _ => Vec::new(),
+        let unread = |reads: &Reads| {
+            let parts = reads.unread(ann, &[(LOBBY, 6), (SIDE, 6)], WIRE_REV);
+            (parts.iter())
+                .flat_map(|m| match m {
+                    ServerMsg::Unread { mentions, .. } => mentions.clone(),
+                    _ => Vec::new(),
+                })
+                .map(|p| p.chat.seq)
+                .collect::<Vec<_>>()
         };
         assert_eq!(unread(&reads), [5, 6], "once each, the author's own none");
         assert!(reads.mark(ann, LOBBY, 5));
         assert!(!reads.mark(ann, LOBBY, 4), "never back");
         assert_eq!(unread(&reads), [6]);
-        for seq in 10..10 + UNREAD_MENTIONS as u64 {
+        for seq in 10..10 + KEPT_MENTIONS as u64 {
             reads.said(&posted(LOBBY, seq, 2, &[1]));
         }
-        assert_eq!(unread(&reads).len(), UNREAD_MENTIONS);
+        assert_eq!(unread(&reads).len(), KEPT_MENTIONS);
         assert_eq!(unread(&reads)[0], 10, "the oldest went");
         reads.retain(|_| true, |c| c != LOBBY);
         assert_eq!(unread(&reads), Vec::<u64>::new());
