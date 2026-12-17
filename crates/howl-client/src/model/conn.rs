@@ -352,6 +352,7 @@ impl Entry {
         self.room = None;
         self.messages.end();
         self.asked.end(key, fx);
+        self.later.clear();
         shares.end(key);
     }
 

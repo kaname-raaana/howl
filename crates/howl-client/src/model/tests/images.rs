@@ -191,7 +191,12 @@ fn an_attachment_answers_with_what_went_or_why_not() {
     assert_eq!(elsewhere, Answer::Now(Err(NotSent::NotHere)));
     let out = t.ask();
     let large = t.made(&out, Err(ImageError::TooLarge)).0;
-    assert_eq!(large, Some(Err(NotSent::TooLarge)));
+    assert_eq!(
+        large,
+        Some(Err(NotSent::TooLarge {
+            max: MAX_FILE as u64
+        }))
+    );
     attach(&mut t, "gone", vec![1]);
     let out = t.step();
     let gone = t.made(&out, Err(ImageError::Unreadable)).0;

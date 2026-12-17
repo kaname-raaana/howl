@@ -640,6 +640,7 @@ ServerInfo = struct
   relay_bitrate: u32
   relay_ceiling: u32
   open: bool
+  max_file: Option<u32>
 ServerMsg = enum
   0 Welcome
     users: Vec<User>

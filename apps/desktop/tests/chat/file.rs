@@ -55,7 +55,9 @@ fn a_file_goes_by_pick_and_drop_and_saves_where_the_user_chooses() {
     app.drop_files("id:chat", vec![url(&pdf), url(&big)])
         .unwrap();
     until(&mut app, "the dropped file and the line", |a| {
-        files(a) == 2 && named(a, strings::FILE_TOO_LARGE.get()).is_some()
+        let max = strings::file_size(howl_ui::core::MAX_FILE as u64);
+        let line = strings::file_too_large(&max);
+        files(a) == 2 && named(a, &line).is_some()
     });
 
     // Someone else's file comes only when pressed, and goes where the

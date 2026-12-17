@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
-use crate::blob::{ChatFile, Hash, Picture};
+use crate::blob::{ChatFile, Hash, MAX_FILE, Picture};
 use crate::key::{PublicKey, hex};
 use crate::lane::{
     Candidate, Codecs, DEFAULT_RELAY_BITRATE, LaneId, LaneSetup, RELAY_BITRATES, Role,
@@ -270,6 +270,10 @@ pub struct ServerInfo {
     pub relay_ceiling: u32,
     /// Anyone who connects becomes a member, without an invite.
     pub open: bool,
+    /// The largest chat file the server keeps, as its blob quota allows.
+    /// `None` from a server that does not say: it takes `MAX_FILE`.
+    #[wire(since = 2)]
+    pub max_file: Option<u32>,
 }
 
 /// One channel, as the server serves it.
@@ -304,11 +308,18 @@ impl Default for ServerInfo {
             relay_bitrate: DEFAULT_RELAY_BITRATE,
             relay_ceiling: *RELAY_BITRATES.end(),
             open: false,
+            max_file: None,
         }
     }
 }
 
 impl ServerInfo {
+    /// The largest chat file the server takes, within `MAX_FILE`.
+    pub fn max_file(&self) -> usize {
+        let max = self.max_file.map_or(MAX_FILE, |m| m as usize);
+        max.min(MAX_FILE)
+    }
+
     /// The relay bitrates an admin may set: none when the server relays
     /// none.
     pub fn relay_bitrates(&self) -> RangeInclusive<u32> {
@@ -1684,6 +1695,7 @@ mod tests {
             relay_bitrate: u32::MAX,
             relay_ceiling: u32::MAX,
             open: true,
+            max_file: Some(u32::MAX),
         };
         let users: Vec<User> = (0..MAX_ONLINE as u32).map(user).collect();
         for channels in [1, MAX_CHANNELS, MAX_KEPT_CHANNELS] {
@@ -1716,6 +1728,19 @@ mod tests {
         assert!(
             matches!(&few[..], [ServerMsg::Welcome { more: 0, users, .. }] if users.len() == 3)
         );
+    }
+
+    /// A server that does not say its largest file takes `MAX_FILE`, and
+    /// none takes more.
+    #[test]
+    fn a_server_takes_files_within_its_limit_and_max_file() {
+        let info = |max_file| ServerInfo {
+            max_file,
+            ..ServerInfo::default()
+        };
+        assert_eq!(info(None).max_file(), MAX_FILE);
+        assert_eq!(info(Some(4 << 20)).max_file(), 4 << 20);
+        assert_eq!(info(Some(u32::MAX)).max_file(), MAX_FILE);
     }
 
     /// A channel list holds up to `MAX_KEPT_CHANNELS` channels, and no

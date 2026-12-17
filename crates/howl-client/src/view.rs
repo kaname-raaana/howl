@@ -200,8 +200,9 @@ pub enum Action {
     /// `days` days, clamped to what a server takes; the answer is the
     /// `Update::Invite` with the same `request`. A member gets their one
     /// link, open now for `days` days at least; an admin link is a new one
-    /// that lets one admin in. A server not online gets no request, and a
-    /// link that ends first leaves it unanswered.
+    /// that lets one admin in. A server whose dropped link retries gets
+    /// the request once its next session starts; one not connected gets
+    /// none, and a link that ends first leaves it unanswered.
     CreateInvite {
         server: ServerKey,
         days: u8,
@@ -228,7 +229,8 @@ pub enum Action {
         token: Token,
     },
     /// A change only an admin may make. A server that does not allow it
-    /// says so in a notice.
+    /// says so in a notice. Asked while the server's dropped link retries,
+    /// it goes once the next session starts, as `RevokeInvite` does.
     Admin {
         server: ServerKey,
         change: AdminChange,
@@ -1361,8 +1363,9 @@ pub enum NotSent {
     TooLong,
     /// A file of no bytes.
     EmptyFile,
-    /// Over `MAX_FILE`, and no picture the core can make.
-    TooLarge,
+    /// Over `max` bytes, the most the server takes, and no picture the
+    /// core can make.
+    TooLarge { max: u64 },
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
     /// The file at the path the system gave could not be read.

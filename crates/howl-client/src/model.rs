@@ -217,6 +217,9 @@ struct Entry {
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
+    /// What the user asked of the server while its dropped link retries,
+    /// done once the next session starts.
+    later: Vec<Action>,
     /// Until when the devices stay open for the call this link dropped,
     /// while it comes back. Read only while the link is down.
     device_until: Option<Instant>,
@@ -286,6 +289,13 @@ impl Model {
     }
 
     pub fn act(&mut self, action: Action) {
+        if let Some(e) = asks(&action).and_then(|key| entry(&mut self.servers, key))
+            && e.room.is_some()
+            && e.conn.session().is_none()
+        {
+            e.later.push(action);
+            return;
+        }
         match action {
             Action::AddServer {
                 key,
@@ -759,15 +769,13 @@ impl Model {
                 users,
                 server,
                 version,
-            } => e.welcome(
-                self.me,
-                users,
-                server,
-                version,
-                &mut self.voices,
-                now,
-                &mut self.fx,
-            ),
+            } => {
+                let voices = &mut self.voices;
+                e.welcome(self.me, users, server, version, voices, now, &mut self.fx);
+                for action in std::mem::take(&mut e.later) {
+                    self.act(action);
+                }
+            }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
             LinkEvent::Rtt(rtt) => {
                 if let Some(room) = e.room.as_mut() {
@@ -1181,8 +1189,10 @@ impl Model {
             // A later change made it moot.
             (None, _) => None,
             // Neither a picture nor within `MAX_FILE`, or not read or kept.
-            (Some(Job::Attach { .. }), Err(e)) => Some(Err(match e {
-                ImageError::TooLarge => NotSent::TooLarge,
+            (Some(Job::Attach { server, .. }), Err(e)) => Some(Err(match e {
+                ImageError::TooLarge => NotSent::TooLarge {
+                    max: self.max_file(server) as u64,
+                },
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
             })),
@@ -1208,7 +1218,7 @@ impl Model {
                 }),
                 Ok(Made::File(hash, content)),
             ) => {
-                let file = chat_file(&name, hash, content.len(), MAX_FILE);
+                let file = chat_file(&name, hash, content.len(), self.max_file(server));
                 if file.is_ok() {
                     self.save(hash, content);
                 }
@@ -1232,6 +1242,13 @@ impl Model {
         self.evict();
         self.reconcile();
         answer
+    }
+
+    /// The largest chat file `key` takes, as its room last said.
+    fn max_file(&self, key: ServerKey) -> usize {
+        let e = self.servers.iter().find(|e| e.saved.key == key);
+        e.and_then(|e| e.room.as_ref())
+            .map_or(MAX_FILE, |r| r.max_file)
     }
 
     /// Keeps the image or file in the cache, written off the core's thread.
@@ -1667,6 +1684,7 @@ impl Entry {
             messages: messages::Messages::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
+            later: Vec::new(),
             device_until: None,
             started: shares::Starts::default(),
         }
@@ -1698,6 +1716,17 @@ impl Entry {
 
 fn entry(servers: &mut [Entry], key: ServerKey) -> Option<&mut Entry> {
     servers.iter_mut().find(|e| e.saved.key == key)
+}
+
+/// The server `action` asks something of: asked while its dropped link
+/// retries, it waits for the next session.
+fn asks(action: &Action) -> Option<ServerKey> {
+    match action {
+        Action::CreateInvite { server, .. }
+        | Action::RevokeInvite { server, .. }
+        | Action::Admin { server, .. } => Some(*server),
+        _ => None,
+    }
 }
 
 impl Model {

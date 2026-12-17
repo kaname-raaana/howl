@@ -5,9 +5,9 @@
 use howl_proto::{
     BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
     CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, LaneId,
-    MAX_CHANNELS, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture, Posted,
-    Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS, User, UserId,
-    VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
+    MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture,
+    Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS, User,
+    UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -317,6 +317,8 @@ impl Hub {
             reads,
         } = kept;
         book.set_relay_ceiling(relay_ceiling(relay_mbps));
+        let max_file = index.large_quota().min(MAX_FILE as u64);
+        book.info.max_file = Some(max_file as u32);
         let book_admins = book.admins();
         let hub = Self {
             recent,

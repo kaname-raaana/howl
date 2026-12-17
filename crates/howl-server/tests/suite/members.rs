@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::common::{Session, bind, handshake, held, id, open, run, serve, start, start_running};
 use howl_proto::{
     ChannelId, ChannelInfo, ClientMsg, CloseReason, DEFAULT_RELAY_BITRATE, Denied, Keypair,
-    ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
+    MAX_FILE, ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
 };
 use tokio::time::timeout;
 
@@ -173,6 +173,7 @@ async fn a_new_server_setting_reaches_everyone() {
         let mut info = ServerInfo {
             name: Some("杭州".into()),
             channels: vec![ChannelInfo::new(ChannelId(1), "Lobby")],
+            max_file: Some(MAX_FILE as u32),
             ..ServerInfo::default()
         };
         ann.send(ClientMsg::SetServerName("杭州".into())).await;
@@ -266,6 +267,7 @@ async fn members_and_the_server_info_outlast_a_restart() {
     let named = ServerMsg::Server(ServerInfo {
         name: Some("杭州".into()),
         channels: vec![ChannelInfo::new(ChannelId(1), "Lobby")],
+        max_file: Some(MAX_FILE as u32),
         ..ServerInfo::default()
     });
     ann_in.send(ClientMsg::SetServerName("杭州".into())).await;
@@ -284,6 +286,7 @@ async fn members_and_the_server_info_outlast_a_restart() {
             ..ChannelInfo::new(ChannelId(1), "Lobby")
         }],
         relay_bitrate: 5_000_000,
+        max_file: Some(MAX_FILE as u32),
         ..ServerInfo::default()
     });
     ann_in.until(&set).await;
