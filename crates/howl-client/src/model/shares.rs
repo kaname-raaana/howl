@@ -80,6 +80,9 @@ pub(super) struct Watched {
     /// A path carried the share, so its sharer was reachable: a lane
     /// that then finds no path waits for them.
     carried: bool,
+    /// The watch this one replaced, whose lane the plane keeps until the
+    /// server takes this one, and goes back to if it refuses.
+    replaced: Option<Box<Watched>>,
 }
 
 impl Watched {
@@ -104,6 +107,7 @@ impl Watched {
             color: m.user.color,
             until: None,
             carried: false,
+            replaced: None,
         })
     }
 
@@ -210,6 +214,8 @@ impl Shares {
 
     /// Watches `share` on `key`, in place of any other watch, or stops
     /// watching there; `None` for a share that ended as the user asked.
+    /// A watch of the share already held, also the one the plane's lane
+    /// still serves, goes on as it was: no new lane tells of its path.
     pub(super) fn watch(
         &mut self,
         key: ServerKey,
@@ -218,7 +224,21 @@ impl Shares {
     ) -> Option<()> {
         match share {
             Some(share) => {
-                let watched = Watched::of(room.as_deref()?, share)?;
+                let r = room.as_deref()?;
+                let fresh = Watched::of(r, share)?;
+                let lane = r.shares.watching.map(|(u, _)| u);
+                let mut held = match self.watch.take_if(|(k, _)| *k == key) {
+                    Some((_, mut w)) => {
+                        let replaced = w.replaced.take().map(|w| *w);
+                        [Some(w), replaced]
+                    }
+                    None => [None, None],
+                };
+                let mut take = |f: &dyn Fn(&Watched) -> bool| {
+                    held.iter_mut().find(|w| w.as_ref().is_some_and(f))?.take()
+                };
+                let mut watched = take(&|w| w.share == share).unwrap_or(fresh);
+                watched.replaced = take(&|w| Some(w.sharer) == lane).map(Box::new);
                 self.watch = Some((key, watched));
             }
             None => {
@@ -402,12 +422,18 @@ impl Shares {
                 if sent.watch_request != request {
                     return;
                 }
-                // The plane went back to the lane the server kept.
+                // The plane went back to the lane the server kept, and the
+                // watch it served goes on as it was.
                 let lanes = &room.shares;
                 let kept = lanes.watching.and_then(|(u, _)| lanes.sharing(u));
-                let kept = kept.and_then(|s| Watched::of(room, s.id));
+                let replaced = (self.watch.take_if(|(k, _)| *k == key))
+                    .and_then(|(_, w)| w.replaced)
+                    .map(|w| *w);
+                let kept = kept.and_then(|s| {
+                    let fresh = Watched::of(room, s.id)?;
+                    Some(replaced.filter(|w| w.share == s.id).unwrap_or(fresh))
+                });
                 sent.watch = kept.as_ref().map(Watched::target);
-                self.watch.take_if(|(k, _)| *k == key);
                 if let Some(w) = kept {
                     self.watch = Some((key, w));
                 }
