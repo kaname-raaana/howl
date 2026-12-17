@@ -765,8 +765,9 @@ fn watching_on_one_server_ends_the_watch_on_another() {
     assert_eq!(t.act(off_b).len(), 1, "A stays off");
 }
 
-/// A watch the plane ends, as no path reaches the sharer, the relay is
-/// full or the path is too slow, ends the goal, and the user hears why.
+/// A watch the plane ends before a path carried it, as no path reaches
+/// the sharer, the relay is full or the path is too slow, ends the goal,
+/// and the user hears why.
 #[test]
 fn a_watch_the_plane_ends_ends_the_goal() {
     for problem in [
@@ -847,14 +848,22 @@ fn a_watch_outlives_its_sharers_short_network_drop() {
 }
 
 /// A sharer still away when the wait is over ends the watch, and the
-/// user hears that no path reached them: their share still runs.
+/// user hears that no path reached them: their share still runs. A
+/// change of the share meanwhile does not wait anew.
 #[test]
 fn a_watch_whose_sharer_stays_unreachable_ends_after_the_wait() {
     let mut t = T::new();
     let other = user(2, 1);
     let link = watching_on_a_path(&mut t, &other);
     t.event(A, link, unreachable(other.id));
-    t.pass(Duration::from_secs(19));
+    t.pass(Duration::from_secs(1));
+    let full = ServerMsg::ShareChanged {
+        id: lobby_share(other.id).id,
+        paused: false,
+        full: true,
+    };
+    t.msg(A, link, full);
+    t.pass(Duration::from_secs(18));
     assert_eq!(
         t.event(A, link, unreachable(other.id)),
         [watch(Some(other.id), 3)]
