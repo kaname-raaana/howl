@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use howl_proto::{
     Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, DEFAULT_RELAY_BITRATE, HISTORY,
-    Hash, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES, SayId, ServerInfo, Token,
-    UNREAD_MENTIONS, UserId, VoiceQuality, now_ms,
+    Hash, KEPT_MENTIONS, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES, SayId, ServerInfo,
+    Token, UserId, VoiceQuality, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -828,7 +828,7 @@ pub fn older(
     Ok((chats, first))
 }
 
-/// What each member has read, and the newest `UNREAD_MENTIONS` messages
+/// What each member has read, and the newest `KEPT_MENTIONS` messages
 /// that mention them after it in their channels, but their own.
 pub fn reads(db: &Connection) -> io::Result<Reads> {
     let read = || -> rusqlite::Result<Reads> {
@@ -861,7 +861,7 @@ pub fn reads(db: &Connection) -> io::Result<Reads> {
         for row in rows {
             let (user, mut posted) = row?;
             let theirs = mentioned.entry(user).or_default();
-            if theirs.len() < UNREAD_MENTIONS {
+            if theirs.len() < KEPT_MENTIONS {
                 posted.chat.mentions = mentions(db, posted.chat.seq)?;
                 theirs.push_front(posted);
             }

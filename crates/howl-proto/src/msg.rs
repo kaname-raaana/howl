@@ -46,9 +46,17 @@ pub const MAX_KEPT_CHANNELS: usize = 256;
 pub const MAX_CHAT_CHARS: usize = 2_000;
 /// The most mentions one chat message holds.
 pub const MAX_MENTIONS: usize = 8;
-/// The most messages that mention a user `ServerMsg::Unread` gives: the
-/// newest ones they have not read, as many as fit one message.
+/// The most messages that mention a user one `ServerMsg::Unread` holds.
 pub const UNREAD_MENTIONS: usize = 16;
+/// The most messages that mention a user a login hears of: the newest
+/// ones they have not read. A client keeps as many.
+pub const KEPT_MENTIONS: usize = 100;
+/// The most `Unread` messages `ServerMsg::unread` gives for
+/// `KEPT_MENTIONS` mentions. A test checks it does.
+pub const UNREAD_PARTS: usize = 17;
+/// The first revision whose login hears of every mention up to
+/// `KEPT_MENTIONS`, in as many `Unread` messages as they need.
+const UNREAD_SPLIT: u16 = 2;
 /// The most chat messages a user gets on entering a channel: the channel's
 /// last ones, as many as fit one `History`.
 pub const HISTORY: usize = 24;
@@ -917,16 +925,17 @@ pub enum ServerMsg {
     Invites(Vec<InviteInfo>),
     /// After the `History` of a login: each channel's newest message and
     /// the newest one this user has read there, in the order of the
-    /// channels, and the messages after those that mention this user, at
-    /// most `UNREAD_MENTIONS`, the newest, oldest first.
+    /// channels, and the messages after those that mention this user,
+    /// oldest first. A login from revision 2 may hear several, each with
+    /// every channel and the next of those messages.
     Unread {
         channels: Vec<ChannelRead>,
         mentions: Vec<Posted>,
     },
     /// Every share that runs, in no set order, to a user who joins: after
     /// the `Welcome`, its `Online` messages, the `History` and the
-    /// `Unread`. These ran before; `ShareStarted` tells of the shares that
-    /// begin later.
+    /// `Unread` messages. These ran before; `ShareStarted` tells of the
+    /// shares that begin later.
     Shares(Vec<ShareInfo>),
     /// How many members are admins, online or not: after the `Shares` of
     /// a login, and to everyone as it changes. The last one may not stop
@@ -1033,6 +1042,47 @@ impl ServerMsg {
             }
             _ => Cow::Borrowed(self),
         })
+    }
+
+    /// The `Unread` messages of a login at `rev`, oldest mentions first,
+    /// each within one message and with every channel: as many as hold
+    /// all of `mentions`, at most `UNREAD_MENTIONS` in each. An older peer
+    /// takes one, with the newest `UNREAD_MENTIONS`.
+    pub fn unread(
+        channels: Vec<ChannelRead>,
+        mut mentions: Vec<Posted>,
+        rev: u16,
+    ) -> Vec<ServerMsg> {
+        if rev < UNREAD_SPLIT {
+            mentions.drain(..mentions.len().saturating_sub(UNREAD_MENTIONS));
+            return vec![ServerMsg::Unread { channels, mentions }];
+        }
+        // What the list's length may add to the empty message.
+        const SLACK: usize = 5;
+        let empty = ServerMsg::Unread {
+            channels: channels.clone(),
+            mentions: Vec::new(),
+        };
+        let empty = wire::to_vec(&empty, rev).map_or(usize::MAX, |b| b.len());
+        let room = MAX_MESSAGE.saturating_sub(empty + SLACK);
+        let mut parts = vec![Vec::new()];
+        let mut left = room;
+        for posted in mentions {
+            let need = wire::to_vec(&posted, rev).map_or(usize::MAX, |b| b.len());
+            let last = parts.last().unwrap();
+            if !last.is_empty() && (last.len() == UNREAD_MENTIONS || need > left) {
+                parts.push(Vec::new());
+                left = room;
+            }
+            left = left.saturating_sub(need);
+            parts.last_mut().unwrap().push(posted);
+        }
+        (parts.into_iter())
+            .map(|mentions| ServerMsg::Unread {
+                channels: channels.clone(),
+                mentions,
+            })
+            .collect()
     }
 
     /// The `Welcome` of `users`, and the `Online` messages after it, each
@@ -1428,9 +1478,8 @@ mod tests {
         assert!(fits(&ServerMsg::Shares(vec![share; MAX_ONLINE])));
     }
 
-    #[test]
-    fn a_full_history_and_a_full_page_fit_one_message() {
-        let worst_chat = |seq: u64, chars: usize, size: usize| Chat {
+    fn worst_chat(seq: u64, chars: usize, size: usize) -> Chat {
+        Chat {
             seq,
             from: UserId([0xff; 32]),
             say_id: SayId([0xff; 6]),
@@ -1454,7 +1503,11 @@ mod tests {
                 name: "a".repeat(crate::blob::MAX_FILE_NAME),
                 size: size as u32,
             }),
-        };
+        }
+    }
+
+    #[test]
+    fn a_full_history_and_a_full_page_fit_one_message() {
         assert!(fits(&ServerMsg::Chat {
             channel: ChannelId(u32::MAX),
             chat: worst_chat(1, MAX_CHAT_CHARS, usize::from(u16::MAX) * 100),
@@ -1536,6 +1589,62 @@ mod tests {
             panic!("not Unread");
         };
         assert!(!mentions.is_empty() && mentions.len() < UNREAD_MENTIONS);
+    }
+
+    /// From revision 2 a login hears of every mention up to
+    /// `KEPT_MENTIONS`, in order, in messages that each fit and name every
+    /// channel; an older peer hears of the newest `UNREAD_MENTIONS` in one.
+    #[test]
+    fn every_unread_mention_splits_into_messages_that_fit() {
+        let read = ChannelRead {
+            channel: ChannelId(u32::MAX),
+            last: u64::MAX,
+            read: u64::MAX,
+        };
+        let channels = vec![read; MAX_KEPT_CHANNELS];
+        let posted = |seq, chars| Posted {
+            channel: ChannelId(u32::MAX),
+            chat: worst_chat(seq, chars, crate::blob::MAX_FILE),
+        };
+        let split = |mentions: &[Posted]| {
+            let parts = ServerMsg::unread(channels.clone(), mentions.to_vec(), UNREAD_SPLIT);
+            let mut heard = Vec::new();
+            for part in &parts {
+                assert!(fits_at(part, UNREAD_SPLIT));
+                let ServerMsg::Unread {
+                    channels: c,
+                    mentions,
+                } = part
+                else {
+                    panic!("not Unread");
+                };
+                assert_eq!(c, &channels);
+                assert!(mentions.len() <= UNREAD_MENTIONS);
+                heard.extend(mentions.iter().cloned());
+            }
+            assert_eq!(heard, mentions, "every one, in order");
+            parts.len()
+        };
+        let long: Vec<_> = (1..=KEPT_MENTIONS as u64)
+            .map(|seq| posted(seq, MAX_CHAT_CHARS))
+            .collect();
+        let n = split(&long);
+        assert!(n <= UNREAD_PARTS, "{n}");
+        let short: Vec<_> = (1..=KEPT_MENTIONS as u64)
+            .map(|seq| posted(seq, 2 * MAX_MENTIONS + 1))
+            .collect();
+        assert_eq!(split(&short), KEPT_MENTIONS.div_ceil(UNREAD_MENTIONS));
+        assert_eq!(split(&[]), 1, "the channels go all the same");
+
+        let older = ServerMsg::unread(channels.clone(), long.clone(), UNREAD_SPLIT - 1);
+        let newest = long[KEPT_MENTIONS - UNREAD_MENTIONS..].to_vec();
+        assert_eq!(
+            older,
+            [ServerMsg::Unread {
+                channels,
+                mentions: newest
+            }]
+        );
     }
 
     /// The worst case: every user online with the longest name, and
