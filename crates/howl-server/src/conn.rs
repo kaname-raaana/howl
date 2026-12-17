@@ -146,9 +146,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         let now = Instant::now();
         let mut paused = reads.wait(1, now);
         if let Some(request) = held.take() {
-            // The disk reads a page only for a member, so only once the
-            // hub let the user in.
-            if matches!(request, Request::Page { .. }) && unsaved.is_some() {
+            // Only once the hub let the user in: the disk reads a page only
+            // for a member, and the hub may take the login after a request
+            // sent with it.
+            if unsaved.is_some() {
                 held = Some(request);
             } else if let Some(at) = budgets.wait(&request, now) {
                 paused = Some(at);
