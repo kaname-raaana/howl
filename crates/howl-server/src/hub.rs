@@ -1430,6 +1430,31 @@ mod tests {
         assert!(ann.received().is_empty());
     }
 
+    /// Answers that wait for a disk that never keeps the book stay few: a
+    /// session that asks for more is ended, as one that reads too slowly.
+    #[test]
+    fn a_session_that_asks_faster_than_the_disk_keeps_is_ended() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 1024);
+        let ask = || {
+            Act::Msg(ClientMsg::Invite {
+                days: 1,
+                admin: false,
+            })
+        };
+        for _ in 0..64 {
+            hub.act(ann.id, 1, ask());
+            hub.settle();
+        }
+        assert_eq!(ann.closed.try_recv(), Ok(CloseReason::TooSlow));
+        let answers = ann.received();
+        assert!(
+            !answers
+                .iter()
+                .any(|m| matches!(m, ServerMsg::Invite { .. }))
+        );
+    }
+
     #[test]
     fn a_late_request_or_leave_from_a_replaced_link_changes_nothing() {
         let (mut hub, _voice) = hub();
