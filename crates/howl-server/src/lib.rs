@@ -86,7 +86,7 @@ pub struct Server {
     udp: UdpSocket,
     key: Arc<Keypair>,
     db: Connection,
-    _lock: DbLock,
+    lock: DbLock,
     kept: Kept,
     blob_kbps: Option<u32>,
     /// Where each `Put`'s bytes wait until the database takes them.
@@ -130,7 +130,7 @@ impl Server {
             udp,
             key: Arc::new(key),
             db,
-            _lock: lock,
+            lock,
             kept,
             blob_kbps: None,
             incoming,
@@ -231,14 +231,14 @@ impl Server {
     /// when the tasks took longer than `STOP_WAIT` to stop. The writer is a
     /// thread, which no abort reaches: after such a stop, or when `run` is
     /// dropped, it still writes what it holds, unless the process ends
-    /// first.
+    /// first, and keeps the database locked until then.
     pub async fn run(self, stop: impl Future<Output = ()>) -> io::Result<()> {
         let (hub_tx, hub_rx) = mpsc::channel(hub::INBOX);
         let (voice_tx, voice_rx) = mpsc::unbounded_channel();
         let bounds = Bounds {
             relay_bitrates: howl_proto::relay_bitrates(hub::relay_ceiling(self.relay_mbps)),
         };
-        let (writes, writer) = store::writer(self.db);
+        let (writes, writer) = store::writer(self.db, self.lock);
         let shared = Arc::new(Shared::new(writes.disk(), self.blob_kbps, self.incoming));
         let (ip_bans, bans) = watch::channel(self.kept.book.ip_bans());
         let mut tasks = Tasks::default();
@@ -275,9 +275,7 @@ impl Server {
                 Some(handshake),
             )
         };
-        let served = serve(tasks, self.listener, link, hub_tx, stop).await;
-        drop(self._lock);
-        served
+        serve(tasks, self.listener, link, hub_tx, stop).await
     }
 }
 
@@ -875,6 +873,50 @@ mod tests {
             .await
             .is_ok()
         );
+    }
+
+    /// The writer may still write after `run` ends or is dropped; until it
+    /// is done, a second server finds the database in use.
+    #[tokio::test]
+    async fn the_database_stays_locked_while_the_writer_still_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("server.db");
+        let bind = || {
+            Server::bind(
+                "127.0.0.1:0",
+                Keypair::generate(),
+                vec!["Lobby".into()],
+                &db,
+            )
+        };
+        let first = bind().await.unwrap();
+        // A reader that holds the log keeps the writer's last checkpoint
+        // waiting.
+        let reader = Connection::open(&db).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let count = "SELECT count(*) FROM sqlite_schema";
+        reader
+            .query_row(count, [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let running = timeout(Duration::from_millis(100), first.run(pending())).await;
+        assert!(running.is_err(), "the server stopped by itself");
+
+        let second = bind().await;
+        assert_eq!(
+            second.err().map(|e| e.kind()),
+            Some(io::ErrorKind::ResourceBusy)
+        );
+        reader.execute_batch("COMMIT").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match bind().await {
+                Ok(_) => break,
+                Err(e) if e.kind() == io::ErrorKind::ResourceBusy && Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     #[test]

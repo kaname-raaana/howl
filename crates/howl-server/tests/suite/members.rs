@@ -411,6 +411,36 @@ async fn a_new_member_is_welcomed_only_once_the_disk_keeps_them() {
     ));
 }
 
+/// An admin hears an invite only once the disk keeps it, so a link they
+/// pass on still works after the server restarts.
+#[tokio::test]
+async fn an_invite_is_answered_only_once_the_disk_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, _running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON invite
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;";
+    side.execute_batch(refuse).unwrap();
+
+    ann.send(ClientMsg::Invite {
+        days: 1,
+        admin: false,
+    })
+    .await;
+    let early = timeout(Duration::from_millis(1500), ann.answer()).await;
+    assert!(early.is_err(), "{early:?}");
+    side.execute_batch("DROP TRIGGER refuse").unwrap();
+    let answer = timeout(Duration::from_secs(5), ann.answer()).await;
+    let Ok(ServerMsg::Invite { token, .. }) = answer else {
+        panic!("{answer:?}");
+    };
+    let found = "SELECT count(*) FROM invite WHERE token = ?1";
+    let kept: i64 = side.query_row(found, [token.0], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1);
+}
+
 /// A member online uses an admin invite without logging in again: they
 /// become an admin, everyone hears it, and the session goes on.
 #[tokio::test]
