@@ -446,9 +446,9 @@ fn channel_admin_requests_need_a_known_channel_and_a_valid_name() {
     }
 }
 
-/// What the user asks of the server while its dropped link retries, as
-/// through the apps' grace that still shows it online, goes once the
-/// next session starts. A server ended for good keeps none of it.
+/// What the user asks of the server as its link drops, as through the
+/// apps' grace that still shows it online, goes once the next session
+/// starts in the hold. A server ended for good keeps none of it.
 #[test]
 fn what_an_admin_asks_while_the_link_retries_goes_once_it_is_back() {
     let mut t = T::new();
@@ -502,11 +502,11 @@ fn what_an_admin_asks_while_the_link_retries_goes_once_it_is_back() {
 
 /// What the user asks in a drop is kept only for the hold of that drop:
 /// the apps' grace and the first retry. A retry that fails does not
-/// extend it, the hold ends without another event, and what is asked
-/// after it is not kept.
+/// extend it, the hold ends without another event and the room's notice
+/// says the change went nowhere, and what is asked after it is not kept.
 #[test]
 fn what_an_admin_asks_in_a_drop_is_kept_only_for_its_hold() {
-    let hold = Duration::from_secs(3);
+    let hold = ASKED_HOLD;
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
     let dropped = t.now;
@@ -522,6 +522,8 @@ fn what_an_admin_asks_in_a_drop_is_kept_only_for_its_hold() {
     let link = T::dialed(&t.retry(A), A);
     assert_eq!(t.m.deadline(), Some(dropped + hold), "the hold's end");
     t.pass(dropped + hold - t.now);
+    let notice = t.room(A).notice.map(|n| n.kind);
+    assert_eq!(notice, Some(NoticeKind::NotDone));
     let kick = Action::Admin {
         server: A,
         change: AdminChange::Kick(UserId([2; 32])),

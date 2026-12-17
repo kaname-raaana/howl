@@ -7,7 +7,7 @@ use howl_proto::{
 };
 use tokio::time::Instant;
 
-use super::conn::{DEVICE_HOLD, backoff};
+use super::conn::{ASKED_HOLD, DEVICE_HOLD, backoff};
 use super::messages::READ_GAP;
 use super::outbox::FETCH_RETRY;
 use super::*;

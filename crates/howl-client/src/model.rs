@@ -217,13 +217,20 @@ struct Entry {
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
-    /// What the user asked of the server while its dropped link retries,
-    /// done once the next session starts.
-    later: Vec<Action>,
+    /// What the user asks of the server in the hold of a drop: set as an
+    /// online link drops, done once the next session starts in the hold.
+    later: Option<Later>,
     /// Until when the devices stay open for the call this link dropped,
     /// while it comes back. Read only while the link is down.
     device_until: Option<Instant>,
     started: shares::Starts,
+}
+
+/// The hold of a drop, `conn::ASKED_HOLD` from the drop: until when what
+/// the user asks of the server waits for the next session.
+struct Later {
+    until: Instant,
+    asked: Vec<Action>,
 }
 
 pub struct Model {
@@ -289,11 +296,9 @@ impl Model {
     }
 
     pub fn act(&mut self, action: Action) {
-        if let Some(e) = asks(&action).and_then(|key| entry(&mut self.servers, key))
-            && e.room.is_some()
-            && e.conn.session().is_none()
-        {
-            e.later.push(action);
+        let server = asks(&action).and_then(|key| entry(&mut self.servers, key));
+        if let Some(later) = server.and_then(|e| e.later.as_mut()) {
+            later.asked.push(action);
             return;
         }
         match action {
@@ -772,7 +777,10 @@ impl Model {
             } => {
                 let voices = &mut self.voices;
                 e.welcome(self.me, users, server, version, voices, now, &mut self.fx);
-                for action in std::mem::take(&mut e.later) {
+                if e.expire_later(now, self.next_notice) {
+                    self.next_notice += 1;
+                }
+                for action in e.later.take().into_iter().flat_map(|l| l.asked) {
                     self.act(action);
                 }
             }
@@ -1386,6 +1394,10 @@ impl Model {
         }
         for e in &mut self.servers {
             e.expire_hold(now);
+            if e.expire_later(now, self.next_notice) {
+                self.next_notice += 1;
+                self.fx.server_changed();
+            }
             if let Some(c) = e.conn.session_mut() {
                 (e.messages).send_reads(e.saved.key, &mut c.messages, now, &mut self.fx);
             }
@@ -1432,11 +1444,13 @@ impl Model {
         let reads =
             (self.servers.iter()).filter_map(|e| e.messages.reads_at(&e.conn.session()?.messages));
         let holds = self.servers.iter().filter_map(Entry::hold_until);
+        let later = (self.servers.iter()).filter_map(|e| Some(e.later.as_ref()?.until));
         let waits = self.shares.wait_until();
         (notices
             .chain(problems)
             .chain(retries)
             .chain(holds)
+            .chain(later)
             .chain(waits)
             .chain(reads))
         .min()
@@ -1684,7 +1698,7 @@ impl Entry {
             messages: messages::Messages::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
-            later: Vec::new(),
+            later: None,
             device_until: None,
             started: shares::Starts::default(),
         }
@@ -1718,8 +1732,8 @@ fn entry(servers: &mut [Entry], key: ServerKey) -> Option<&mut Entry> {
     servers.iter_mut().find(|e| e.saved.key == key)
 }
 
-/// The server `action` asks something of: asked while its dropped link
-/// retries, it waits for the next session.
+/// The server `action` asks something of: asked in the hold of a drop,
+/// it waits for the next session.
 fn asks(action: &Action) -> Option<ServerKey> {
     match action {
         Action::CreateInvite { server, .. }
