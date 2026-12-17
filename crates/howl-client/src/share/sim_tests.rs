@@ -346,7 +346,8 @@ struct Sim {
     /// The size in bytes of each keyframe, else six frames' worth at the
     /// bitrate. Each other frame is one frame's worth.
     keyframe: Option<usize>,
-    /// The picture stands still, so the encoder makes no frame.
+    /// The picture stands still, so the encoder makes only the keyframes
+    /// asked for.
     still: bool,
     /// The hosts no longer reach each other straight, only through the
     /// server.
@@ -1279,7 +1280,7 @@ fn a_still_picture_after_congestion_keeps_the_watch() {
 /// Only the next keepalive shows the watcher the gap, after the sharer's
 /// resend history would have let the datagram go; the watcher shows the
 /// update in the end, on both wire revs, whether it keeps the share or
-/// not.
+/// not. The late resend leaves the round trip the sharer shows as it was.
 #[test]
 fn a_still_picture_shows_its_last_update_though_its_datagram_was_lost() {
     for rev in [howl_proto::WIRE_REV, 1] {
@@ -1299,6 +1300,10 @@ fn a_still_picture_shows_its_last_update_though_its_datagram_was_lost() {
                 shown >= Some(last),
                 "rev {rev} rewinds {rewinds}: {shown:?}"
             );
+            let End::Sharer(s) = &sim.hosts[0].plane.lanes[&LANE].end else {
+                panic!("the sharer's lane")
+            };
+            assert!(s.rtt() <= Some(50 * MS), "{:?}", s.rtt());
         }
     }
 }

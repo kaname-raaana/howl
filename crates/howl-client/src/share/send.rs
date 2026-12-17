@@ -19,7 +19,9 @@ const PACE: f64 = 2.5;
 /// How far behind the clock an idle pacer starts when work comes, so the
 /// layers of one frame, which come together, go at once.
 const SLACK: Duration = Duration::from_millis(2);
-/// How long a sent fragment is kept to send again.
+/// How long a sent fragment is kept to send again. The newest frame's
+/// are kept until the next frame's go: a still picture shows that frame
+/// until then, and only a keepalive, seconds later, may show its loss.
 const HISTORY: Duration = Duration::from_millis(500);
 /// A frame is dropped rather than queued behind this much at the estimate:
 /// it would come too late to show.
@@ -46,6 +48,8 @@ pub struct Sending {
     /// When the pacer sends next.
     next: Instant,
     history: VecDeque<Sent>,
+    /// The number of the newest frame's first datagram.
+    newest: Option<u64>,
     rtt: Option<Duration>,
     /// The watcher's clock at its first report.
     clock: Option<u32>,
@@ -62,8 +66,8 @@ pub struct Sending {
 }
 
 enum Out {
-    /// A fragment, sealed as it goes.
-    Fresh(Arc<[u8]>),
+    /// A fragment, sealed as it goes, and whether it is its frame's first.
+    Fresh(Arc<[u8]>, bool),
     /// A datagram sent before, which goes again as it was.
     Again(u64),
 }
@@ -93,6 +97,7 @@ impl Sending {
             key_left: 0,
             next: now,
             history: VecDeque::new(),
+            newest: None,
             rtt: None,
             clock: None,
             unreported: None,
@@ -164,12 +169,12 @@ impl Sending {
         }
     }
 
-    /// Queues the fragments of a frame. A keyframe makes the frames
-    /// queued before it useless, and always goes. The frames after it
-    /// wait behind it, as each needs it: a large keyframe takes longer
-    /// than `MOST_QUEUED` to send, and dropping them would only bring on
-    /// another keyframe.
-    pub fn frame(&mut self, pieces: &[Arc<[u8]>], keyframe: bool, now: Instant) {
+    /// Queues the fragments of a frame; false when it drops the frame. A
+    /// keyframe makes the frames queued before it useless, and always
+    /// goes. The frames after it wait behind it, as each needs it: a large
+    /// keyframe takes longer than `MOST_QUEUED` to send, and dropping them
+    /// would only bring on another keyframe.
+    pub fn frame(&mut self, pieces: &[Arc<[u8]>], keyframe: bool, now: Instant) -> bool {
         let bytes: usize = pieces.iter().map(|p| p.len()).sum();
         self.wake(now);
         if keyframe {
@@ -179,11 +184,13 @@ impl Sending {
         } else {
             let most = f64::from(self.target()) / 8.0 * MOST_QUEUED.as_secs_f64();
             if (self.queued - self.key_left + bytes) as f64 > most.max(bytes as f64) {
-                return;
+                return false;
             }
         }
         self.queued += bytes;
-        (self.queue).extend(pieces.iter().map(|p| Out::Fresh(p.clone())));
+        let fresh = pieces.iter().enumerate();
+        (self.queue).extend(fresh.map(|(i, p)| Out::Fresh(p.clone(), i == 0)));
+        true
     }
 
     /// A pacer with nothing to send earns no time to send in at once
@@ -224,6 +231,7 @@ impl Sending {
         }
         while let Some(first) = self.history.front()
             && first.at + HISTORY < now
+            && self.newest.is_some_and(|n| first.seq < n)
         {
             self.history.pop_front();
         }
@@ -232,12 +240,15 @@ impl Sending {
             && let Some(item) = self.queue.pop_front()
         {
             let datagram = match item {
-                Out::Fresh(plain) => {
+                Out::Fresh(plain, starts) => {
                     self.queued -= plain.len();
                     self.key_left = self.key_left.saturating_sub(plain.len());
                     let mut datagram = Vec::new();
                     seal.seal_into(&plain, &mut datagram);
                     let seq = lane_seq(&datagram).expect("a sealed datagram has a number");
+                    if starts {
+                        self.newest = Some(seq);
+                    }
                     self.unreported.get_or_insert(now);
                     self.history.push_back(Sent {
                         seq,
@@ -271,7 +282,9 @@ impl Sending {
             let Some(at) = self.find(seq) else { continue };
             let sent = &self.history[at];
             let ago = ago.map(|t| Duration::from_micros(u64::from(t) * TICK.as_micros() as u64));
-            if let Some(ago) = ago {
+            // A resend's arrival says nothing of the round trip: it went
+            // long after the time kept.
+            if let Some(ago) = ago.filter(|_| !sent.resent) {
                 newest = Some((sent.at, ago));
             }
             reports.push(Report {
