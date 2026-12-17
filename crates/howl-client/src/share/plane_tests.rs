@@ -1033,10 +1033,9 @@ async fn a_frame_not_whole_in_time_makes_the_watcher_ask() {
     assert_eq!(peer.drain(0).await, [written(Packet::Keyframe)]);
 }
 
-/// A watcher keeps the share to go back in, and the sharer makes a
-/// keyframe 10 s into the frames since its last, so a seek decodes at
-/// most that much. From a sharer that makes none, the watcher asks 2 s
-/// later, as the next frame comes.
+/// A watcher keeps the share to go back in, and asks for a keyframe as a
+/// frame comes 12 s into the frames since its newest, so a seek decodes
+/// at most about that much.
 #[tokio::test]
 async fn a_watcher_asks_for_the_keyframe_a_sharer_is_late_with() {
     let t = Instant::now();
