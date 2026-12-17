@@ -345,7 +345,7 @@ fn a_message_lost_between_two_echoes_fails_alone_and_goes_again_as_itself() {
         [s("one", Delivery::Sent), s("two", Delivery::Failed)]
     );
     let id = t.chat(A).unwrap().messages[1].id;
-    let out = t.act(Action::Resend(id));
+    let out = t.resend(id);
     assert_eq!(
         echoes(&out, 2),
         std::slice::from_ref(&two),
@@ -638,14 +638,14 @@ fn a_failed_message_is_resent_in_its_channel_only() {
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     t.say("again");
     let id = t.chat(A).unwrap().messages[0].id;
-    assert_eq!(t.act(Action::Resend(id)), [], "offline");
+    assert_eq!(t.resend(id), [], "offline");
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
     t.welcome(A, link, &["Lobby", "Side"]);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
     });
-    let out = t.act(Action::Resend(id));
+    let out = t.resend(id);
     assert!(
         !out.iter()
             .any(|o| matches!(o, Out::Send(_, ClientMsg::Say { .. }))),
@@ -655,7 +655,7 @@ fn a_failed_message_is_resent_in_its_channel_only() {
         server: A,
         channel: ChannelId(1),
     });
-    let out = t.act(Action::Resend(id));
+    let out = t.resend(id);
     let again = echo(&out, 9);
     assert!(masked(out).contains(&Out::Send(
         A,
@@ -858,7 +858,7 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
     assert_eq!((said.len(), &said[0]), (501, &s("keep", Delivery::Failed)));
     assert_eq!(t.kept(A).len(), 501);
     let id = t.chat(A).unwrap().messages[0].id;
-    let out = t.act(Action::Resend(id));
+    let out = t.resend(id);
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
@@ -949,7 +949,7 @@ fn only_a_failed_message_is_resent_or_discarded() {
     t.msg(A, link, heard(1, first));
     let ids: Vec<_> = t.chat(A).unwrap().messages.iter().map(|m| m.id).collect();
     for id in ids {
-        assert_eq!(t.act(Action::Resend(id)), []);
+        assert_eq!(t.resend(id), []);
         t.act(Action::Discard(id));
     }
     assert_eq!(

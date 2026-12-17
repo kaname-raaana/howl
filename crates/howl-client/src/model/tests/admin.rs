@@ -446,9 +446,9 @@ fn channel_admin_requests_need_a_known_channel_and_a_valid_name() {
     }
 }
 
-/// What the user asks of the server while its dropped link retries, as
-/// through the apps' grace that still shows it online, goes once the
-/// next session starts. A server ended for good keeps none of it.
+/// What the user asks of the server as its link drops, as through the
+/// apps' grace that still shows it online, goes once the next session
+/// starts in the hold. A server ended for good keeps none of it.
 #[test]
 fn what_an_admin_asks_while_the_link_retries_goes_once_it_is_back() {
     let mut t = T::new();
@@ -498,4 +498,45 @@ fn what_an_admin_asks_while_the_link_retries_goes_once_it_is_back() {
     let out = t.welcome(A, link, &["Lobby"]);
     let renamed = Out::Send(A, ClientMsg::SetServerName("杭州".into()));
     assert!(!out.contains(&renamed), "a disconnect ends it: {out:?}");
+}
+
+/// What the user asks in a drop is kept only for the hold of that drop:
+/// the apps' grace and the first retry. A retry that fails does not
+/// extend it, the hold ends without another event and the room's notice
+/// says the change went nowhere, and what is asked after it is not kept.
+#[test]
+fn what_an_admin_asks_in_a_drop_is_kept_only_for_its_hold() {
+    let hold = ASKED_HOLD;
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let dropped = t.now;
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let rename = Action::Admin {
+        server: A,
+        change: AdminChange::ServerName("杭州".into()),
+    };
+    assert_eq!(t.act(rename), []);
+    // The first retry fails; the second hangs.
+    let link = T::dialed(&t.retry(A), A);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    assert_eq!(t.m.deadline(), Some(dropped + hold), "the hold's end");
+    t.pass(dropped + hold - t.now);
+    let notice = t.room(A).notice.map(|n| n.kind);
+    assert_eq!(notice, Some(NoticeKind::NotDone));
+    let kick = Action::Admin {
+        server: A,
+        change: AdminChange::Kick(UserId([2; 32])),
+    };
+    assert_eq!(t.act(kick), []);
+    let out = t.welcome(A, link, &["Lobby"]);
+    let late: Vec<_> = (out.iter())
+        .filter(|o| {
+            matches!(
+                o,
+                Out::Send(_, ClientMsg::SetServerName(_) | ClientMsg::Kick(_))
+            )
+        })
+        .collect();
+    assert!(late.is_empty(), "nothing after the hold: {late:?}");
 }

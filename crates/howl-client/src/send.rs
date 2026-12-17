@@ -50,6 +50,17 @@ pub fn chat_text(text: &str) -> Result<String, NotSent> {
     chat_text_within(text, MAX_CHAT_CHARS)
 }
 
+/// Whether a file of `size` bytes goes to a server that takes files of up
+/// to `max` bytes, as `ServerInfo::max_file` gives, when first sent and
+/// when sent again.
+pub fn file_fits(size: u64, max: usize) -> Result<(), NotSent> {
+    let max = max.min(MAX_FILE) as u64;
+    match size > max {
+        true => Err(NotSent::TooLarge { max }),
+        false => Ok(()),
+    }
+}
+
 /// The file a message sends for the `size` bytes under `hash` the user
 /// chose as `name`, to a server that takes files of up to `max` bytes, as
 /// `ServerInfo::max_file` gives: a path's separators and control
@@ -59,10 +70,7 @@ pub fn chat_file(name: &str, hash: Hash, size: u64, max: usize) -> Result<ChatFi
     if size == 0 {
         return Err(NotSent::EmptyFile);
     }
-    let max = max.min(MAX_FILE) as u64;
-    if size > max {
-        return Err(NotSent::TooLarge { max });
-    }
+    file_fits(size, max)?;
     let name: String = (name.chars())
         .map(|c| {
             if c.is_control() || c == '/' || c == '\\' {

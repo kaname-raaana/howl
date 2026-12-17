@@ -14,6 +14,7 @@ use crate::support::{Pipe, invite, server};
 use howl_client::{ShareSource, Shareable};
 use howl_ui::core::ServerKey;
 use nsh_core::platform::Os;
+use nsh_core::prelude::AccessibilityRole;
 use nsh_testing::Headless;
 
 /// How long the window holds a dropped link.
@@ -122,6 +123,46 @@ fn a_link_back_within_the_grace_keeps_server_settings_and_the_name_typed() {
     assert!(!windows.contains(&"server-settings".to_owned()));
     let down = (nodes(&app).iter()).any(|n| n.name == "立即重试" || n.name.starts_with("正在重连"));
     assert!(down, "the window shows the drop");
+}
+
+/// A name sent as the link drops stays typed, not the old name, until
+/// the server shows it: it goes once the link is back.
+#[test]
+fn a_name_sent_as_the_link_drops_stays_typed_until_the_server_shows_it() {
+    let (addr, key, admin) = crate::support::members_only_server();
+    let pipe = Pipe::to(addr);
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(crate::support::config(
+        dirs.path().join("me"),
+        pipe.addr,
+        key,
+        Some(admin),
+    ));
+    open_chat(&mut app);
+    until(&mut app, "online as admin", |a| {
+        named(a, "林舟（你），管理员").is_some() && sends(a)
+    });
+    app.press("id:server").unwrap();
+    app.choose_menu_item("服务器设置…").unwrap();
+    app.wait_id("id:server-name");
+    app.clear("id:server-name").unwrap();
+    app.type_text("id:server-name", "西湖").unwrap();
+    let typed = |a: &Headless| a.screen().input_text("id:server-name").unwrap() == Some("西湖");
+
+    pipe.cut(false);
+    pipe.hold();
+    until(&mut app, "the link down", |a| !sends(a));
+    app.submit("id:server-name").unwrap();
+    app.wait(Duration::from_millis(100)).unwrap();
+    assert!(typed(&app), "the name sent stays typed");
+    pipe.cut(false);
+    // The server menu's button names the server as the server does.
+    until(&mut app, "the server renamed", |a| {
+        let menu = (nodes(a).into_iter())
+            .any(|n| n.role == Some(AccessibilityRole::Button) && n.name.contains("西湖"));
+        sends(a) && menu
+    });
+    assert!(typed(&app));
 }
 
 /// The app's share picker, opened in a channel other than the first,

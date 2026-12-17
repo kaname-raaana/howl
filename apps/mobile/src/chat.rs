@@ -299,7 +299,7 @@ fn message(state: State, row: ReadSignal<Row>) -> impl IntoElement {
                 match choice.as_ref() {
                     "resend" => {
                         let server = untracked(|| state.chat_server());
-                        core(|c| c.resend(server.as_ref(), id));
+                        state.live.resend(server.as_ref(), id);
                     }
                     _ => {
                         core(|c| c.discard(id));

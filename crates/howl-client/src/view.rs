@@ -77,9 +77,6 @@ pub enum Action {
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
     SetSoundOff(bool),
-    /// Sends a failed message again, if the user is in its channel and
-    /// the server is online.
-    Resend(i64),
     /// Forgets a failed message.
     Discard(i64),
     /// How loud this user plays on every server. `db` is clamped to
@@ -200,9 +197,11 @@ pub enum Action {
     /// `days` days, clamped to what a server takes; the answer is the
     /// `Update::Invite` with the same `request`. A member gets their one
     /// link, open now for `days` days at least; an admin link is a new one
-    /// that lets one admin in. A server whose dropped link retries gets
-    /// the request once its next session starts; one not connected gets
-    /// none, and a link that ends first leaves it unanswered.
+    /// that lets one admin in. A server whose link dropped gets the
+    /// request once its next session starts, if it starts within the hold
+    /// of the drop, 3 s; else the room's notice says it went nowhere. One
+    /// not connected gets none, and a link that ends first leaves it
+    /// unanswered.
     CreateInvite {
         server: ServerKey,
         days: u8,
@@ -229,8 +228,8 @@ pub enum Action {
         token: Token,
     },
     /// A change only an admin may make. A server that does not allow it
-    /// says so in a notice. Asked while the server's dropped link retries,
-    /// it goes once the next session starts, as `RevokeInvite` does.
+    /// says so in a notice. Asked as the server's link dropped, it goes as
+    /// `CreateInvite` does, and so does `RevokeInvite`.
     Admin {
         server: ServerKey,
         change: AdminChange,
@@ -1241,6 +1240,9 @@ pub enum NoticeKind {
     Moved(ChannelId),
     /// An admin removed or banned the member, who left the channel so.
     Removed,
+    /// What this user asked of the server as its link dropped went
+    /// nowhere: no session started within the hold of the drop.
+    NotDone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

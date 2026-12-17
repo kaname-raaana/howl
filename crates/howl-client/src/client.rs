@@ -179,6 +179,10 @@ enum Request {
         source: Source,
         kept: oneshot::Sender<Sent>,
     },
+    Resend {
+        id: i64,
+        kept: oneshot::Sender<Sent>,
+    },
     Cue(Cue),
 }
 
@@ -313,6 +317,15 @@ impl Client {
             kept,
         });
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
+    }
+
+    /// Sends a failed message again, if the user is in its channel and
+    /// the server is online. The core answers once it has read it: `Ok`,
+    /// or why the message stays failed, as for a new one. Never blocks.
+    pub fn resend(&self, id: i64) -> impl Future<Output = Sent> + Send + use<> {
+        let (kept, answer) = oneshot::channel();
+        let _ = self.actions.send(Request::Resend { id, kept });
+        async move { answer.await.unwrap_or(Ok(())) }
     }
 
     /// Plays cues from where the front end watches the state.
@@ -700,6 +713,9 @@ fn take(
             kept,
         } => {
             let _ = kept.send(model.say(server, channel, &text));
+        }
+        Request::Resend { id, kept } => {
+            let _ = kept.send(model.resend(id));
         }
         Request::Attach {
             server,

@@ -606,7 +606,10 @@ pub(crate) fn name_row(
     end: Option<AnyElement>,
 ) -> impl IntoElement {
     let l = &PHONE;
-    let draft = signal(None::<String>);
+    // What the user typed, and the value it was typed over: it shows
+    // until the value changes, so a name sent stays as the link drops.
+    let draft = signal(None::<(String, String)>);
+    let shown = move || (draft.get()).and_then(|(t, over)| (over == value()).then_some(t));
     let problem = signal(None::<Word>);
     // The sheet's signals are gone by the time it closes, so the close
     // keeps its own copy of the edit.
@@ -614,15 +617,16 @@ pub(crate) fn name_row(
     let closing = typed.clone();
     let kept = typed.clone();
     let keep = Rc::new(move || {
-        if let Some(t) = draft.get_untracked() {
-            match apply(&t) {
-                Some(Ok(())) => {
-                    draft.set(None);
-                    kept.take();
-                }
-                Some(Err(why)) => problem.set(Some(why.line())),
-                None => {}
+        let Some(t) = untracked(shown) else {
+            draft.set(None);
+            return;
+        };
+        match apply(&t) {
+            Some(Ok(())) => {
+                kept.take();
             }
+            Some(Err(why)) => problem.set(Some(why.line())),
+            None => {}
         }
     });
     let submit = keep.clone();
@@ -637,14 +641,14 @@ pub(crate) fn name_row(
         .flex_1()
         .h(px(l.item))
         .text_size(px(l.row_title))
-        .value(move || draft.get().unwrap_or_else(value))
+        .value(move || shown().unwrap_or_else(value))
         .placeholder(field.placeholder)
         .role(AccessibilityRole::Textbox)
         .label(field.label)
         .test_id(field.test_id)
         .return_key_type(ReturnKeyType::Done)
         .on_change(move |t: &str| {
-            draft.set(Some(t.to_owned()));
+            draft.set(Some((t.to_owned(), untracked(value))));
             *typed.borrow_mut() = Some(t.to_owned());
             problem.set(None);
         })
