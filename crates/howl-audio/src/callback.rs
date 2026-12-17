@@ -539,7 +539,7 @@ mod tests {
         let product = || black_box(f32::MIN_POSITIVE / 4.0) * black_box(1.0);
         let seen = Arc::new(AtomicU32::new(u32::MAX));
         let mine = Arc::clone(&seen);
-        let feed = feed(move |_, _| mine.store(product().to_bits(), SeqCst));
+        let feed = feed(move |_, _, _| mine.store(product().to_bits(), SeqCst));
         feed.run(&mut [0.0; FRAMES], |_, _| true);
         assert_eq!(f32::from_bits(seen.load(SeqCst)), 0.0);
         assert_eq!(product(), f32::MIN_POSITIVE / 4.0, "after the period");
