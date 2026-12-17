@@ -10,8 +10,6 @@ use std::time::{Duration, Instant};
 
 use howl_audio::{Canceller, FRAME, Media, Port, SAMPLE_RATE, media};
 
-const DELAY: usize = Canceller::DELAY;
-
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
@@ -106,10 +104,13 @@ fn room(delay: f32) -> Vec<(usize, f32)> {
 }
 
 /// What one run left: the echo as it reached the microphone, and what
-/// `process` got after the canceller, `DELAY` samples late.
+/// `process` got after the canceller, as late as the canceller was at the
+/// end.
 struct Run {
     echo: Vec<f32>,
     sent: Vec<f32>,
+    /// The canceller's delay at the end.
+    delay: usize,
     /// Per period: the sample it ended at, and what the canceller's two
     /// calls did on the heap.
     heap: Vec<(usize, Counts)>,
@@ -160,11 +161,13 @@ fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> R
         port.collect(|_, _| {});
         at += n;
     }
-    sent.drain(..DELAY);
+    let delay = canceller.delay();
+    sent.drain(..delay);
     sent.resize(len, 0.0);
     Run {
         echo,
         sent,
+        delay,
         heap,
         took,
     }
@@ -271,26 +274,30 @@ fn the_canceller_never_allocates_and_frees_only_once_4_s_in() {
     );
 }
 
-/// Noise into the microphone, with nothing played: it comes out `DELAY`
-/// samples late, and the samples pass on nearly whole.
+/// Noise into the microphone, with nothing played, in periods of one
+/// length: it comes out as late as the canceller says, 9 ms for whole
+/// chunks, and the samples pass on nearly whole.
 #[test]
-fn the_microphone_comes_out_19_ms_late() {
+fn the_microphone_comes_out_as_late_as_the_canceller_says() {
     let mut rng = Rng(7);
     let noise: Vec<f32> = (0..seconds(2.0))
         .map(|_| 0.05 * (rng.unit() as f32 * 2.0 - 1.0))
         .collect();
-    let run = run(&vec![0.0; noise.len()], &noise, &[], &PERIODS);
-    let span = seconds(0.5)..seconds(1.9);
-    let alike = |lag: usize| {
-        let dot: f64 = (noise[span.clone()]
-            .iter()
-            .zip(&run.sent[span.start + lag..]))
-        .map(|(&a, &b)| f64::from(a) * f64::from(b))
-        .sum();
-        dot / energy(&noise[span.clone()])
-    };
-    assert!(alike(0) > 0.85, "{}", alike(0));
-    assert!((1..64).all(|lag| alike(lag) < 0.2));
+    for (period, delay) in [(480, 430), (960, 430), (441, 907), (192, 814)] {
+        let run = run(&vec![0.0; noise.len()], &noise, &[], &[period]);
+        assert_eq!(run.delay, delay, "period {period}");
+        let span = seconds(0.5)..seconds(1.9);
+        let alike = |lag: usize| {
+            let dot: f64 = (noise[span.clone()]
+                .iter()
+                .zip(&run.sent[span.start + lag..]))
+            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+            .sum();
+            dot / energy(&noise[span.clone()])
+        };
+        assert!(alike(0) > 0.85, "period {period}: {}", alike(0));
+        assert!((1..64).all(|lag| alike(lag) < 0.2), "period {period}");
+    }
 }
 
 /// `cargo test --release -p howl-audio --test canceller -- --ignored`:

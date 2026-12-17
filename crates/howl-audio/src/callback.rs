@@ -280,13 +280,15 @@ mod tests {
     }
 
     /// The microphone keeps hearing noise across the crossing: the silence
-    /// ends, and what it captured after the crossing goes on.
+    /// ends within a chunk of its blank, and what it captured after the
+    /// crossing goes on.
     #[test]
     fn a_crossing_silences_the_canceller_for_its_blank_alone() {
         let (input, _) = echo_run(Echo::Software, Some(20));
         let start: usize = PERIODS.iter().cycle().take(20).sum();
-        assert!(input[start..start + BLANK].iter().all(|&s| s == 0.0));
-        let next = &input[start + BLANK..start + BLANK + CHUNK];
+        let quiet = input[start..].iter().position(|&s| s != 0.0).unwrap();
+        assert!((BLANK..BLANK + CHUNK).contains(&quiet), "{quiet}");
+        let next = &input[start + quiet..start + quiet + CHUNK];
         assert!(next.iter().all(|&s| s != 0.0));
     }
 

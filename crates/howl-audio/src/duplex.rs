@@ -109,7 +109,8 @@ impl Duplex {
     /// `callback` then runs on a real-time audio thread until the Duplex
     /// drops: it gets microphone samples and fills as many speaker samples,
     /// 48 kHz mono. The length can change between calls. Where a
-    /// `Canceller` runs, the microphone samples come 19 ms late.
+    /// `Canceller` runs, the microphone samples come 9 ms late, and less
+    /// than 10 ms more for periods that are not whole 10 ms chunks.
     /// Samples it leaves unwritten play as silence. A switch silences it
     /// until the old audio has gone and the new one runs: on macOS about
     /// 1 s between built-in devices, 1.1 to 1.6 s to or from an iPhone's
