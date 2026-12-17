@@ -249,6 +249,17 @@ struct Hub {
     ip_bans: IpBans,
     /// The admins everyone online last heard of.
     admins: u16,
+    /// Answers to invites, oldest first, each held until the disk keeps
+    /// the book it was made with.
+    unsaved: VecDeque<Unsaved>,
+}
+
+/// An answer that goes to the session on `conn` once `kept` hears.
+struct Unsaved {
+    kept: oneshot::Receiver<()>,
+    to: UserId,
+    conn: u64,
+    msg: ServerMsg,
 }
 
 pub async fn run(
@@ -276,6 +287,14 @@ pub async fn run(
             () = sleep_until(lost.unwrap_or_else(Instant::now)), if lost.is_some() => {
                 let news = hub.shares.expire(Instant::now());
                 hub.deliver(news);
+            }
+            heard = async { (&mut hub.unsaved.front_mut().unwrap().kept).await },
+                if !hub.unsaved.is_empty() =>
+            {
+                let Unsaved { to, conn, msg, .. } = hub.unsaved.pop_front().unwrap();
+                if heard.is_ok() && hub.online.get(&to).is_some_and(|s| s.conn == conn) {
+                    hub.send(To::User(to), msg);
+                }
             }
         }
         hub.settle();
@@ -316,6 +335,7 @@ impl Hub {
             last_ips: HashMap::new(),
             ip_bans,
             admins: book_admins,
+            unsaved: VecDeque::new(),
         };
         hub.tell_voice();
         hub.ip_bans.send_replace(hub.book.ip_bans());
@@ -667,15 +687,22 @@ impl Hub {
                 Ok(())
             }
             ClientMsg::Invite { days, admin } => {
+                let (saved, kept) = oneshot::channel();
                 let answer = match self.book.invite(by, days, admin, now) {
-                    Ok((token, expires)) => ServerMsg::Invite {
-                        token,
-                        expires,
-                        addr: self.address.clone(),
-                    },
-                    Err(denied) => ServerMsg::InviteDenied(denied),
+                    Ok((token, expires)) => {
+                        self.keep_book(Some(saved));
+                        ServerMsg::Invite {
+                            token,
+                            expires,
+                            addr: self.address.clone(),
+                        }
+                    }
+                    Err(denied) => {
+                        let _ = saved.send(());
+                        ServerMsg::InviteDenied(denied)
+                    }
                 };
-                return self.send(To::User(by), answer);
+                return self.answer_invite(by, answer, kept);
             }
             ClientMsg::Redeem(token) => {
                 if self.book.redeem(by, token, now) {
@@ -1090,6 +1117,21 @@ impl Hub {
             let (members, info) = (&self.book.members, &self.book.info);
             (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
             self.writes.send_book(self.book.clone(), saved);
+        }
+    }
+
+    /// The token leaves the server with the answer, so it goes only once the
+    /// disk keeps it. A client takes these answers in the order it asked,
+    /// so a refusal waits behind the answers held before it.
+    fn answer_invite(&mut self, by: UserId, msg: ServerMsg, kept: oneshot::Receiver<()>) {
+        if let Some(s) = self.online.get(&by) {
+            let conn = s.conn;
+            (self.unsaved).push_back(Unsaved {
+                kept,
+                to: by,
+                conn,
+                msg,
+            });
         }
     }
 
