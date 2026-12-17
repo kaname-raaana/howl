@@ -1241,14 +1241,19 @@ fn a_page_for_a_channel_the_user_left_is_dropped() {
     );
 }
 
-/// A history shorter than a full one is the whole channel. A full one
-/// that holds no message held may follow a gap, so the older lines go.
+/// An empty history is the whole channel. A short one may be cut to fit
+/// one message, so older messages may come in pages. One that holds no
+/// message held may follow a gap, so the older lines go.
 #[test]
 fn a_history_shows_the_start_or_cuts_what_may_not_adjoin_it() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
-    t.msg(A, link, history(1, 10..13));
+    t.msg(A, link, history(1, 0..0));
+    t.msg(A, link, heard(1, chat(UserId([2; 32]), 5, "first")));
     assert_eq!(older(&mut t), Older::Start);
+
+    t.msg(A, link, history(1, 10..13));
+    assert_eq!(older(&mut t), Older::More);
     assert_eq!(t.said(A).len(), 3);
 
     t.msg(A, link, history(1, 100..100 + H));

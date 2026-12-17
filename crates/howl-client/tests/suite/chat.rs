@@ -193,3 +193,42 @@ fn older_pages_reach_the_first_message() {
     bob.until("the start", |u| older(u) == Some(Older::Start));
     assert_eq!(bob.said(key), sent(&all));
 }
+
+/// Long messages cut a history short to fit one message: the user still
+/// pages back to the first one.
+#[test]
+fn a_history_cut_short_by_long_messages_pages_on_to_the_first() {
+    let server = TestServer::start(&["Lobby"]);
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut ann = User::start(d1.path(), "Ann", &[&server]);
+    let key = server.key();
+    ann.connect(key);
+    let texts: Vec<String> = (0..HISTORY + 3)
+        .map(|n| format!("{n:02}{}", "汉".repeat(MAX_CHAT_CHARS - 2)))
+        .collect();
+    for text in &texts {
+        say(&ann, key, text);
+    }
+    let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+    ann.until("all sent", |u| u.said(key) == sent(&all));
+
+    let mut bob = User::start(d2.path(), "Bob", &[&server]);
+    bob.act(Action::Connect(key));
+    let older = |u: &User| u.chats[&key].as_ref().map(|c| c.older);
+    bob.until("the history", |u| !u.said(key).is_empty());
+    let shown = bob.said(key).len();
+    assert!(shown < HISTORY, "the history is cut: {shown}");
+    assert_eq!(older(&bob), Some(Older::More));
+    for _ in 0..texts.len() {
+        if older(&bob) == Some(Older::Start) {
+            break;
+        }
+        let held = bob.said(key).len();
+        bob.act(Action::Older(key));
+        bob.until("a page", |u| {
+            u.said(key).len() > held || older(u) == Some(Older::Start)
+        });
+    }
+    assert_eq!(older(&bob), Some(Older::Start));
+    assert_eq!(bob.said(key), sent(&all));
+}
