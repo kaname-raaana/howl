@@ -159,7 +159,7 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
     assert_eq!(t.said(A)[0], s("", Delivery::Failed));
     // A resend tries the upload again.
     let id = t.chat(A).unwrap().messages[0].id;
-    let out = t.act(Action::Resend(id));
+    let out = t.resend(id);
     assert!(out.contains(&Out::Put(A, p.full)));
     // Pictures still on their way fail with the link.
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
@@ -181,7 +181,7 @@ fn a_picture_does_not_follow_the_user_to_another_channel() {
     t.join(link, 1);
     assert_eq!(t.said(A), [s("", Delivery::Failed)]);
     let id = t.chat(A).unwrap().messages[0].id;
-    t.act(Action::Resend(id));
+    t.resend(id);
     t.blob(A, link, BlobEvent::Stored(p.full));
     let out = t.blob(A, link, BlobEvent::Stored(p.thumb));
     let say = ClientMsg::Say {
@@ -213,7 +213,8 @@ fn an_image_setting_denied_for_its_blob_goes_once_more() {
 }
 
 /// A failed file goes again only within the server's limit as it is now:
-/// one over a limit lowered since stays failed and goes nowhere.
+/// one over a limit lowered since stays failed, goes nowhere, and the
+/// answer names the limit, as for a new file.
 #[test]
 fn a_resent_file_over_the_servers_limit_now_stays_failed() {
     let mut t = T::new();
@@ -229,7 +230,7 @@ fn a_resent_file_over_the_servers_limit_now_stays_failed() {
     };
     t.msg(A, link, ServerMsg::Server(info));
     let id = t.chat(A).unwrap().messages[0].id;
-    let out = t.act(Action::Resend(id));
-    assert_eq!(out, [], "nothing goes");
+    assert_eq!(t.m.resend(id), Err(NotSent::TooLarge { max: 500 }));
+    assert_eq!(t.step(), [], "nothing goes");
     assert_eq!(t.said(A), [s("", Delivery::Failed)]);
 }

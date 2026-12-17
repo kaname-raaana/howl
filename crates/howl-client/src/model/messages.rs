@@ -14,8 +14,9 @@ use super::fx::Fx;
 use super::outbox::Outbox;
 use super::{Entry, RoomState, Session, Want};
 use crate::chat::{Chats, Line};
+use crate::send::file_fits;
 use crate::store::Write;
-use crate::view::{ChannelId, Delivery, Hash, Mentioned, Older, ServerKey, UserId};
+use crate::view::{ChannelId, Delivery, Hash, Mentioned, NotSent, Older, ServerKey, UserId};
 
 /// Read marks go to a server at most this often: one that comes with each
 /// message read would spend the link's message budget.
@@ -296,13 +297,25 @@ impl Messages {
     }
 
     /// Sends a failed message again, in the channel it was written for,
-    /// if the user is there. Returns whether it went to the outbox.
-    pub(super) fn resend(&mut self, key: ServerKey, id: i64, s: &mut Session, fx: &mut Fx) -> bool {
+    /// if the user is there and its file fits `max`, as the room's
+    /// `max_file` gives. Returns whether it went to the outbox; a file
+    /// over `max` stays failed.
+    pub(super) fn resend(
+        &mut self,
+        key: ServerKey,
+        id: i64,
+        max: usize,
+        s: &mut Session,
+        fx: &mut Fx,
+    ) -> Result<bool, NotSent> {
         let Some((channel, line)) = self.chats.find(id) else {
-            return false;
+            return Ok(false);
         };
         if line.delivery != Delivery::Failed || s.presence.channel() != channel {
-            return false;
+            return Ok(false);
+        }
+        if let Some(file) = &line.file {
+            file_fits(file.size.into(), max)?;
         }
         s.messages.retried.remove(&line.say_id);
         let (channel, mut line) = self.chats.take(id).unwrap();
@@ -310,7 +323,7 @@ impl Messages {
         line.at = now_ms();
         s.outbox.line(id, line.blobs());
         self.add_line(key, channel, line, fx);
-        true
+        Ok(true)
     }
 
     pub(super) fn discard(&mut self, key: ServerKey, id: i64, fx: &mut Fx) {

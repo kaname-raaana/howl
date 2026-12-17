@@ -477,9 +477,7 @@ fn failed_line(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl
 
 fn resend(state: State, id: i64) {
     let server = untracked(|| state.live.server());
-    if scene::can_resend(server.as_ref()) {
-        core(|c| c.resend(server.as_ref(), id));
-    }
+    state.live.resend(server.as_ref(), id);
 }
 
 /// The keys over a message's top right while the pointer is on it: 复制

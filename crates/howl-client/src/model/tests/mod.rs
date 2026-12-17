@@ -185,6 +185,12 @@ impl T {
         self.step()
     }
 
+    /// Sends the failed message `id` again; returns what that sent.
+    fn resend(&mut self, id: i64) -> Vec<Out> {
+        let _ = self.m.resend(id);
+        self.step()
+    }
+
     /// Says `text` in Lobby on A: whether the model kept it, and what it
     /// sent.
     fn say(&mut self, text: &str) -> (bool, Vec<Out>) {

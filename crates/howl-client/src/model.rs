@@ -393,7 +393,6 @@ impl Model {
                 (false, Mic::SoundOff { was_muted: false }) => Mic::On,
                 (false, kept) => kept,
             }),
-            Action::Resend(id) => self.resend(id),
             Action::Discard(id) => {
                 for e in &mut self.servers {
                     e.messages.discard(e.saved.key, id, &mut self.fx);
@@ -1155,18 +1154,22 @@ impl Model {
     }
 
     /// Sends a failed message again, in the channel it was written for,
-    /// if the user is there.
-    fn resend(&mut self, id: i64) {
+    /// if the user is there and the server is online. A file goes only
+    /// within the server's limit as it is now, as a new one: over it, the
+    /// message stays failed and the answer says so. A message that cannot
+    /// go for another reason stays failed too, answered `Ok`.
+    pub fn resend(&mut self, id: i64) -> Sent {
         let Some(e) = self.servers.iter_mut().find(|e| e.messages.holds(id)) else {
-            return;
+            return Ok(());
         };
-        let (Some(_), Some(c)) = (&e.room, e.conn.session_mut()) else {
-            return;
+        let (Some(room), Some(c)) = (&e.room, e.conn.session_mut()) else {
+            return Ok(());
         };
         let key = e.saved.key;
-        if e.messages.resend(key, id, c, &mut self.fx) {
+        if e.messages.resend(key, id, room.max_file, c, &mut self.fx)? {
             self.flush(key);
         }
+        Ok(())
     }
 
     /// Sends what in the outbox may go, and starts the uploads the rest

@@ -680,6 +680,19 @@ impl Live {
         self.drafts.update(|d| d.answer(answer));
     }
 
+    /// Sends a failed message of the chat of `server` again; the line
+    /// says why it stays failed, as for a new message.
+    pub fn resend(self, server: Option<&Server>, id: i64) {
+        let Some(sent) = core(|c| c.resend(server, id)).flatten() else {
+            return;
+        };
+        outlive(async move {
+            if let Err(why) = sent.await {
+                self.refuse_send(why);
+            }
+        });
+    }
+
     /// Shows why the core kept no message the user sent.
     fn refuse_send(self, why: NotSent) {
         (self.chat_problem).set(Some((ChatProblem::Unsent(why), notice_until())));

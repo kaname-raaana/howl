@@ -77,9 +77,6 @@ pub enum Action {
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
     SetSoundOff(bool),
-    /// Sends a failed message again, if the user is in its channel and
-    /// the server is online.
-    Resend(i64),
     /// Forgets a failed message.
     Discard(i64),
     /// How loud this user plays on every server. `db` is clamped to
