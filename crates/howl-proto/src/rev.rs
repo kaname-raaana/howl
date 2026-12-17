@@ -116,6 +116,15 @@ pub const RELEASES: &[Release] = &[
         rev: 1,
         date: (2026, 12, 14),
     },
+    Release {
+        version: Version {
+            major: 0,
+            minor: 1,
+            patch: 4,
+        },
+        rev: 2,
+        date: (2026, 12, 17),
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]
