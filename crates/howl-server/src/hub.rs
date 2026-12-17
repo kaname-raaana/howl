@@ -426,7 +426,7 @@ impl Hub {
         let unread = self.reads.unread(id, &self.lasts(rev), rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
-        debug_assert!(welcome.len() + unread.len() + 2 <= first.len());
+        debug_assert!(welcome.len() + unread.len() + 3 <= first.len());
         let rest = [shares, ServerMsg::Admins(admins)];
         let all = (welcome.into_iter().chain([history]))
             .chain(unread)
