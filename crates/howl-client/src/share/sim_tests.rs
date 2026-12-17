@@ -636,11 +636,9 @@ impl Sim {
 
     /// The sharer's next frame of each layer that runs: a keyframe when
     /// its encoder was asked for one, about six frames' worth, else a
-    /// frame at the layer's bitrate.
+    /// frame at the layer's bitrate. A still picture gives only the
+    /// keyframes asked for, as the encoders make them of the last picture.
     fn frame(&mut self) {
-        if self.still {
-            return;
-        }
         let Some(e) = self.hosts[0].plane.encoder.as_ref() else {
             return;
         };
@@ -652,11 +650,13 @@ impl Sim {
         let sizes = [top]
             .into_iter()
             .chain(LOWER.into_iter().filter(|&(w, h)| w < top.0 && h < top.1));
+        let mut made = false;
         for (n, ((running, asked, bitrate), size)) in runs.into_iter().zip(sizes).enumerate() {
-            if !running {
+            let keyframe = self.keyed[n] != Some(asked);
+            if !running || self.still && !keyframe {
                 continue;
             }
-            let keyframe = self.keyed[n] != Some(asked);
+            made = true;
             if keyframe {
                 self.keyed[n] = Some(asked);
                 self.keys.push(self.now);
@@ -679,8 +679,62 @@ impl Sim {
             let s = &mut self.hosts[0].plane;
             s.captured(Ok(Item::Frame(self.number, frame)), self.now);
         }
+        if made {
+            self.number += 1;
+            self.made += 1;
+        }
+    }
+
+    /// The top layer's encoder gives a frame of `bytes` now, out of turn;
+    /// its number.
+    fn frame_of(&mut self, bytes: usize) -> u32 {
+        let number = self.number;
+        let size = top_layer(&self.hosts[0].plane).and_then(|l| l.size);
+        let mut data = vec![0x55; bytes.max(8)];
+        data[..4].copy_from_slice(&number.to_be_bytes());
+        let frame = VideoFrame {
+            codec: Codec::H264,
+            keyframe: false,
+            data,
+        };
+        let frame = LayerFrame {
+            layer: 0,
+            size: size.expect("a frame showed the size"),
+            frame,
+        };
+        (self.hosts[0].plane).captured(Ok(Item::Frame(number, frame)), self.now);
         self.number += 1;
         self.made += 1;
+        number
+    }
+
+    /// Both ends start over on a lane of wire rev `rev`, as a release
+    /// that speaks it would.
+    fn rev(&mut self, rev: u16) {
+        for (n, h) in self.hosts.iter_mut().enumerate() {
+            let video: Arc<dyn Video> = Arc::new(Device {
+                decoded: self.decoded.clone(),
+                layers: h.plane.video.layers(),
+            });
+            h.plane = Plane::new(self.server, video);
+            ask(&mut h.plane, n);
+        }
+        self.setup = LaneSetup::generate(LANE, rev);
+        self.open_lane();
+    }
+
+    /// The watcher keeps the share to go back in, as a phone does.
+    fn rewinds(&mut self, rewinds: bool) {
+        if let Some(l) = self.hosts[1].plane.lanes.get_mut(&LANE)
+            && let End::Watcher(watch) = &mut l.end
+        {
+            watch.rewinds = rewinds;
+        }
+    }
+
+    /// The newest frame the watcher showed.
+    fn last_shown(&self) -> Option<u32> {
+        self.shown.last().map(|(_, n)| *n)
     }
 
     /// Runs the network and both planes for `secs`.
@@ -1221,6 +1275,53 @@ fn a_still_picture_after_congestion_keeps_the_watch() {
     assert!(s.target() >= FLOOR, "{}", s.target());
 }
 
+/// A still picture's last update goes in one datagram, which is lost.
+/// Only the next keepalive shows the watcher the gap, after the sharer's
+/// resend history would have let the datagram go; the watcher shows the
+/// update in the end, on both wire revs, whether it keeps the share or
+/// not.
+#[test]
+fn a_still_picture_shows_its_last_update_though_its_datagram_was_lost() {
+    for rev in [howl_proto::WIRE_REV, 1] {
+        for rewinds in [false, true] {
+            let mut sim = Sim::layered(FAST, [AT_HOME; 2], 1);
+            sim.rev(rev);
+            sim.rewinds(rewinds);
+            sim.run(3.0);
+            sim.still = true;
+            sim.run(0.2);
+            let last = sim.frame_of(100);
+            let lost: Vec<_> = sim.hosts[0].plane.sent().collect();
+            assert_eq!(lost.len(), 1, "one datagram");
+            sim.run(30.0);
+            let shown = sim.last_shown();
+            assert!(
+                shown >= Some(last),
+                "rev {rev} rewinds {rewinds}: {shown:?}"
+            );
+        }
+    }
+}
+
+/// A still picture's last update comes while the lane's queue is full,
+/// so the sharer drops it: the watcher shows the picture in the end.
+#[test]
+fn a_still_picture_shows_its_last_update_though_the_sharer_dropped_it() {
+    let mut sim = Sim::layered(FAST, [AT_HOME; 2], 1);
+    sim.run(3.0);
+    sim.still = true;
+    sim.run(0.2);
+    let End::Sharer(s) = &mut sim.hosts[0].plane.lanes.get_mut(&LANE).unwrap().end else {
+        panic!("the sharer's lane")
+    };
+    s.cap(1_000_000);
+    sim.frame_of(60_000);
+    let last = sim.frame_of(100);
+    sim.run(30.0);
+    let shown = sim.last_shown();
+    assert!(shown >= Some(last), "{shown:?}");
+}
+
 /// The straight path dies while the share runs: the lane finds a path
 /// through the relay, starts its estimate over there, and the watch goes
 /// on.
@@ -1531,11 +1632,7 @@ fn run(how: Run, phases: &[Phase]) -> Got {
     sim.hosts[1].up.loss = phases[0].2;
     sim.timer = how.windows.then_some(WINDOWS_TIMER);
     sim.keyframe = how.keyframe;
-    if let Some(l) = sim.hosts[1].plane.lanes.get_mut(&LANE)
-        && let End::Watcher(watch) = &mut l.end
-    {
-        watch.rewinds = how.rewinds;
-    }
+    sim.rewinds(how.rewinds);
     sim.run(10.0);
     let (since, made, keys) = (sim.now, sim.made, sim.keys.len());
     for &(secs, up, loss) in phases {

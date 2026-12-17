@@ -1078,6 +1078,48 @@ async fn a_layer_makes_no_keyframe_unasked() {
     assert!(!asked_key(&keys, 0).await);
 }
 
+/// Two watchers that ask for a keyframe at once get one: the second ask
+/// went before the first's keyframe could reach its watcher. An ask
+/// that comes later gets the next keyframe.
+#[tokio::test]
+async fn watchers_that_ask_at_once_get_one_keyframe() {
+    let t = Instant::now();
+    let video = LayeredPreviews::default();
+    let keys = video.1.clone();
+    let (mut p, [mut one, mut two]) = layered_on(Arc::new(video), t, Shape::default()).await;
+    each_layer(&mut p, 0, true, t);
+    p.tick(t + S);
+    asked_key(&keys, 0).await;
+    each_layer(&mut p, 1, true, t + S);
+    let on = |p: &Bound, id| match &p.lanes[&LaneId(id)].end {
+        End::Sharer(s) => s.choice.target(),
+        End::Watcher(_) => None,
+    };
+    assert_eq!([on(&p, 1), on(&p, 2)], [Some(0); 2]);
+    // The worker takes asks in order: once it has the lowest layer's, it
+    // has every ask before.
+    let asked = async |p: &mut Bound, now| {
+        let e = p.encoder.as_mut().unwrap();
+        let lowest = e.layers.len() - 1;
+        e.layers[lowest].keys.wanted = true;
+        p.tick(now);
+        assert!(asked_key(&keys, lowest as u8).await);
+        let all = std::mem::take(&mut *keys.lock().unwrap());
+        all.iter().filter(|&&l| l == 0).count()
+    };
+    let at = t + 5 * S;
+    keys.lock().unwrap().clear();
+    one.send(0, &p, Packet::Keyframe).await;
+    take(&mut p, at).await;
+    two.send(0, &p, Packet::Keyframe).await;
+    take(&mut p, at + 10 * MS).await;
+    assert_eq!(asked(&mut p, at + S).await, 1);
+
+    two.send(0, &p, Packet::Keyframe).await;
+    take(&mut p, at + 2 * S).await;
+    assert_eq!(asked(&mut p, at + 3 * S).await, 1, "asks again");
+}
+
 /// The core hears where the watch plays as the user moves it.
 #[tokio::test]
 async fn a_watcher_tells_where_it_plays() {
