@@ -123,6 +123,7 @@ fn info() -> ServerInfo {
         relay_bitrate: 2_500_000,
         relay_ceiling: 20_000_000,
         open: true,
+        max_file: None,
     }
 }
 

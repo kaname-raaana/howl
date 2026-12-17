@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 
 use howl_proto::{
     Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, DEFAULT_RELAY_BITRATE, HISTORY,
-    Hash, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES, SayId, ServerInfo, Token,
-    UNREAD_MENTIONS, UserId, VoiceQuality, now_ms,
+    Hash, KEPT_MENTIONS, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES, SayId, ServerInfo,
+    Token, UserId, VoiceQuality, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
-use tokio::sync::{OwnedSemaphorePermit, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 
 use crate::index::Meta;
 use crate::members::{Book, Invite, Member};
@@ -49,9 +49,9 @@ pub struct DbLock {
     _file: Option<File>,
 }
 
-/// Handle held by the hub to queue chat, the membership and every blob
-/// write: the hub queues those in the order it changes its index, so the
-/// disk ends as the index does.
+/// Handle held by the hub to queue chat, the membership, every blob
+/// write and the mention reads of logins: the hub queues those in the order
+/// it changes its index, so the disk ends as the index does.
 pub struct Writes {
     shared: Arc<(Mutex<Queue>, Condvar)>,
 }
@@ -101,6 +101,17 @@ pub struct PageRead {
     pub found: oneshot::Sender<rusqlite::Result<(VecDeque<Chat>, bool)>>,
 }
 
+/// A read of the newest `KEPT_MENTIONS` messages that mention `user`,
+/// but their own, past what they read in each channel `marks` names.
+pub struct MentionRead {
+    pub user: UserId,
+    /// By channel: the seq of the newest message read.
+    pub marks: HashMap<ChannelId, u64>,
+    /// Hears them, oldest first: those on the disk and those queued for
+    /// it before this read.
+    pub found: oneshot::Sender<Vec<Posted>>,
+}
+
 /// What waits for the disk, and what the writer takes at once. A write
 /// the disk refused stays first, in order, until it lands.
 #[derive(Default)]
@@ -117,6 +128,8 @@ pub struct Batch {
     pub gets: Vec<Get>,
     /// As `gets`.
     pub pages: Vec<PageRead>,
+    /// Read before the writes, as they read the chats waiting too.
+    pub mentions: Vec<MentionRead>,
 }
 
 impl Batch {
@@ -128,6 +141,7 @@ impl Batch {
             && self.used.is_empty()
             && self.gets.is_empty()
             && self.pages.is_empty()
+            && self.mentions.is_empty()
     }
 
     /// Puts back, first, what the writer took and the disk refused.
@@ -154,9 +168,8 @@ struct Queue {
     waiting: Batch,
     /// How many books were ever queued: the last one's number.
     queued: u64,
-    /// Each hears once the book of its number, or a newer one, is on the
-    /// disk; dropped unheard if the server stops first.
-    saved: Vec<(u64, oneshot::Sender<()>)>,
+    /// The number of the newest book on the disk.
+    saved: watch::Sender<u64>,
     /// The chats the writer holds, which count against `WRITES`.
     in_hand: usize,
     closed: bool,
@@ -213,14 +226,24 @@ impl Writes {
     }
 
     /// Queues `book`, the whole membership, in place of any older one
-    /// still waiting; `saved` hears once it is on the disk.
-    pub fn send_book(&self, book: Book, saved: Option<oneshot::Sender<()>>) {
+    /// still waiting, and gives its number.
+    pub fn send_book(&self, book: Book) -> u64 {
         let mut q = self.shared.0.lock().unwrap();
         q.queued += 1;
         q.waiting.book = Some(book);
-        let number = q.queued;
-        q.saved.extend(saved.map(|tx| (number, tx)));
         self.shared.1.notify_one();
+        q.queued
+    }
+
+    /// The number of the last book queued, which the disk has once
+    /// `saved` reaches it.
+    pub fn last_book(&self) -> u64 {
+        self.shared.0.lock().unwrap().queued
+    }
+
+    /// The number of the newest book on the disk.
+    pub fn saved(&self) -> watch::Receiver<u64> {
+        self.shared.0.lock().unwrap().saved.subscribe()
     }
 
     /// Notes when a message named the blob or a client fetched it. One
@@ -244,6 +267,15 @@ impl Writes {
         let mut q = self.shared.0.lock().unwrap();
         if !q.ended {
             q.waiting.blobs.extend(writes);
+            self.shared.1.notify_one();
+        }
+    }
+
+    /// Queues a read of the mentions a login hears of.
+    pub fn mentions(&self, read: MentionRead) {
+        let mut q = self.shared.0.lock().unwrap();
+        if !q.ended {
+            q.waiting.mentions.push(read);
             self.shared.1.notify_one();
         }
     }
@@ -828,8 +860,7 @@ pub fn older(
     Ok((chats, first))
 }
 
-/// What each member has read, and the newest `UNREAD_MENTIONS` messages
-/// that mention them after it in their channels, but their own.
+/// What each member has read.
 pub fn reads(db: &Connection) -> io::Result<Reads> {
     let read = || -> rusqlite::Result<Reads> {
         let mut marks: HashMap<UserId, HashMap<ChannelId, u64>> = HashMap::new();
@@ -842,33 +873,64 @@ pub fn reads(db: &Connection) -> io::Result<Reads> {
             let ((user, channel), seq) = row?;
             marks.entry(user).or_default().insert(channel, seq);
         }
-        let mut unread = db.prepare(&format!(
-            "SELECT DISTINCT mention.user, chat.channel, {CHAT_COLUMNS}
-             FROM mention
-             JOIN chat ON chat.id = mention.seq
-             JOIN member ON member.user = mention.user
-             LEFT JOIN read ON read.user = mention.user AND read.channel = chat.channel
-             WHERE chat.sender != mention.user AND chat.id > coalesce(read.seq, 0)
-             ORDER BY mention.user, chat.id DESC"
-        ))?;
-        let rows = unread.query_map([], |row| {
-            let user = UserId(row.get(0)?);
-            let channel = ChannelId(row.get(1)?);
-            let chat = chat_row(row, 2)?;
-            Ok((user, Posted { channel, chat }))
-        })?;
-        let mut mentioned: HashMap<UserId, VecDeque<Posted>> = HashMap::new();
-        for row in rows {
-            let (user, mut posted) = row?;
-            let theirs = mentioned.entry(user).or_default();
-            if theirs.len() < UNREAD_MENTIONS {
-                posted.chat.mentions = mentions(db, posted.chat.seq)?;
-                theirs.push_front(posted);
-            }
-        }
-        Ok(Reads::new(marks, mentioned))
+        Ok(Reads::new(marks))
     };
     read().map_err(io::Error::other)
+}
+
+/// What `read` asks, from the disk and from `queued`, the chats that wait
+/// for it.
+fn unread_mentions(
+    db: &Connection,
+    read: &MentionRead,
+    queued: &VecDeque<(ChannelId, Chat)>,
+) -> rusqlite::Result<Vec<Posted>> {
+    let MentionRead { user, marks, .. } = read;
+    let unread = |channel: ChannelId, chat: &Chat| {
+        chat.from != *user
+            && marks.get(&channel).is_some_and(|mark| chat.seq > *mark)
+            && chat.mentions.iter().any(|m| m.user == *user)
+    };
+    let mut found: Vec<Posted> = (queued.iter().rev())
+        .filter(|(channel, chat)| unread(*channel, chat))
+        .take(KEPT_MENTIONS)
+        .map(|(channel, chat)| Posted {
+            channel: *channel,
+            chat: chat.clone(),
+        })
+        .collect();
+    // The scan reads no text: only the messages kept are read whole.
+    let oldest = marks.values().min().copied().unwrap_or(u64::MAX);
+    let mut scan = db.prepare_cached(
+        "SELECT mention.seq, chat.channel FROM mention JOIN chat ON chat.id = mention.seq
+         WHERE mention.user = ?1 AND mention.seq > ?2 AND chat.sender != ?1
+         ORDER BY mention.seq DESC",
+    )?;
+    let oldest = oldest.min(i64::MAX as u64) as i64;
+    let mut rows = scan.query(params![user.0, oldest])?;
+    let mut kept: Vec<(u64, ChannelId)> = Vec::new();
+    while found.len() + kept.len() < KEPT_MENTIONS
+        && let Some(row) = rows.next()?
+    {
+        let (seq, channel) = (row.get::<_, i64>(0)? as u64, ChannelId(row.get(1)?));
+        // A message that mentions the user twice comes twice in a row.
+        if kept.last().is_none_or(|(last, _)| *last != seq)
+            && marks.get(&channel).is_some_and(|mark| seq > *mark)
+        {
+            kept.push((seq, channel));
+        }
+    }
+    let mut whole = db.prepare_cached(&format!("SELECT {CHAT_COLUMNS} FROM chat WHERE id = ?1"))?;
+    for (seq, channel) in kept {
+        let mut chat = whole.query_row([seq as i64], |row| chat_row(row, 0))?;
+        chat.mentions = mentions(db, seq)?;
+        found.push(Posted { channel, chat });
+    }
+    found.sort_unstable_by_key(|p| std::cmp::Reverse(p.chat.seq));
+    found.dedup_by_key(|p| p.chat.seq);
+    found.truncate(KEPT_MENTIONS);
+    found.reverse();
+    Ok(found)
 }
 
 /// The mentions of the message `seq`, in its order.
@@ -918,8 +980,8 @@ pub fn next_seq(db: &Connection, now_ms: u64) -> io::Result<u64> {
 /// Starts the thread that writes behind the hub and reads blob parts and pages
 /// of chat for the links. It ends when the hub drops `Writes`, after it
 /// has written all that is queued, or with an error if the disk still
-/// refuses a batch then.
-pub fn writer(mut db: Connection) -> (Writes, thread::JoinHandle<io::Result<()>>) {
+/// refuses a batch then. It holds `lock` until it has closed `db`.
+pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<io::Result<()>>) {
     let (writes, shared) = Writes::new();
     let thread = thread::spawn(move || {
         let (queue, wake) = &*shared;
@@ -947,14 +1009,8 @@ pub fn writer(mut db: Connection) -> (Writes, thread::JoinHandle<io::Result<()>>
             match written {
                 Ok(()) => {
                     refused = false;
-                    let (done, wait) = std::mem::take(&mut q.saved)
-                        .into_iter()
-                        .partition(|(n, _)| *n <= last);
-                    q.saved = wait;
-                    drop(q);
-                    for (_, saved) in done {
-                        let _ = saved.send(());
-                    }
+                    q.saved
+                        .send_if_modified(|saved| last != std::mem::replace(saved, last));
                 }
                 Err(e) => {
                     refused = true;
@@ -997,17 +1053,27 @@ pub fn writer(mut db: Connection) -> (Writes, thread::JoinHandle<io::Result<()>>
             ),
             Err(e) => eprintln!("the server database was not checkpointed: {e}"),
         }
+        drop(db);
+        drop(lock);
         result
     });
     (writes, thread)
 }
 
-/// Writes what waits in one transaction, as a commit costs far more
-/// than a row, then reads the blob parts and pages asked for. Each chat row
-/// fails on its own, and the book lands whole or not at all. What did not
-/// land stays in `batch`, and an error says so: the whole batch when the
-/// transaction failed, else the book.
+/// Reads the mentions asked for, then writes what waits in one
+/// transaction, as a commit costs far more than a row, then reads the blob
+/// parts and pages asked for. Each chat row fails on its own, and the book
+/// lands whole or not at all. What did not land stays in `batch`, and an
+/// error says so: the whole batch when the transaction failed, else the
+/// book.
 pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<()> {
+    for read in batch.mentions.drain(..) {
+        let found = unread_mentions(db, &read, &batch.chats).unwrap_or_else(|e| {
+            eprintln!("the mentions of a login were not read: {e}");
+            Vec::new()
+        });
+        let _ = read.found.send(found);
+    }
     let mut write = || -> rusqlite::Result<rusqlite::Result<()>> {
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (channel, chat) in &batch.chats {
@@ -1254,6 +1320,7 @@ mod tests {
     use super::*;
 
     const LOBBY: ChannelId = ChannelId(1);
+    const SIDE: ChannelId = ChannelId(2);
 
     /// Opens with the seed every test here uses.
     fn open(path: &Path) -> io::Result<(Connection, DbLock)> {
@@ -1439,10 +1506,10 @@ mod tests {
     }
 
     /// Whether `saved` hears within `wait`.
-    fn heard(saved: &mut oneshot::Receiver<()>, wait: Duration) -> bool {
+    fn heard(saved: &watch::Receiver<u64>, number: u64, wait: Duration) -> bool {
         let until = Instant::now() + wait;
         while Instant::now() < until {
-            if saved.try_recv().is_ok() {
+            if *saved.borrow() >= number {
                 return true;
             }
             thread::sleep(Duration::from_millis(10));
@@ -1459,7 +1526,7 @@ mod tests {
     fn a_refused_book_lands_once_the_disk_takes_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (mut db, _lock) = open(&path).unwrap();
+        let (mut db, lock) = open(&path).unwrap();
         let (id, member) = bob();
         let mut live = Book::new(
             ServerInfo::default(),
@@ -1469,16 +1536,16 @@ mod tests {
         keep(&mut db, &live).unwrap();
         let side = Connection::open(&path).unwrap();
         side.execute_batch(REFUSE).unwrap();
-        let (writes, thread) = writer(db);
-        let (saved, mut hears) = oneshot::channel();
+        let (writes, thread) = writer(db, lock);
+        let saved = writes.saved();
         live.members.clear();
-        writes.send_book(live.clone(), Some(saved));
-        assert!(!heard(&mut hears, RETRY + RETRY / 2));
+        let number = writes.send_book(live.clone());
+        assert!(!heard(&saved, number, RETRY + RETRY / 2));
         assert!(holds(&side, id));
         live.info.name = Some("杭州".into());
-        writes.send_book(live, None);
+        writes.send_book(live);
         side.execute_batch("DROP TRIGGER refuse").unwrap();
-        assert!(heard(&mut hears, RETRY * 4));
+        assert!(heard(&saved, number, RETRY * 4));
         assert!(!holds(&side, id));
         let name: String = (side.query_row("SELECT name FROM setting", [], |r| r.get(0))).unwrap();
         assert_eq!(name, "杭州");
@@ -1492,7 +1559,7 @@ mod tests {
     fn the_writer_reports_a_book_the_disk_still_refuses_at_the_end() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (mut db, _lock) = open(&path).unwrap();
+        let (mut db, lock) = open(&path).unwrap();
         let (id, member) = bob();
         let members = HashMap::from([(id, member)]);
         keep(
@@ -1501,13 +1568,13 @@ mod tests {
         )
         .unwrap();
         db.execute_batch(REFUSE).unwrap();
-        let (writes, thread) = writer(db);
-        let (saved, mut hears) = oneshot::channel();
-        writes.send_book(Book::default(), Some(saved));
+        let (writes, thread) = writer(db, lock);
+        let saved = writes.saved();
+        writes.send_book(Book::default());
         drop(writes);
         let ended = thread.join().unwrap();
         assert!(ended.is_err_and(|e| e.to_string().contains("not saved")));
-        assert_eq!(hears.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_eq!(*saved.borrow(), 0);
     }
 
     /// The channels read back in their order with their settings. One the
@@ -1806,11 +1873,11 @@ mod tests {
     fn a_refused_batch_lands_once_the_disk_takes_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (db, _lock) = open(&path).unwrap();
+        let (db, lock) = open(&path).unwrap();
         db.busy_timeout(Duration::ZERO).unwrap();
         let side = Connection::open(&path).unwrap();
         side.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let (writes, thread) = writer(db);
+        let (writes, thread) = writer(db, lock);
         assert!(writes.send_chat(LOBBY, chat(1, "kept")));
         let (BlobWrite::Put(blob), mut stored) = put(Hash([7; 32]), vec![1], meta(1)) else {
             unreachable!()
@@ -1841,11 +1908,11 @@ mod tests {
     fn chats_the_writer_holds_count_against_the_queue() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.db");
-        let (db, _lock) = open(&path).unwrap();
+        let (db, lock) = open(&path).unwrap();
         db.busy_timeout(RETRY).unwrap();
         let side = Connection::open(&path).unwrap();
         side.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        let (writes, thread) = writer(db);
+        let (writes, thread) = writer(db, lock);
         for seq in 0..WRITES as u64 {
             assert!(writes.send_chat(LOBBY, chat(seq, "hi")));
         }
@@ -1936,6 +2003,70 @@ mod tests {
         thread::spawn(move || done.send(open(&path).map(drop)));
         let got = opened.recv_timeout(Duration::from_secs(12));
         assert!(matches!(got, Ok(Err(_))), "{got:?}");
+    }
+
+    /// A login hears of the newest `KEPT_MENTIONS` messages that mention
+    /// its user past what they read in each channel it names, from the disk
+    /// and from the queue alike, oldest first: each once, none of their own.
+    #[test]
+    fn a_mention_read_takes_the_newest_unread_from_the_disk_and_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
+        let bob = UserId([2; 32]);
+        let to_bob = |seq, text| {
+            let mut chat = chat(seq, text);
+            let at = Mention {
+                user: bob,
+                start: 0,
+                end: 4,
+            };
+            chat.mentions = vec![at, at];
+            chat
+        };
+        let mut own = to_bob(3, "own");
+        own.from = bob;
+        let mut batch = Batch::default();
+        batch.chats.extend([
+            (LOBBY, to_bob(1, "read")),
+            (SIDE, to_bob(2, "side")),
+            (LOBBY, own),
+            (ChannelId(3), to_bob(4, "gone")),
+        ]);
+        write_batch(&mut db, &mut batch).unwrap();
+        let read = |db: &mut Connection, batch: &mut Batch, marks: &[(ChannelId, u64)]| {
+            let (found, mut heard) = oneshot::channel();
+            let marks = marks.iter().copied().collect();
+            (batch.mentions).push(MentionRead {
+                user: bob,
+                marks,
+                found,
+            });
+            let _ = write_batch(db, batch);
+            let found = heard.try_recv().unwrap();
+            let seqs: Vec<u64> = found.iter().map(|p| p.chat.seq).collect();
+            (found, seqs)
+        };
+
+        // The disk refuses the batch, so the queued chat waits.
+        db.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON read
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+        batch.chats.push_back((LOBBY, to_bob(5, "queued")));
+        batch.reads.insert((bob, LOBBY), 1);
+        let (found, seqs) = read(&mut db, &mut batch, &[(LOBBY, 1), (SIDE, 0)]);
+        assert_eq!(seqs, [2, 5]);
+        assert_eq!(found[0].channel, SIDE);
+        assert_eq!(found[0].chat, to_bob(2, "side"), "with its mentions");
+        assert_eq!(batch.chats.len(), 1, "still queued");
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+
+        let newest = 6..6 + KEPT_MENTIONS as u64;
+        (batch.chats).extend(newest.clone().map(|seq| (LOBBY, to_bob(seq, "lobby"))));
+        write_batch(&mut db, &mut batch).unwrap();
+        let (_, seqs) = read(&mut db, &mut batch, &[(LOBBY, 0), (SIDE, 0)]);
+        assert_eq!(seqs, newest.collect::<Vec<_>>());
     }
 
     #[test]

@@ -797,6 +797,31 @@ async fn a_path_looked_for_again_is_found_anew_or_given_up_in_1_5_s() {
     assert_eq!(w.events[0], ended(PEER, ShareProblem::Unreachable));
 }
 
+/// The core asks again for a watch whose lane found no path, while it
+/// waits for the sharer: the server closes the lane it holds and opens a
+/// new one, which the plane takes.
+#[tokio::test]
+async fn a_watch_asked_again_after_its_lane_ended_gets_a_new_lane() {
+    let t = Instant::now();
+    let (mut w, _sharer) = watching(t).await;
+    w.tick(t + 6000 * MS);
+    w.tick(t + 7500 * MS);
+    w.tick(t + 12_500 * MS);
+    assert!(w.events.contains(&ended(PEER, ShareProblem::Unreachable)));
+    assert!(w.lanes.is_empty());
+    w.msgs.clear();
+    let watch = Some(target(PEER));
+    w.command(ToPlane::Watch { watch, request: 1 });
+    let decodes = [Codec::H264].into_iter().collect();
+    let again = ClientMsg::Watch {
+        share: PEER_SHARE,
+        decodes,
+    };
+    assert_eq!(w.msgs, [ClientMsg::Unwatch, again]);
+    open_at(&mut w, 2, PEER, Role::Watcher, Vec::new(), t + 12_500 * MS);
+    assert!(w.lanes.contains_key(&LaneId(2)), "the new lane");
+}
+
 /// A watcher no path reaches does not keep the capture running, and starts
 /// it again if a path is found later.
 #[tokio::test]

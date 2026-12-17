@@ -503,8 +503,13 @@ impl Core {
 
     /// Sends a failed message of the chat of `server` again, only while
     /// `scene::can_resend` lets it: a menu keeps the items it opened with.
-    pub fn resend(&self, server: Option<&Server>, message: i64) {
-        self.run(plan::resend(server, message));
+    /// The core answers as it does a new message.
+    pub fn resend(
+        &self,
+        server: Option<&Server>,
+        message: i64,
+    ) -> Option<impl Future<Output = Sent> + use<>> {
+        scene::can_resend(server).then(|| self.client.resend(message))
     }
 
     /// The name for every server without one of its own. A name the
@@ -790,14 +795,6 @@ mod plan {
         match scene::older(chat) {
             Some(Older::More) => vec![Action::Older(server)],
             Some(Older::Loading | Older::Start) | None => Vec::new(),
-        }
-    }
-
-    pub fn resend(server: Option<&Server>, message: i64) -> Vec<Action> {
-        if scene::can_resend(server) {
-            vec![Action::Resend(message)]
-        } else {
-            Vec::new()
         }
     }
 
@@ -1107,15 +1104,15 @@ mod tests {
     #[test]
     fn a_resend_goes_only_while_online() {
         let online = server(A, Status::Online, true);
-        assert_eq!(plan::resend(Some(&online), 7), [Action::Resend(7)]);
+        assert!(scene::can_resend(Some(&online)));
         let retrying = Status::Retrying {
             attempt: 1,
             retry_at_ms: 0,
             error: Failure::Dropped,
         };
         let down = server(A, retrying, true);
-        assert_eq!(plan::resend(Some(&down), 7), []);
-        assert_eq!(plan::resend(None, 7), []);
+        assert!(!scene::can_resend(Some(&down)));
+        assert!(!scene::can_resend(None));
     }
 
     /// With the sound off, the mic offers to unmute, and a press brings

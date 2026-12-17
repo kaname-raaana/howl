@@ -50,18 +50,27 @@ pub fn chat_text(text: &str) -> Result<String, NotSent> {
     chat_text_within(text, MAX_CHAT_CHARS)
 }
 
+/// Whether a file of `size` bytes goes to a server that takes files of up
+/// to `max` bytes, as `ServerInfo::max_file` gives, when first sent and
+/// when sent again.
+pub fn file_fits(size: u64, max: usize) -> Result<(), NotSent> {
+    let max = max.min(MAX_FILE) as u64;
+    match size > max {
+        true => Err(NotSent::TooLarge { max }),
+        false => Ok(()),
+    }
+}
+
 /// The file a message sends for the `size` bytes under `hash` the user
 /// chose as `name`, to a server that takes files of up to `max` bytes, as
-/// `max_file` gives for its revision: a path's separators and control
+/// `ServerInfo::max_file` gives: a path's separators and control
 /// characters become `_`, and a name over `MAX_FILE_NAME` bytes is cut
 /// before its extension.
 pub fn chat_file(name: &str, hash: Hash, size: u64, max: usize) -> Result<ChatFile, NotSent> {
     if size == 0 {
         return Err(NotSent::EmptyFile);
     }
-    if size > max.min(MAX_FILE) as u64 {
-        return Err(NotSent::TooLarge);
-    }
+    file_fits(size, max)?;
     let name: String = (name.chars())
         .map(|c| {
             if c.is_control() || c == '/' || c == '\\' {
@@ -145,7 +154,8 @@ mod tests {
         assert_eq!(name(&odd).unwrap().len(), MAX_FILE_NAME);
         let file = |size| chat_file("a.zip", Hash([1; 32]), size, MAX_FILE);
         assert_eq!(file(0), Err(NotSent::EmptyFile));
-        assert_eq!(file(MAX_FILE as u64 + 1), Err(NotSent::TooLarge));
+        let max = MAX_FILE as u64;
+        assert_eq!(file(max + 1), Err(NotSent::TooLarge { max }));
         assert_eq!(file(MAX_FILE as u64).map(|f| f.size), Ok(MAX_FILE as u32));
     }
 }

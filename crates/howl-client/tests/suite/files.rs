@@ -99,7 +99,8 @@ fn a_file_empty_too_large_or_badly_named_says_why_and_a_path_is_cut() {
     let send = |name: &str, bytes: Vec<u8>| send(&ann, key, name, bytes);
     assert_eq!(send("a.txt", Vec::new()), Err(NotSent::EmptyFile));
     let large = vec![1; MAX_FILE + 1];
-    assert_eq!(send("a.bin", large), Err(NotSent::TooLarge));
+    let max = MAX_FILE as u64;
+    assert_eq!(send("a.bin", large), Err(NotSent::TooLarge { max }));
     assert_eq!(send("..", b"a".to_vec()), Err(NotSent::BadName));
     let at = howl_client::ChannelId(2);
     let elsewhere = (ann.client).attach(key, at, "a".into(), Source::Bytes(vec![1]));
@@ -108,6 +109,31 @@ fn a_file_empty_too_large_or_badly_named_says_why_and_a_path_is_cut() {
     assert_eq!(send("notes\\old.txt", b"a".to_vec()), Ok(()));
     ann.until("sent", |u| u.said(key) == [(String::new(), Delivery::Sent)]);
     assert_eq!(file(&ann, key, 0).unwrap().name, "notes_old.txt");
+}
+
+/// A server that keeps fewer blob bytes than `MAX_FILE` takes smaller
+/// files: the core refuses one over its limit before it goes, and sends
+/// one within it.
+#[test]
+fn a_file_over_a_smaller_servers_limit_is_refused_before_it_goes() {
+    let mut server = TestServer::start(&["Lobby"]);
+    let quota = 4 * 1024 * 1024;
+    server.stop();
+    server.blob_quota = Some(quota);
+    server.run();
+    let key = server.key();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ann = User::start(dir.path(), "Ann", &[&server]);
+    online(&mut ann, key);
+    let over = vec![1; quota as usize + 1];
+    let max = quota;
+    assert_eq!(
+        send(&ann, key, "over.bin", over),
+        Err(NotSent::TooLarge { max })
+    );
+    let within = vec![1; quota as usize / 2];
+    assert_eq!(send(&ann, key, "within.bin", within), Ok(()));
+    ann.until("sent", |u| u.said(key) == [(String::new(), Delivery::Sent)]);
 }
 
 #[test]

@@ -234,6 +234,9 @@ words! {
     DENIED_TOO_MANY_CHANNELS: "频道数量已达上限", "Too many channels";
     DENIED_CHANNEL_TAKEN: "频道名称已被使用", "Channel name is in use";
     DENIED_NOT_ONLINE: "该用户不在线", "This user is not online";
+    /// What the user asked of a server as its link dropped did not reach
+    /// it in the hold of the drop.
+    NOT_DONE: "连接断开，操作未完成", "Connection lost. Request not sent.";
 
     // Admission and bans, for admins.
     /// Anyone with the address joins as a member, without an invite.
@@ -333,8 +336,6 @@ words! {
     FILE_LOADING: "正在下载", "Downloading";
     /// The server let go of the file.
     FILE_EXPIRED: "文件已过期", "File expired";
-    /// `MAX_FILE`, which a test in `files` holds to this.
-    FILE_TOO_LARGE: "文件不能超过 100 MB", "Files can be 100 MB at most";
     FILE_EMPTY: "无法发送空文件", "Cannot send an empty file";
     /// A name of dots and spaces alone, which no device saves under.
     FILE_BAD_NAME: "无法使用这个文件名", "Cannot use this file name";
@@ -805,6 +806,9 @@ formatters! {
     confirm_trust_again_title(server: &str => "Hangzhou") => "重新信任“{server}”？", "Trust “{server}” again?";
     /// An offline member's status: when they were last online.
     last_seen(when: &str => "14:05") => "最后在线：{when}", "Last seen: {when}";
+    /// Why a file went nowhere: it is over `max`, as `file_size` gives the
+    /// most the server takes.
+    file_too_large(max: &str => "100 MB") => "文件不能超过 {max}", "Files can be {max} at most";
     /// The line beside 正在重连: the wait to the next try.
     retry_in(left: &str => "3 s") => "{left} 后重试", "Retry in {left}";
     shares_screen(name: &str => "Ann") => "{name} 正在共享屏幕", "{name} is sharing their screen";

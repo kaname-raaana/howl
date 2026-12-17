@@ -765,8 +765,9 @@ fn watching_on_one_server_ends_the_watch_on_another() {
     assert_eq!(t.act(off_b).len(), 1, "A stays off");
 }
 
-/// A watch the plane ends, as no path reaches the sharer, the relay is
-/// full or the path is too slow, ends the goal, and the user hears why.
+/// A watch the plane ends before a path carried it, as no path reaches
+/// the sharer, the relay is full or the path is too slow, ends the goal,
+/// and the user hears why.
 #[test]
 fn a_watch_the_plane_ends_ends_the_goal() {
     for problem in [
@@ -789,6 +790,190 @@ fn a_watch_the_plane_ends_ends_the_goal() {
         assert_eq!(t.room(A).share_problem, Some(problem));
         assert_eq!(t.msg(A, link, started(other.id)), [], "the goal is gone");
     }
+}
+
+/// Watches `other`'s share on A, carried by a path, and returns the link.
+fn watching_on_a_path(t: &mut T, other: &User) -> u64 {
+    let link = t.online(A, vec![other.clone()]);
+    t.msg(A, link, started(other.id));
+    t.act(Action::Watch {
+        server: A,
+        share: Some(lobby_share(other.id).id),
+    });
+    t.event(A, link, watching(Some(other.id)));
+    link
+}
+
+/// What the plane says when the lane to `sharer` finds no path.
+fn unreachable(sharer: UserId) -> LinkEvent {
+    plane(PlaneEvent::WatchEnded {
+        sharer,
+        problem: ShareProblem::Unreachable,
+    })
+}
+
+/// A path that carried the share and is lost, as the sharer's network
+/// drops for a moment, keeps the watch while the share runs: the plane
+/// gets a new lane each time one finds no path, and once a path carries
+/// the share again, a later drop waits anew.
+#[test]
+fn a_watch_outlives_its_sharers_short_network_drop() {
+    let mut t = T::new();
+    let other = user(2, 1);
+    let link = watching_on_a_path(&mut t, &other);
+    assert_eq!(
+        t.event(A, link, unreachable(other.id)),
+        [watch(Some(other.id), 2)]
+    );
+    t.event(A, link, plane(PlaneEvent::Watching(None)));
+    let room = t.room(A);
+    assert_eq!(room.watch.map(|w| w.share), Some(lobby_share(other.id).id));
+    assert_eq!(room.share_problem, None);
+    t.pass(Duration::from_secs(7));
+    assert_eq!(
+        t.event(A, link, unreachable(other.id)),
+        [watch(Some(other.id), 3)]
+    );
+    t.pass(Duration::from_secs(7));
+    t.event(A, link, watching(Some(other.id)));
+    t.pass(Duration::from_secs(10));
+    assert!(t.room(A).watch.is_some(), "the wait ended with the path");
+    assert_eq!(
+        t.event(A, link, unreachable(other.id)),
+        [watch(Some(other.id), 4)]
+    );
+    t.pass(Duration::from_secs(19));
+    assert!(t.room(A).watch.is_some(), "a new wait");
+    assert!(!stopped_sharing(&mut t));
+}
+
+/// A sharer still away when the wait is over ends the watch, and the
+/// user hears that no path reached them: their share still runs. A
+/// change of the share meanwhile does not wait anew.
+#[test]
+fn a_watch_whose_sharer_stays_unreachable_ends_after_the_wait() {
+    let mut t = T::new();
+    let other = user(2, 1);
+    let link = watching_on_a_path(&mut t, &other);
+    t.event(A, link, unreachable(other.id));
+    t.pass(Duration::from_secs(1));
+    let full = ServerMsg::ShareChanged {
+        id: lobby_share(other.id).id,
+        paused: false,
+        full: true,
+    };
+    t.msg(A, link, full);
+    t.pass(Duration::from_secs(18));
+    assert_eq!(
+        t.event(A, link, unreachable(other.id)),
+        [watch(Some(other.id), 3)]
+    );
+    assert_eq!(t.pass(Duration::from_secs(1)), [watch(None, 4)]);
+    let room = t.room(A);
+    assert_eq!(room.watch, None);
+    assert_eq!(room.share_problem, Some(ShareProblem::Unreachable));
+    assert!(!stopped_sharing(&mut t));
+}
+
+/// A share that stops for good while the watch waits for a path ends the
+/// watch at once.
+#[test]
+fn a_watch_waiting_for_a_path_ends_at_once_when_the_share_stops() {
+    let mut t = T::new();
+    let other = user(2, 1);
+    let link = watching_on_a_path(&mut t, &other);
+    t.event(A, link, unreachable(other.id));
+    t.msg(A, link, ended(other.id));
+    assert_eq!(t.room(A).watch, None);
+    assert!(stopped_sharing(&mut t));
+}
+
+/// Choosing the watched share again changes nothing: the layer chosen
+/// stays, a path lost later still waits for the sharer, and a choice
+/// during the wait does not start it anew.
+#[test]
+fn choosing_the_watched_share_again_keeps_the_watch() {
+    let mut t = T::new();
+    let other = user(2, 1);
+    let link = watching_on_a_path(&mut t, &other);
+    let again = Action::Watch {
+        server: A,
+        share: Some(lobby_share(other.id).id),
+    };
+    assert_eq!(t.act(again.clone()), [], "nothing new for the plane");
+    assert_eq!(
+        t.event(A, link, unreachable(other.id)),
+        [watch(Some(other.id), 2)]
+    );
+    t.pass(Duration::from_secs(10));
+    t.act(Action::WatchLayer {
+        server: A,
+        layer: Some(1),
+    });
+    assert_eq!(t.act(again), []);
+    assert_eq!(t.room(A).watch_layers.chosen, Some(1));
+    assert!(t.pass(Duration::from_secs(10)).contains(&watch(None, 3)));
+    assert_eq!(t.room(A).share_problem, Some(ShareProblem::Unreachable));
+}
+
+/// A switch the server refuses goes back to the watch as it was: a path
+/// lost on its lane, also one lost while the switch was asked, still
+/// waits for the sharer, and the layer chosen comes back.
+#[test]
+fn a_refused_switch_keeps_the_watch_it_falls_back_to() {
+    let mut t = T::new();
+    let (two, three) = (user(2, 1), user(3, 1));
+    let link = t.online(A, vec![two.clone(), three.clone()]);
+    t.msg(A, link, started(two.id));
+    t.msg(A, link, started(three.id));
+    let to = |user| Action::Watch {
+        server: A,
+        share: Some(lobby_share(user).id),
+    };
+    t.act(to(two.id));
+    t.event(A, link, watching(Some(two.id)));
+    t.act(Action::WatchLayer {
+        server: A,
+        layer: Some(1),
+    });
+    assert!(t.act(to(three.id)).contains(&watch(Some(three.id), 2)));
+    let hunting = PlaneEvent::Watching(Some((two.id, false)));
+    t.event(A, link, plane(hunting));
+    let why = ShareRefusal::TooManyWatchers(lobby_share(three.id).id);
+    let back = t.event(A, link, plane(PlaneEvent::WatchRefused { why, request: 2 }));
+    assert_eq!(
+        t.event(A, link, unreachable(two.id)),
+        [watch(Some(two.id), 3)]
+    );
+    let room = t.room(A);
+    assert_eq!(room.watch.map(|w| w.share), Some(lobby_share(two.id).id));
+    assert_eq!(room.share_problem, Some(ShareProblem::TooManyWatchers));
+    assert_eq!(room.watch_layers.chosen, Some(1));
+    let layer = Out::Plane(A, share::ToPlane::Layer(Some(1)));
+    assert!(back.contains(&layer), "{back:?}");
+}
+
+/// Choosing the watched share back before the server answers a switch
+/// keeps the watch of it, whose lane the plane never left.
+#[test]
+fn choosing_the_watched_share_back_during_a_switch_keeps_the_watch() {
+    let mut t = T::new();
+    let (two, three) = (user(2, 1), user(3, 1));
+    let link = t.online(A, vec![two.clone(), three.clone()]);
+    t.msg(A, link, started(two.id));
+    t.msg(A, link, started(three.id));
+    let to = |user| Action::Watch {
+        server: A,
+        share: Some(lobby_share(user).id),
+    };
+    t.act(to(two.id));
+    t.event(A, link, watching(Some(two.id)));
+    assert_eq!(t.act(to(three.id)), [watch(Some(three.id), 2)]);
+    assert_eq!(t.act(to(two.id)), [watch(Some(two.id), 3)]);
+    assert_eq!(
+        t.event(A, link, unreachable(two.id)),
+        [watch(Some(two.id), 4)]
+    );
 }
 
 /// A dropped link has no lanes, so the room shows no watch; the goal

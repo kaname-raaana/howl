@@ -77,9 +77,6 @@ pub enum Action {
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
     SetSoundOff(bool),
-    /// Sends a failed message again, if the user is in its channel and
-    /// the server is online.
-    Resend(i64),
     /// Forgets a failed message.
     Discard(i64),
     /// How loud this user plays on every server. `db` is clamped to
@@ -200,8 +197,11 @@ pub enum Action {
     /// `days` days, clamped to what a server takes; the answer is the
     /// `Update::Invite` with the same `request`. A member gets their one
     /// link, open now for `days` days at least; an admin link is a new one
-    /// that lets one admin in. A server not online gets no request, and a
-    /// link that ends first leaves it unanswered.
+    /// that lets one admin in. A server whose link dropped gets the
+    /// request once its next session starts, if it starts within the hold
+    /// of the drop, 3 s; else the room's notice says it went nowhere. One
+    /// not connected gets none, and a link that ends first leaves it
+    /// unanswered.
     CreateInvite {
         server: ServerKey,
         days: u8,
@@ -228,7 +228,8 @@ pub enum Action {
         token: Token,
     },
     /// A change only an admin may make. A server that does not allow it
-    /// says so in a notice.
+    /// says so in a notice. Asked as the server's link dropped, it goes as
+    /// `CreateInvite` does, and so does `RevokeInvite`.
     Admin {
         server: ServerKey,
         change: AdminChange,
@@ -998,7 +999,8 @@ pub struct Room {
     pub shares_known: bool,
     /// The share this user asked to watch here, until it ends, this user
     /// moves to another channel, or leaves the server. A share lost with
-    /// its sharer's link ends it after a wait for them to share it again.
+    /// its sharer's link, or one no path reaches its sharer for any more,
+    /// ends it after a wait for them to come back.
     pub watch: Option<WatchGoal>,
     /// The share whose pictures this device shows: its lane is open. A
     /// watch asked for shows here once the server opens it; until then
@@ -1238,6 +1240,9 @@ pub enum NoticeKind {
     Moved(ChannelId),
     /// An admin removed or banned the member, who left the channel so.
     Removed,
+    /// What this user asked of the server as its link dropped went
+    /// nowhere: no session started within the hold of the drop.
+    NotDone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1360,8 +1365,9 @@ pub enum NotSent {
     TooLong,
     /// A file of no bytes.
     EmptyFile,
-    /// Over `MAX_FILE`, and no picture the core can make.
-    TooLarge,
+    /// Over `max` bytes, the most the server takes, and no picture the
+    /// core can make.
+    TooLarge { max: u64 },
     /// A file name of dots and spaces alone, which no device saves under.
     BadName,
     /// The file at the path the system gave could not be read.

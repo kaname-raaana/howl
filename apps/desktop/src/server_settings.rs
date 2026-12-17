@@ -300,23 +300,21 @@ fn form_row(label: impl IntoElement, control: impl IntoElement) -> View {
 fn overview(state: State) -> impl IntoElement {
     let key = move || state.live.server().map(|s| s.key);
     let label = move || state.live.server().map(|s| s.label).unwrap_or_default();
-    let draft = signal(None::<String>);
+    // What the user typed, and the name it was typed over: it shows until
+    // the server's name changes, so a name sent stays as the link drops.
+    let draft = signal(None::<(String, String)>);
+    let typed = move || (draft.get()).and_then(|(t, over)| (over == label()).then_some(t));
     let problem = signal(None::<Word>);
     let commit = move || {
-        let Some(next) = draft.get_untracked() else {
-            return;
-        };
-        let Some(server) = state.server_untracked().map(|s| s.key) else {
+        let server = state.server_untracked().map(|s| s.key);
+        let (Some(next), Some(server)) = (untracked(typed), server) else {
             draft.set(None);
             return;
         };
         let mut res = None;
         core(|c| res = Some(c.rename_server(server, &next)));
         match res {
-            Some(Ok(())) => {
-                draft.set(None);
-                problem.set(None);
-            }
+            Some(Ok(())) => problem.set(None),
             Some(Err(err)) => problem.set(Some(err.line())),
             None => {}
         }
@@ -361,9 +359,9 @@ fn overview(state: State) -> impl IntoElement {
                 .child(form_row(
                     text(strings::SERVER_NAME).font(theme::FONT_BODY),
                     theme::field()
-                        .value(move || draft.get().unwrap_or_else(label))
+                        .value(move || typed().unwrap_or_else(label))
                         .on_change(move |v: &str| {
-                            draft.set(Some(v.to_owned()));
+                            draft.set(Some((v.to_owned(), untracked(label))));
                             problem.set(None);
                         })
                         .on_submit(move |_: &str| commit())

@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use howl_client::{ChannelId, NotSent, Sent, Server, ServerKey, chat_text};
 
-use crate::language::Word;
 use crate::scene::{self, Phase};
 use crate::strings;
 
@@ -79,7 +78,7 @@ pub fn sendable(text: &str) -> Sent {
 
 /// What shows under the field while the draft cannot go: nothing while
 /// it is empty, which is no fault of the user's.
-pub fn draft_line(text: &str) -> Option<Word> {
+pub fn draft_line(text: &str) -> Option<String> {
     match sendable(text) {
         Ok(()) | Err(NotSent::Empty) => None,
         Err(why) => Some(unsent_line(why)),
@@ -87,17 +86,18 @@ pub fn draft_line(text: &str) -> Option<Word> {
 }
 
 /// Why a message the user sent went nowhere, as the core said.
-pub fn unsent_line(why: NotSent) -> Word {
-    match why {
+pub fn unsent_line(why: NotSent) -> String {
+    let word = match why {
+        NotSent::TooLarge { max } => return strings::file_too_large(&strings::file_size(max)),
         NotSent::NotHere => strings::NOT_HERE,
         NotSent::Empty => strings::MESSAGE_EMPTY,
         NotSent::TooLong => strings::MESSAGE_TOO_LONG,
         NotSent::EmptyFile => strings::FILE_EMPTY,
-        NotSent::TooLarge => strings::FILE_TOO_LARGE,
         NotSent::BadName => strings::FILE_BAD_NAME,
         NotSent::Unreadable => strings::FILE_UNREADABLE,
         NotSent::NotSaved => strings::FILE_NOT_SAVED,
-    }
+    };
+    word.get().to_owned()
 }
 
 impl Drafts {
@@ -223,7 +223,10 @@ mod tests {
         let long = "a".repeat(howl_client::MAX_CHAT_CHARS + 1);
         assert_eq!(sendable(&long), Err(NotSent::TooLong));
         assert_eq!(draft_line(""), None);
-        assert_eq!(draft_line(&long), Some(strings::MESSAGE_TOO_LONG));
+        assert_eq!(
+            draft_line(&long).as_deref(),
+            Some(strings::MESSAGE_TOO_LONG.get())
+        );
     }
 
     /// The words say the bound the core keeps.

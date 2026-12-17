@@ -1,14 +1,15 @@
 //! Chat and its history, seen from real sessions and from the database file.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::common::{
     Session, handshake, held, open, start_at, start_running, start_with, wait_for,
 };
 use howl_proto::{
-    ChannelId, ChannelRead, Chat, ClientMsg, CloseReason, HISTORY, Keypair, MAX_CHAT_CHARS,
-    Mention, PAGE, PAGE_BURST, PAGE_WINDOW, Posted, RATE_BURST, RATE_WINDOW, SayId, ServerMsg,
-    UserId, now_ms,
+    ChannelId, ChannelRead, Chat, ClientMsg, CloseReason, HISTORY, KEPT_MENTIONS, Keypair,
+    MAX_CHAT_CHARS, Mention, PAGE, PAGE_BURST, PAGE_WINDOW, Posted, PublicKey, RATE_BURST,
+    RATE_WINDOW, SayId, ServerMsg, Token, UserId, now_ms,
 };
 use howl_server::Server;
 use rusqlite::Connection;
@@ -188,6 +189,111 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         [posted(&mentioned[1])],
         "read back from the database"
     );
+}
+
+/// `who` says `n` messages in their channel that mention `whom`, within the
+/// rate, and gets them back as the server stamped them.
+async fn mentions(who: &mut Session, whom: UserId, text: &str, n: usize) -> Vec<Chat> {
+    let mut stamped = Vec::new();
+    for i in 0..n {
+        if i % RATE_BURST == 0 {
+            advance(RATE_WINDOW).await;
+        }
+        who.send(ClientMsg::Say {
+            say_id: SayId::generate(),
+            text: format!("@Bob {text} {i}"),
+            mentions: vec![Mention {
+                user: whom,
+                start: 0,
+                end: 4,
+            }],
+            image: None,
+            file: None,
+        })
+        .await;
+        stamped.push(loop {
+            if let ServerMsg::Chat { chat, .. } = who.next().await {
+                break chat;
+            }
+        });
+    }
+    advance(RATE_WINDOW).await;
+    stamped
+}
+
+/// Bob, a member who is offline, has one mention in the Lobby and then
+/// `KEPT_MENTIONS` in Side: his key, Ann online in Side, the Lobby one.
+async fn mentioned_in_two_channels(
+    addr: SocketAddr,
+    key: &PublicKey,
+    admin: Token,
+) -> (Keypair, Session, Chat) {
+    let mut ann = Session::join(addr, key, "Ann", admin).await;
+    let bob_key = Keypair::generate();
+    let bob_inv = ann.invite(false).await;
+    let bob = Session::log_in(addr, key, &bob_key, &open("Bob", Some(bob_inv)))
+        .await
+        .unwrap();
+    let bob_id = bob.id;
+    drop(bob);
+    let lobby = mentions(&mut ann, bob_id, "lobby", 1).await.remove(0);
+    moves(&mut ann, SIDE).await;
+    mentions(&mut ann, bob_id, "side", KEPT_MENTIONS).await;
+    (bob_key, ann, lobby)
+}
+
+/// Once its user read the channel of their newest mentions, a login still
+/// tells the older one they did not read in another channel.
+#[tokio::test(start_paused = true)]
+async fn a_login_tells_a_mention_older_than_the_newest_ones_read() {
+    held(async {
+        let (addr, key, admin) = start_with(&["Lobby", "Side"]).await;
+        let (bob_key, _ann, lobby) = mentioned_in_two_channels(addr, &key, admin).await;
+        let mut bob = Session::log_in(addr, &key, &bob_key, &open("Bob", None))
+            .await
+            .unwrap();
+        bob.send(ClientMsg::Read {
+            channel: SIDE,
+            seq: u64::MAX,
+        })
+        .await;
+        bob.send(ClientMsg::Ping).await;
+        bob.until(&ServerMsg::Pong).await;
+        drop(bob);
+
+        let bob = Session::log_in(addr, &key, &bob_key, &open("Bob", None))
+            .await
+            .unwrap();
+        let unread = Posted {
+            channel: LOBBY,
+            chat: lobby,
+        };
+        assert_eq!(bob.mentions, [unread], "the Lobby's, still unread");
+    })
+    .await;
+}
+
+/// Once the channel of a user's newest mentions is deleted, a login still
+/// tells the older one in another channel.
+#[tokio::test(start_paused = true)]
+async fn a_login_tells_a_mention_older_than_those_of_a_channel_deleted() {
+    held(async {
+        let (addr, key, admin) = start_with(&["Lobby", "Side"]).await;
+        let (bob_key, mut ann, lobby) = mentioned_in_two_channels(addr, &key, admin).await;
+        ann.send(ClientMsg::DeleteChannel(SIDE)).await;
+        ann.send(ClientMsg::Ping).await;
+        ann.until(&ServerMsg::Pong).await;
+
+        let bob = Session::log_in(addr, &key, &bob_key, &open("Bob", None))
+            .await
+            .unwrap();
+        let unread = Posted {
+            channel: LOBBY,
+            chat: lobby,
+        };
+        assert_eq!(bob.mentions, [unread], "the Lobby's, still unread");
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::common::{Session, bind, handshake, held, id, open, run, serve, start, start_running};
 use howl_proto::{
     ChannelId, ChannelInfo, ClientMsg, CloseReason, DEFAULT_RELAY_BITRATE, Denied, Keypair,
-    ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
+    MAX_FILE, ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
 };
 use tokio::time::timeout;
 
@@ -173,6 +173,7 @@ async fn a_new_server_setting_reaches_everyone() {
         let mut info = ServerInfo {
             name: Some("杭州".into()),
             channels: vec![ChannelInfo::new(ChannelId(1), "Lobby")],
+            max_file: Some(MAX_FILE as u32),
             ..ServerInfo::default()
         };
         ann.send(ClientMsg::SetServerName("杭州".into())).await;
@@ -266,6 +267,7 @@ async fn members_and_the_server_info_outlast_a_restart() {
     let named = ServerMsg::Server(ServerInfo {
         name: Some("杭州".into()),
         channels: vec![ChannelInfo::new(ChannelId(1), "Lobby")],
+        max_file: Some(MAX_FILE as u32),
         ..ServerInfo::default()
     });
     ann_in.send(ClientMsg::SetServerName("杭州".into())).await;
@@ -284,6 +286,7 @@ async fn members_and_the_server_info_outlast_a_restart() {
             ..ChannelInfo::new(ChannelId(1), "Lobby")
         }],
         relay_bitrate: 5_000_000,
+        max_file: Some(MAX_FILE as u32),
         ..ServerInfo::default()
     });
     ann_in.until(&set).await;
@@ -409,6 +412,61 @@ async fn a_new_member_is_welcomed_only_once_the_disk_keeps_them() {
         cy_link.recv::<ServerMsg>().await,
         Ok(ServerMsg::Welcome { .. })
     ));
+}
+
+/// An admin hears an invite only once the disk keeps it, so a link they
+/// pass on still works after the server restarts.
+#[tokio::test]
+async fn an_invite_is_answered_only_once_the_disk_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, _running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON invite
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;";
+    side.execute_batch(refuse).unwrap();
+
+    ann.send(ClientMsg::Invite {
+        days: 1,
+        admin: false,
+    })
+    .await;
+    let early = timeout(Duration::from_millis(1500), ann.answer()).await;
+    assert!(early.is_err(), "{early:?}");
+    side.execute_batch("DROP TRIGGER refuse").unwrap();
+    let answer = timeout(Duration::from_secs(5), ann.answer()).await;
+    let Ok(ServerMsg::Invite { token, .. }) = answer else {
+        panic!("{answer:?}");
+    };
+    let found = "SELECT count(*) FROM invite WHERE token = ?1";
+    let kept: i64 = side.query_row(found, [token.0], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 1);
+}
+
+/// One admin's invite that waits for the disk holds no one else's answer,
+/// even once that admin has left.
+#[tokio::test]
+async fn an_invite_that_waits_for_the_disk_holds_no_other_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, _running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let mut bob = Session::join(addr, &key, "Bob", ann.invite(false).await).await;
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON invite
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;";
+    side.execute_batch(refuse).unwrap();
+
+    let ask = |admin| ClientMsg::Invite { days: 1, admin };
+    ann.send(ask(true)).await;
+    bob.send(ask(true)).await;
+    let soon = Duration::from_secs(1);
+    let refused = ServerMsg::InviteDenied(Denied::NotAdmin);
+    assert_eq!(timeout(soon, bob.answer()).await, Ok(refused.clone()));
+    drop(ann);
+    bob.send(ask(true)).await;
+    assert_eq!(timeout(soon, bob.answer()).await, Ok(refused));
 }
 
 /// A member online uses an admin invite without logging in again: they

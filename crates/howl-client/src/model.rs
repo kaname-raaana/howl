@@ -217,10 +217,20 @@ struct Entry {
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
+    /// What the user asks of the server in the hold of a drop: set as an
+    /// online link drops, done once the next session starts in the hold.
+    later: Option<Later>,
     /// Until when the devices stay open for the call this link dropped,
     /// while it comes back. Read only while the link is down.
     device_until: Option<Instant>,
     started: shares::Starts,
+}
+
+/// The hold of a drop, `conn::ASKED_HOLD` from the drop: until when what
+/// the user asks of the server waits for the next session.
+struct Later {
+    until: Instant,
+    asked: Vec<Action>,
 }
 
 pub struct Model {
@@ -286,6 +296,11 @@ impl Model {
     }
 
     pub fn act(&mut self, action: Action) {
+        let server = asks(&action).and_then(|key| entry(&mut self.servers, key));
+        if let Some(later) = server.and_then(|e| e.later.as_mut()) {
+            later.asked.push(action);
+            return;
+        }
         match action {
             Action::AddServer {
                 key,
@@ -378,7 +393,6 @@ impl Model {
                 (false, Mic::SoundOff { was_muted: false }) => Mic::On,
                 (false, kept) => kept,
             }),
-            Action::Resend(id) => self.resend(id),
             Action::Discard(id) => {
                 for e in &mut self.servers {
                     e.messages.discard(e.saved.key, id, &mut self.fx);
@@ -759,15 +773,16 @@ impl Model {
                 users,
                 server,
                 version,
-            } => e.welcome(
-                self.me,
-                users,
-                server,
-                version,
-                &mut self.voices,
-                now,
-                &mut self.fx,
-            ),
+            } => {
+                let voices = &mut self.voices;
+                e.welcome(self.me, users, server, version, voices, now, &mut self.fx);
+                if e.expire_later(now, self.next_notice) {
+                    self.next_notice += 1;
+                }
+                for action in e.later.take().into_iter().flat_map(|l| l.asked) {
+                    self.act(action);
+                }
+            }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
             LinkEvent::Rtt(rtt) => {
                 if let Some(room) = e.room.as_mut() {
@@ -1139,18 +1154,22 @@ impl Model {
     }
 
     /// Sends a failed message again, in the channel it was written for,
-    /// if the user is there.
-    fn resend(&mut self, id: i64) {
+    /// if the user is there and the server is online. A file goes only
+    /// within the server's limit as it is now, as a new one: over it, the
+    /// message stays failed and the answer says so. A message that cannot
+    /// go for another reason stays failed too, answered `Ok`.
+    pub fn resend(&mut self, id: i64) -> Sent {
         let Some(e) = self.servers.iter_mut().find(|e| e.messages.holds(id)) else {
-            return;
+            return Ok(());
         };
-        let (Some(_), Some(c)) = (&e.room, e.conn.session_mut()) else {
-            return;
+        let (Some(room), Some(c)) = (&e.room, e.conn.session_mut()) else {
+            return Ok(());
         };
         let key = e.saved.key;
-        if e.messages.resend(key, id, c, &mut self.fx) {
+        if e.messages.resend(key, id, room.max_file, c, &mut self.fx)? {
             self.flush(key);
         }
+        Ok(())
     }
 
     /// Sends what in the outbox may go, and starts the uploads the rest
@@ -1181,8 +1200,10 @@ impl Model {
             // A later change made it moot.
             (None, _) => None,
             // Neither a picture nor within `MAX_FILE`, or not read or kept.
-            (Some(Job::Attach { .. }), Err(e)) => Some(Err(match e {
-                ImageError::TooLarge => NotSent::TooLarge,
+            (Some(Job::Attach { server, .. }), Err(e)) => Some(Err(match e {
+                ImageError::TooLarge => NotSent::TooLarge {
+                    max: self.max_file(server) as u64,
+                },
                 ImageError::Unreadable => NotSent::Unreadable,
                 ImageError::NotSaved => NotSent::NotSaved,
             })),
@@ -1208,7 +1229,7 @@ impl Model {
                 }),
                 Ok(Made::File(hash, content)),
             ) => {
-                let file = chat_file(&name, hash, content.len(), MAX_FILE);
+                let file = chat_file(&name, hash, content.len(), self.max_file(server));
                 if file.is_ok() {
                     self.save(hash, content);
                 }
@@ -1232,6 +1253,13 @@ impl Model {
         self.evict();
         self.reconcile();
         answer
+    }
+
+    /// The largest chat file `key` takes, as its room last said.
+    fn max_file(&self, key: ServerKey) -> usize {
+        let e = self.servers.iter().find(|e| e.saved.key == key);
+        e.and_then(|e| e.room.as_ref())
+            .map_or(MAX_FILE, |r| r.max_file)
     }
 
     /// Keeps the image or file in the cache, written off the core's thread.
@@ -1362,13 +1390,17 @@ impl Model {
     pub fn on_time(&mut self, now: Instant) {
         if let Some((key, gone)) = self.shares.wait_over(now) {
             if let Some(room) = entry(&mut self.servers, key).and_then(|e| e.room.as_mut()) {
-                gone.stopped(room, self.next_notice, now);
+                gone.gave_up(room, self.next_notice, now);
                 self.next_notice += 1;
             }
             self.fx.server_changed();
         }
         for e in &mut self.servers {
             e.expire_hold(now);
+            if e.expire_later(now, self.next_notice) {
+                self.next_notice += 1;
+                self.fx.server_changed();
+            }
             if let Some(c) = e.conn.session_mut() {
                 (e.messages).send_reads(e.saved.key, &mut c.messages, now, &mut self.fx);
             }
@@ -1415,11 +1447,13 @@ impl Model {
         let reads =
             (self.servers.iter()).filter_map(|e| e.messages.reads_at(&e.conn.session()?.messages));
         let holds = self.servers.iter().filter_map(Entry::hold_until);
+        let later = (self.servers.iter()).filter_map(|e| Some(e.later.as_ref()?.until));
         let waits = self.shares.wait_until();
         (notices
             .chain(problems)
             .chain(retries)
             .chain(holds)
+            .chain(later)
             .chain(waits)
             .chain(reads))
         .min()
@@ -1667,6 +1701,7 @@ impl Entry {
             messages: messages::Messages::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
+            later: None,
             device_until: None,
             started: shares::Starts::default(),
         }
@@ -1698,6 +1733,17 @@ impl Entry {
 
 fn entry(servers: &mut [Entry], key: ServerKey) -> Option<&mut Entry> {
     servers.iter_mut().find(|e| e.saved.key == key)
+}
+
+/// The server `action` asks something of: asked in the hold of a drop,
+/// it waits for the next session.
+fn asks(action: &Action) -> Option<ServerKey> {
+    match action {
+        Action::CreateInvite { server, .. }
+        | Action::RevokeInvite { server, .. }
+        | Action::Admin { server, .. } => Some(*server),
+        _ => None,
+    }
 }
 
 impl Model {

@@ -21,11 +21,13 @@ use crate::view::{
 /// this long.
 const SHARE_NOTE_LIFETIME: Duration = Duration::from_secs(3);
 /// How long a watch waits for a share the server says is lost with its
-/// sharer's link, or that the list after this user's own drop lacks. A
-/// sharer whose link drops retries after 0.5, 1, 2, 4 and 8 s
-/// (`BACKOFF_MS`), so one back within those tries, as after a server's
-/// restart, shares it again inside the wait. A server stops a lost share
-/// sooner, after `howl_proto::SHARE_GRACE`, once its sharer is not back.
+/// sharer's link, or that the list after this user's own drop lacks, or
+/// that runs while no path reaches its sharer, as their network drops
+/// for a moment. A sharer whose link drops retries after 0.5, 1, 2, 4 and
+/// 8 s (`BACKOFF_MS`), so one back within those tries, as after a
+/// server's restart, shares it again inside the wait. A server stops a
+/// lost share sooner, after `howl_proto::SHARE_GRACE`, once its sharer is
+/// not back.
 const SHARE_HOLD: Duration = Duration::from_secs(20);
 /// The most share starts a server's entry keeps; older ones fall off.
 const KEPT_STARTS: usize = 100;
@@ -36,7 +38,7 @@ pub(super) struct Shares {
     /// dropped link once back there. Leaving the channel ends it.
     mine: Option<(ServerKey, Shared)>,
     /// The share the user chose to watch, until it stops, or until the
-    /// wait for one lost with its sharer's link is over.
+    /// wait for a sharer lost with their link or path is over.
     watch: Option<(ServerKey, Watched)>,
     /// The id of the next share this user starts. It counts on from a
     /// random start, so no other client's share takes it.
@@ -71,9 +73,16 @@ pub(super) struct Watched {
     /// the share stopped and the watch's title while the sharer is away.
     name: String,
     color: Color,
-    /// Until when the watch waits for its share to run again, once it
-    /// was lost with its sharer's link: `SHARE_HOLD` from then.
+    /// Until when the watch waits for its sharer to come back, once its
+    /// share was lost with their link or no path reached them:
+    /// `SHARE_HOLD` from then.
     until: Option<Instant>,
+    /// A path carried the share, so its sharer was reachable: a lane
+    /// that then finds no path waits for them.
+    carried: bool,
+    /// The watch this one replaced, whose lane the plane keeps until the
+    /// server takes this one, and goes back to if it refuses.
+    replaced: Option<Box<Watched>>,
 }
 
 impl Watched {
@@ -97,6 +106,8 @@ impl Watched {
             name: m.user.name.clone(),
             color: m.user.color,
             until: None,
+            carried: false,
+            replaced: None,
         })
     }
 
@@ -104,6 +115,16 @@ impl Watched {
     pub(super) fn stopped(self, room: &mut RoomState, id: u64, now: Instant) {
         let until = now + SHARE_NOTE_LIFETIME;
         room.stopped_sharing(self.sharer, self.name, self.color, id, until);
+    }
+
+    /// Tells the room's user why the wait for the sharer ended the watch:
+    /// a share that still runs had no path to it, else it stopped.
+    pub(super) fn gave_up(self, room: &mut RoomState, id: u64, now: Instant) {
+        if Self::of(room, self.share).is_some() {
+            room.shares.problem(ShareProblem::Unreachable, now);
+        } else {
+            self.stopped(room, id, now);
+        }
     }
 }
 
@@ -193,6 +214,8 @@ impl Shares {
 
     /// Watches `share` on `key`, in place of any other watch, or stops
     /// watching there; `None` for a share that ended as the user asked.
+    /// A watch of the share already held, also the one the plane's lane
+    /// still serves, goes on as it was: no new lane tells of its path.
     pub(super) fn watch(
         &mut self,
         key: ServerKey,
@@ -201,7 +224,21 @@ impl Shares {
     ) -> Option<()> {
         match share {
             Some(share) => {
-                let watched = Watched::of(room.as_deref()?, share)?;
+                let r = room.as_deref()?;
+                let fresh = Watched::of(r, share)?;
+                let lane = r.shares.watching.map(|(u, _)| u);
+                let mut held = match self.watch.take_if(|(k, _)| *k == key) {
+                    Some((_, mut w)) => {
+                        let replaced = w.replaced.take().map(|w| *w);
+                        [Some(w), replaced]
+                    }
+                    None => [None, None],
+                };
+                let mut take = |f: &dyn Fn(&Watched) -> bool| {
+                    held.iter_mut().find(|w| w.as_ref().is_some_and(f))?.take()
+                };
+                let mut watched = take(&|w| w.share == share).unwrap_or(fresh);
+                watched.replaced = take(&|w| Some(w.sharer) == lane).map(Box::new);
                 self.watch = Some((key, watched));
             }
             None => {
@@ -274,6 +311,8 @@ impl Shares {
     ) -> bool {
         // The share the server says stopped for good.
         let mut stopped = None;
+        let listed =
+            (self.watch_on(key)).is_some_and(|w| room.shares.list.iter().any(|s| s.id == w.share));
         match msg {
             ServerMsg::ShareStarted(info) => {
                 let sharer = (room.members.iter()).find(|m| m.user.id == info.user);
@@ -331,14 +370,17 @@ impl Shares {
         }
         // The watch ends with its share, and the user hears whose; a
         // share lost with its sharer's link, or missing from the list,
-        // may run again with its sharer back, so the watch waits for it.
+        // may run again with its sharer back, so the watch waits for it
+        // until it is listed again.
         let Some((_, w)) = (self.watch.as_mut()).filter(|(k, _)| *k == key && room.shares.known)
         else {
             return false;
         };
         let ended = match room.shares.list.iter().find(|s| s.user == w.sharer) {
             Some(s) if s.id == w.share => {
-                w.until = None;
+                if !listed {
+                    w.until = None;
+                }
                 false
             }
             Some(_) => true,
@@ -380,12 +422,18 @@ impl Shares {
                 if sent.watch_request != request {
                     return;
                 }
-                // The plane went back to the lane the server kept.
+                // The plane went back to the lane the server kept, and the
+                // watch it served goes on as it was.
                 let lanes = &room.shares;
                 let kept = lanes.watching.and_then(|(u, _)| lanes.sharing(u));
-                let kept = kept.and_then(|s| Watched::of(room, s.id));
+                let replaced = (self.watch.take_if(|(k, _)| *k == key))
+                    .and_then(|(_, w)| w.replaced)
+                    .map(|w| *w);
+                let kept = kept.and_then(|s| {
+                    let fresh = Watched::of(room, s.id)?;
+                    Some(replaced.filter(|w| w.share == s.id).unwrap_or(fresh))
+                });
                 sent.watch = kept.as_ref().map(Watched::target);
-                self.watch.take_if(|(k, _)| *k == key);
                 if let Some(w) = kept {
                     self.watch = Some((key, w));
                 }
@@ -397,14 +445,36 @@ impl Shares {
                 room.shares.problem(problem, now);
             }
             PlaneEvent::WatchEnded { sharer, problem } => {
-                let mine = |(k, w): &mut (ServerKey, Watched)| *k == key && w.sharer == sharer;
-                if self.watch.take_if(mine).is_some() {
+                let Some((_, w)) =
+                    (self.watch.as_mut()).filter(|(k, w)| *k == key && w.sharer == sharer)
+                else {
+                    return;
+                };
+                // A sharer who was reachable and whose share still runs
+                // may be back soon: the plane gets a new lane meanwhile.
+                if problem == ShareProblem::Unreachable
+                    && w.carried
+                    && Watched::of(room, w.share).is_some()
+                {
+                    w.until.get_or_insert(now + SHARE_HOLD);
+                    sent.watch = None;
+                } else {
+                    self.watch = None;
                     room.shares.problem(problem, now);
                 }
             }
             // A new lane's sharer offers its own, and its sound plays in a
             // new track; the same lane that found its path keeps both.
             PlaneEvent::Watching(feed) => {
+                if let Some((u, true)) = feed
+                    && let Some((_, w)) =
+                        (self.watch.as_mut()).filter(|(k, w)| *k == key && w.sharer == u)
+                {
+                    w.carried = true;
+                    if Watched::of(room, w.share).is_some() {
+                        w.until = None;
+                    }
+                }
                 let sharer = feed.map(|(u, _)| u);
                 let lanes = &mut room.shares;
                 let new = lanes.watching.map(|(u, _)| u) != sharer;

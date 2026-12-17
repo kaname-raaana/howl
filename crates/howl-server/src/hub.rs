@@ -4,10 +4,10 @@
 
 use howl_proto::{
     BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
-    CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, LaneId,
-    MAX_CHANNELS, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture, Posted,
-    Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, User, UserId, VoiceId,
-    VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
+    CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS,
+    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL,
+    Picture, Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS,
+    User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -19,7 +19,7 @@ use crate::members::Book;
 use crate::pace::Bucket;
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
-use crate::store::{Put, Writes};
+use crate::store::{MentionRead, Put, Writes};
 use crate::voice::{Place, ToVoice};
 
 pub const INBOX: usize = 1024;
@@ -30,6 +30,11 @@ const UNNAMED: usize = 2;
 /// Messages waiting for one link. A link that falls this far behind is dropped
 /// so that it cannot slow down the others.
 pub const OUTBOX: usize = 256;
+
+/// The answers one session may have waiting for the disk. One that asks
+/// for more is dropped as too slow, so a disk that refuses writes holds at
+/// most `MAX_ONLINE` times this.
+const HELD: usize = 16;
 
 /// The addresses no new link may come from, which each link reads as it
 /// starts.
@@ -139,7 +144,7 @@ pub struct Login {
     pub rev: u16,
     pub out: Outbox,
     /// Hears once the login's membership write is on the disk; the link
-    /// holds the `Welcome` until then.
+    /// holds the `Welcome`, and its requests, until then.
     pub saved: oneshot::Sender<()>,
 }
 
@@ -170,6 +175,16 @@ struct Session {
     /// The last blobs this session stored, which it may be about to name:
     /// a picture names two. They stay through an eviction until it does.
     stored: VecDeque<Hash>,
+    /// Oldest first, each with the number of the book the disk must keep
+    /// before it goes.
+    held: VecDeque<(u64, Held)>,
+}
+
+/// What a session gets only once the disk keeps the book it depends on.
+enum Held {
+    /// Lets the link send its `Welcome`.
+    Welcome(oneshot::Sender<()>),
+    Answer(Box<ServerMsg>),
 }
 
 /// What one user may still put and fetch. It outlasts the user's sessions,
@@ -249,6 +264,19 @@ struct Hub {
     ip_bans: IpBans,
     /// The admins everyone online last heard of.
     admins: u16,
+    /// The number of the newest book on the disk.
+    saved: watch::Receiver<u64>,
+    /// Logins, oldest first, each held until the disk reads the mentions
+    /// its user has not read.
+    parked: VecDeque<Parked>,
+}
+
+struct Parked {
+    login: Login,
+    found: oneshot::Receiver<Vec<Posted>>,
+    /// The newest `KEPT_MENTIONS` messages said since the read was queued
+    /// that mention the user, oldest first.
+    said: VecDeque<Posted>,
 }
 
 pub async fn run(
@@ -267,7 +295,7 @@ pub async fn run(
         tokio::select! {
             msg = rx.recv() => match msg {
                 None | Some(ToHub::Stop) => return,
-                Some(ToHub::Join(login)) => hub.join(login),
+                Some(ToHub::Join(login)) => hub.park(login),
                 Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
                 Some(ToHub::Act { id, conn, act }) => hub.act(id, conn, act),
                 Some(ToHub::Blobs { id, grant }) => hub.grant(id, grant),
@@ -276,6 +304,14 @@ pub async fn run(
             () = sleep_until(lost.unwrap_or_else(Instant::now)), if lost.is_some() => {
                 let news = hub.shares.expire(Instant::now());
                 hub.deliver(news);
+            }
+            // `Writes` keeps the sender, so this never fails.
+            _ = hub.saved.changed() => hub.release(),
+            found = async { (&mut hub.parked.front_mut().unwrap().found).await },
+                if !hub.parked.is_empty() =>
+            {
+                let parked = hub.parked.pop_front().unwrap();
+                hub.unpark(parked, found.unwrap_or_default());
             }
         }
         hub.settle();
@@ -298,7 +334,10 @@ impl Hub {
             reads,
         } = kept;
         book.set_relay_ceiling(relay_ceiling(relay_mbps));
+        let max_file = index.large_quota().min(MAX_FILE as u64);
+        book.info.max_file = Some(max_file as u32);
         let book_admins = book.admins();
+        let saved = writes.saved();
         let hub = Self {
             recent,
             reads,
@@ -316,6 +355,8 @@ impl Hub {
             last_ips: HashMap::new(),
             ip_bans,
             admins: book_admins,
+            saved,
+            parked: VecDeque::new(),
         };
         hub.tell_voice();
         hub.ip_bans.send_replace(hub.book.ip_bans());
@@ -331,7 +372,46 @@ impl Hub {
         });
     }
 
-    fn join(&mut self, login: Login) {
+    /// Holds `login` while the disk reads the mentions its user has not
+    /// read: the hub keeps none.
+    fn park(&mut self, login: Login) {
+        let user = login.id;
+        let channels = self.book.info.channels.iter();
+        let marks = channels.map(|c| (c.id, self.reads.mark_of(user, c.id)));
+        let (found, read) = oneshot::channel();
+        self.writes.mentions(MentionRead {
+            user,
+            marks: marks.collect(),
+            found,
+        });
+        self.parked.push_back(Parked {
+            login,
+            found: read,
+            said: VecDeque::new(),
+        });
+    }
+
+    /// Lets in a login the disk has `found` the mentions of, oldest first,
+    /// as of when it was parked.
+    fn unpark(&mut self, parked: Parked, found: Vec<Posted>) {
+        let Parked { login, said, .. } = parked;
+        let id = login.id;
+        let unread =
+            |p: &Posted| self.book.info.channel(p.channel).is_some() && !self.reads.has_read(id, p);
+        let full = found.len() == KEPT_MENTIONS;
+        let mut mentions: Vec<_> = found.into_iter().filter(unread).collect();
+        // Older mentions than those found may still be unread, once some of
+        // those found are read or their channel is gone.
+        if full && mentions.len() < KEPT_MENTIONS {
+            return self.park(login);
+        }
+        mentions.extend(said.into_iter().filter(unread));
+        mentions.drain(..mentions.len().saturating_sub(KEPT_MENTIONS));
+        self.join(login, mentions);
+    }
+
+    /// Lets in `login`, whose user has not read `mentions`, oldest first.
+    fn join(&mut self, login: Login, mentions: Vec<Posted>) {
         let Login {
             id,
             name,
@@ -346,10 +426,10 @@ impl Hub {
         // A link that ended before the hub took its login has dropped its
         // queue. Such a login changes nothing, so no one hears of a user who
         // was never reachable.
-        // The Welcome's parts, the History, the Unread, the Shares and the
-        // Admins. A link's queue holds `OUTBOX`; a test may make one too
-        // small for a split Welcome.
-        let first = (WELCOME_PARTS + 4).min(out.tx.max_capacity());
+        // The Welcome's parts, the History, the Unread's parts, the Shares
+        // and the Admins. A link's queue holds `OUTBOX`; a test may make one
+        // too small for a split Welcome.
+        let first = (WELCOME_PARTS + UNREAD_PARTS + 3).min(out.tx.max_capacity());
         let Ok(first) = out.tx.try_reserve_many(first) else {
             return;
         };
@@ -368,7 +448,7 @@ impl Hub {
         let members = &self.book.members;
         self.last_ips.retain(|m, _| members.contains_key(m));
         self.last_ips.insert(id, ip);
-        self.keep_book(Some(saved));
+        let kept = self.keep_book();
         self.end(id, Ending::Closed(CloseReason::Replaced));
         // One the server lacks counts as none; the client sees so in the
         // Welcome and uploads it.
@@ -400,12 +480,15 @@ impl Hub {
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
         let history = self.history(place.channel);
-        let unread = self.reads.unread(id, &self.lasts(rev));
+        let unread = self.reads.unread(id, &self.lasts(rev), mentions, rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
-        debug_assert!(welcome.len() + 3 < first.len());
-        let rest = [history, unread, shares, ServerMsg::Admins(admins)];
-        for (permit, msg) in first.zip(welcome.into_iter().chain(rest)) {
+        debug_assert!(welcome.len() + unread.len() + 3 <= first.len());
+        let rest = [shares, ServerMsg::Admins(admins)];
+        let all = (welcome.into_iter().chain([history]))
+            .chain(unread)
+            .chain(rest);
+        for (permit, msg) in first.zip(all) {
             permit.send(msg);
         }
         let session = Session {
@@ -421,8 +504,10 @@ impl Hub {
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
             stored: VecDeque::new(),
+            held: VecDeque::new(),
         };
         self.online.insert(id, session);
+        self.hold(id, kept, Held::Welcome(saved));
         let now = Instant::now();
         let online = &self.online;
         (self.budgets).retain(|id, b| online.contains_key(id) || !b.idle(now));
@@ -667,15 +752,23 @@ impl Hub {
                 Ok(())
             }
             ClientMsg::Invite { days, admin } => {
-                let answer = match self.book.invite(by, days, admin, now) {
-                    Ok((token, expires)) => ServerMsg::Invite {
-                        token,
-                        expires,
-                        addr: self.address.clone(),
-                    },
-                    Err(denied) => ServerMsg::InviteDenied(denied),
+                if self.online.get(&by).is_some_and(|s| s.held.len() >= HELD) {
+                    return self.end(by, Ending::Closed(CloseReason::TooSlow));
+                }
+                // The token leaves the server with the answer, so it goes
+                // only once the disk keeps it.
+                let (kept, answer) = match self.book.invite(by, days, admin, now) {
+                    Ok((token, expires)) => {
+                        let msg = ServerMsg::Invite {
+                            token,
+                            expires,
+                            addr: self.address.clone(),
+                        };
+                        (self.keep_book(), msg)
+                    }
+                    Err(denied) => (0, ServerMsg::InviteDenied(denied)),
                 };
-                return self.send(To::User(by), answer);
+                return self.hold(by, kept, Held::Answer(Box::new(answer)));
             }
             ClientMsg::Redeem(token) => {
                 if self.book.redeem(by, token, now) {
@@ -1081,22 +1174,52 @@ impl Hub {
         }
     }
 
-    /// Queues a copy of the book for the disk once it changed, or once
-    /// someone waits to hear that it is there.
-    fn keep_book(&mut self, saved: Option<oneshot::Sender<()>>) {
-        if self.book.take_changed() || saved.is_some() {
-            // The book drops what is read by those no longer members and
-            // in channels gone, as the disk does when it keeps the book.
-            let (members, info) = (&self.book.members, &self.book.info);
-            (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
-            self.writes.send_book(self.book.clone(), saved);
+    /// Queues a copy of the book for the disk once it changed, and gives
+    /// the number the disk must reach to hold the book as it is now.
+    fn keep_book(&mut self) -> u64 {
+        if !self.book.take_changed() {
+            return self.writes.last_book();
+        }
+        // The book drops what is read by those no longer members and in
+        // channels gone, as the disk does when it keeps the book.
+        let (members, info) = (&self.book.members, &self.book.info);
+        (self.reads).retain(|u| members.contains_key(u), |c| info.channel(c).is_some());
+        self.writes.send_book(self.book.clone())
+    }
+
+    /// Gives `held` to the session of `id` once the disk reaches the book
+    /// numbered `kept`, and after all it holds already: a client pairs
+    /// answers with its requests in order.
+    fn hold(&mut self, id: UserId, kept: u64, held: Held) {
+        if let Some(s) = self.online.get_mut(&id) {
+            s.held.push_back((kept, held));
+            self.release();
+        }
+    }
+
+    /// Gives each session what it holds for a book now on the disk.
+    fn release(&mut self) {
+        let saved = *self.saved.borrow_and_update();
+        let mut answers = Vec::new();
+        for (id, s) in &mut self.online {
+            while let Some((_, held)) = s.held.pop_front_if(|(kept, _)| *kept <= saved) {
+                match held {
+                    Held::Welcome(saved) => {
+                        let _ = saved.send(());
+                    }
+                    Held::Answer(msg) => answers.push((*id, *msg)),
+                }
+            }
+        }
+        for (id, msg) in answers {
+            self.send(To::User(id), msg);
         }
     }
 
     /// After each message: queues the book for the disk, and drops what
     /// outgrew the quota once a blob lost its pin.
     fn settle(&mut self) {
-        self.keep_book(None);
+        self.keep_book();
         if std::mem::take(&mut self.pins_dropped) {
             self.evict();
         }
@@ -1115,7 +1238,15 @@ impl Hub {
         // Its author has read it, and those it mentions have it to read.
         self.mark(chat.from, channel, chat.seq);
         let posted = Posted { channel, chat };
-        self.reads.said(&posted);
+        for parked in &mut self.parked {
+            let user = parked.login.id;
+            if posted.chat.from != user && posted.chat.mentions.iter().any(|m| m.user == user) {
+                if parked.said.len() == KEPT_MENTIONS {
+                    parked.said.pop_front();
+                }
+                parked.said.push_back(posted.clone());
+            }
+        }
         let Posted { channel, chat } = posted;
         self.send(To::All, ServerMsg::Chat { channel, chat });
         true
@@ -1329,7 +1460,7 @@ mod tests {
         let member = hub.book.members.contains_key(&UserId(key));
         let invite = (!member).then(|| hub.book.member_invite());
         let (login, link) = login(key, conn, queue, invite);
-        hub.join(login);
+        hub.join(login, Vec::new());
         link
     }
 
@@ -1378,9 +1509,34 @@ mod tests {
         ann.received();
         let (ended, link) = login([1; 32], 2, 64, None);
         drop(link);
-        hub.join(ended);
+        hub.join(ended, Vec::new());
         assert!(ann.closed.try_recv().is_err(), "the session online ended");
         assert!(ann.received().is_empty());
+    }
+
+    /// Answers that wait for a disk that never keeps the book stay few: a
+    /// session that asks for more is ended, as one that reads too slowly.
+    #[test]
+    fn a_session_that_asks_faster_than_the_disk_keeps_is_ended() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 1024);
+        let ask = || {
+            Act::Msg(ClientMsg::Invite {
+                days: 1,
+                admin: false,
+            })
+        };
+        for _ in 0..64 {
+            hub.act(ann.id, 1, ask());
+            hub.settle();
+        }
+        assert_eq!(ann.closed.try_recv(), Ok(CloseReason::TooSlow));
+        let answers = ann.received();
+        assert!(
+            !answers
+                .iter()
+                .any(|m| matches!(m, ServerMsg::Invite { .. }))
+        );
     }
 
     #[test]
@@ -1545,7 +1701,7 @@ mod tests {
         let (mut hub, mut voice) = relaying(5, 2_500_000);
         let first = hub.book.admin_invite(false);
         let (login, ann) = login([1; 32], 1, 64, first);
-        hub.join(login);
+        hub.join(login, Vec::new());
         let mut bob = join(&mut hub, [2; 32], 2, 64);
         share(&mut hub, &ann, 1);
         watch(&mut hub, &bob, 2, &ann);
@@ -1573,7 +1729,7 @@ mod tests {
         let (mut hub, _voice) = relaying(5, 2_500_000);
         let first = hub.book.admin_invite(false);
         let (login, mut ann) = login([1; 32], 1, 64, first);
-        hub.join(login);
+        hub.join(login, Vec::new());
         share(&mut hub, &ann, 1);
         let mut watchers = Vec::new();
         for n in 2..=3u8 {
@@ -1848,8 +2004,8 @@ mod tests {
     /// A hub whose writes reach a database in `dir`, with `quota`.
     fn hub_on_disk(dir: &std::path::Path, quota: u64) -> (Hub, std::thread::JoinHandle<()>) {
         let seed = ["Lobby".into(), "Side".into()];
-        let (db, _lock) = crate::store::open(&dir.join("chat.db"), &seed).unwrap();
-        let (writes, thread) = crate::store::writer(db);
+        let (db, lock) = crate::store::open(&dir.join("chat.db"), &seed).unwrap();
+        let (writes, thread) = crate::store::writer(db, lock);
         let (hub, _voice) = hub();
         let kept = Kept {
             recent: hub.recent,
@@ -2052,7 +2208,7 @@ mod tests {
         assert_eq!(settings(&mut voice), [(standard.clone(), default)]);
         let first = hub.book.admin_invite(false);
         let (login, mut ann) = login([1; 32], 1, 64, first);
-        hub.join(login);
+        hub.join(login, Vec::new());
         let quality = ClientMsg::SetChannelQuality {
             channel: ChannelId(2),
             quality: VoiceQuality::Highest,
@@ -2077,7 +2233,7 @@ mod tests {
         let (mut hub, _voice) = hub();
         let first = hub.book.admin_invite(false);
         let (login, mut ann) = login([1; 32], 1, 64, first);
-        hub.join(login);
+        hub.join(login, Vec::new());
         let mut bob = join(&mut hub, [2; 32], 2, 64);
         ann.received();
         bob.received();
@@ -2113,7 +2269,7 @@ mod tests {
         stranger[0] = 1;
         let refused = |hub: &mut Hub, conn, invite| {
             let (login, mut link) = login(stranger, conn, 64, invite);
-            hub.join(login);
+            hub.join(login, Vec::new());
             link.closed.try_recv()
         };
         // Admission comes first: without a valid invite, not Full.
@@ -2127,6 +2283,69 @@ mod tests {
             hub.book.invites.contains_key(&valid),
             "a refusal for Full spends no invite"
         );
+    }
+
+    /// A login held for the disk hears of the mentions said meanwhile, and
+    /// waits for the disk again once some it found are read meanwhile, as
+    /// older ones may then be unread.
+    #[test]
+    fn a_parked_login_hears_of_mentions_said_meanwhile_and_of_older_ones_once_some_are_read() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let bob = join(&mut hub, [2; 32], 2, 64).id;
+        hub.leave(2, Ending::Lost);
+        let (again, mut link) = login([2; 32], 3, 64, None);
+        hub.park(again);
+        ann.received();
+        hub.act(
+            ann.id,
+            1,
+            Act::Msg(ClientMsg::Say {
+                say_id: SayId::generate(),
+                text: "@u2 hi".into(),
+                mentions: vec![Mention {
+                    user: bob,
+                    start: 0,
+                    end: 3,
+                }],
+                image: None,
+                file: None,
+            }),
+        );
+        let [ServerMsg::Chat { channel, chat }] = &ann.received()[..] else {
+            panic!("no Chat")
+        };
+        let said = Posted {
+            channel: *channel,
+            chat: chat.clone(),
+        };
+        let parked = hub.parked.pop_front().unwrap();
+        hub.unpark(parked, Vec::new());
+        let told: Vec<_> = (link.received().into_iter())
+            .flat_map(|m| match m {
+                ServerMsg::Unread { mentions, .. } => mentions,
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(told, std::slice::from_ref(&said));
+
+        hub.leave(3, Ending::Lost);
+        let (again, mut link) = login([2; 32], 4, 64, None);
+        hub.park(again);
+        let found = (1..=KEPT_MENTIONS as u64)
+            .map(|seq| Posted {
+                channel: said.channel,
+                chat: Chat {
+                    seq,
+                    ..said.chat.clone()
+                },
+            })
+            .collect();
+        hub.reads.mark(bob, said.channel, 1);
+        let parked = hub.parked.pop_front().unwrap();
+        hub.unpark(parked, found);
+        assert_eq!(hub.parked.len(), 1, "read again");
+        assert!(link.received().is_empty());
     }
 
     #[test]
@@ -2156,6 +2375,8 @@ mod tests {
             ));
         }
 
+        let (again, _link) = login([2; 32], 3, 64, None);
+        hub.park(again);
         let seq_before = hub.next_seq;
         let read_before = hub.reads.mark_of(ann.id, ChannelId(1));
         let say_id = SayId::generate();
@@ -2185,16 +2406,6 @@ mod tests {
                 .get(&ChannelId(1))
                 .is_none_or(|recent| recent.is_empty())
         );
-        assert_eq!(
-            hub.reads.unread(bob.id, &[(ChannelId(1), 0)]),
-            ServerMsg::Unread {
-                channels: vec![howl_proto::ChannelRead {
-                    channel: ChannelId(1),
-                    last: 0,
-                    read: 0,
-                }],
-                mentions: Vec::new(),
-            }
-        );
+        assert!(hub.parked[0].said.is_empty(), "Bob's login hears of none");
     }
 }

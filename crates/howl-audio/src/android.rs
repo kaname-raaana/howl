@@ -821,6 +821,15 @@ fn echo(cancel_echo: bool) -> Echo {
     }
 }
 
+/// Android attaches its echo canceller to a VOICE_COMMUNICATION microphone,
+/// and none to a VOICE_RECOGNITION one.
+fn mic_preset(echo: Echo) -> ffi::aaudio_input_preset_t {
+    match echo {
+        Echo::Platform => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _,
+        Echo::Software | Echo::Off => ffi::AAUDIO_INPUT_PRESET_VOICE_RECOGNITION as _,
+    }
+}
+
 /// Whether the user lets the app record, by its Context on every Android
 /// version; `None` only outside an app, as in CLI tests.
 fn mic_allowed() -> Option<bool> {
@@ -998,15 +1007,9 @@ struct LiveMic {
 }
 
 impl Streams {
-    /// On Android's pick, which follows the communication device. Android
-    /// attaches its echo canceller to a VOICE_COMMUNICATION microphone, and
-    /// none to a VOICE_RECOGNITION one.
-    fn open_mic(generation: usize, cancel_echo: bool) -> Result<LiveMic, DeviceError> {
-        let preset = match cancel_echo {
-            true => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION,
-            false => ffi::AAUDIO_INPUT_PRESET_VOICE_RECOGNITION,
-        };
-        let builder = Builder::new(Some(preset as _), 0, generation)?;
+    /// On Android's pick, which follows the communication device.
+    fn open_mic(generation: usize, echo: Echo) -> Result<LiveMic, DeviceError> {
+        let builder = Builder::new(Some(mic_preset(echo)), 0, generation)?;
         let stream = builder.open("open microphone")?;
         let (burst, capacity) = stream.shape("open microphone")?;
         stream.start("start microphone")?;
@@ -1021,7 +1024,7 @@ impl Streams {
         speaker: i32,
         mic: Option<LiveMic>,
         generation: usize,
-        cancel_echo: bool,
+        echo: Echo,
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<Self, DeviceError> {
@@ -1047,7 +1050,7 @@ impl Streams {
         // twice gave one in 20 s.
         let period = Period {
             mic: mic_stream.as_ref().map(|mic| mic.0),
-            feed: Feed::new(shared, MAX_PERIOD, echo(cancel_echo)),
+            feed: Feed::new(shared, MAX_PERIOD, echo),
             health: Arc::clone(health),
             chunk: vec![0.0; CHUNK].into(),
             reads: mic_capacity / CHUNK + 1,
@@ -1073,15 +1076,16 @@ impl Streams {
         health: &Arc<Health>,
     ) -> Result<(Self, Option<DeviceError>), DeviceError> {
         let generation = SLOT.generation();
+        let echo = echo(cancel_echo);
         let (mic, mic_error) = if want_mic {
-            match Self::open_mic(generation, cancel_echo) {
+            match Self::open_mic(generation, echo) {
                 Ok(mic) => (Some(mic), None),
                 Err(error) => (None, Some(error)),
             }
         } else {
             (None, None)
         };
-        let streams = Self::open_speaker(speaker, mic, generation, cancel_echo, shared, health)?;
+        let streams = Self::open_speaker(speaker, mic, generation, echo, shared, health)?;
         Ok((streams, mic_error))
     }
 
@@ -1094,7 +1098,8 @@ impl Streams {
         reset_errors: impl FnOnce(),
     ) -> Result<Result<(), DeviceError>, DeviceError> {
         let generation = SLOT.generation();
-        let mic = match Self::open_mic(generation, cancel_echo) {
+        let echo = echo(cancel_echo);
+        let mic = match Self::open_mic(generation, echo) {
             Ok(mic) => mic,
             Err(error) => return Ok(Err(error)),
         };
@@ -1103,7 +1108,7 @@ impl Streams {
         *current = None;
         reset_errors();
         let mic = Some(mic);
-        let streams = Self::open_speaker(speaker, mic, generation, cancel_echo, shared, health)?;
+        let streams = Self::open_speaker(speaker, mic, generation, echo, shared, health)?;
         *current = Some(streams);
         Ok(Ok(()))
     }
@@ -1352,6 +1357,15 @@ mod tests {
             reads: 0,
             backlog: Backlog::new(0, 0),
         })
+    }
+
+    /// Howl's canceller never shares a microphone with Android's.
+    #[test]
+    fn only_android_echo_cancelling_opens_a_voice_communication_microphone() {
+        let communication = ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _;
+        assert_eq!(mic_preset(Echo::Platform), communication);
+        assert_ne!(mic_preset(Echo::Software), communication);
+        assert_ne!(mic_preset(Echo::Off), communication);
     }
 
     #[test]

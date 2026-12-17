@@ -14,14 +14,22 @@ use super::fx::Fx;
 use super::media::Voices;
 use super::room::{Mem, RoomState};
 use super::shares::{self, Shares};
-use super::{Entry, MIC, Out, Session, admin, messages, outbox, presence};
+use super::{Entry, Later, MIC, Out, Session, admin, messages, outbox, presence};
 use crate::store::{Prefs, Write};
-use crate::view::{ChannelId, Failure, Hash, ImageError, Refusal, Status, Update, UserId, Version};
+use crate::view::{
+    ChannelId, Failure, Hash, ImageError, NoticeKind, Refusal, Status, Update, UserId, Version,
+};
 
 /// How long a call whose link dropped keeps the devices open: its voice
 /// comes back at once if the link does, and a longer outage turns the
 /// microphone, and the system's light for it, off.
 pub(super) const DEVICE_HOLD: Duration = Duration::from_secs(30);
+/// How long what the user asks of a server whose link dropped waits for
+/// the next session, from the drop: the apps' 1 s hold of a drop
+/// (`howl_ui::grace::GRACE`), then the first retry's wait, at most 0.6 s,
+/// and its dial and login on a slow link. A change that lands later
+/// could undo what others did meanwhile.
+pub(super) const ASKED_HOLD: Duration = Duration::from_secs(3);
 /// The wait before each retry, by failures in a row; the last repeats.
 const BACKOFF_MS: [u64; 7] = [500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 /// How long a link holds online before its drop starts the count again.
@@ -352,6 +360,7 @@ impl Entry {
         self.room = None;
         self.messages.end();
         self.asked.end(key, fx);
+        self.later = None;
         shares.end(key);
     }
 
@@ -391,6 +400,9 @@ impl Entry {
         };
         if self.conn.session().is_some() {
             self.device_until = Some(now + DEVICE_HOLD);
+            let until = now + ASKED_HOLD;
+            let asked = Vec::new();
+            self.later = Some(Later { until, asked });
         }
         // The voice has stopped; the room shows as it was until the retry.
         if let Some(room) = self.room.as_mut() {
@@ -420,6 +432,20 @@ impl Entry {
         if self.device_until.is_some_and(|until| until <= now) {
             self.device_until = None;
         }
+    }
+
+    /// Drops what the user asked in the hold of a drop once the hold is
+    /// over, and says so in the room's notice `id`; whether it did.
+    pub(super) fn expire_later(&mut self, now: Instant, id: u64) -> bool {
+        let Some(later) = self.later.take_if(|l| l.until <= now) else {
+            return false;
+        };
+        let Some(room) = self.room.as_mut().filter(|_| !later.asked.is_empty()) else {
+            return false;
+        };
+        let me = room.me().user.clone();
+        room.notify(NoticeKind::NotDone, &me, id, now);
+        true
     }
 
     /// Until when the devices stay open for the call this link dropped,

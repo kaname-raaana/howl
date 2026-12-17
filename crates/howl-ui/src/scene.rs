@@ -669,12 +669,13 @@ pub fn notice_action(kind: NoticeKind) -> Word {
         NoticeKind::StoppedSharing => strings::STOPPED_SHARING,
         NoticeKind::Moved(_) => strings::MOVED_YOU,
         NoticeKind::Removed => strings::REMOVED_FROM_SERVER,
+        NoticeKind::NotDone => strings::NOT_DONE,
     }
 }
 
 /// Whether the notice shows an avatar and user name before the text.
 pub fn notice_shows_user(kind: NoticeKind) -> bool {
-    !matches!(kind, NoticeKind::Denied(_))
+    !matches!(kind, NoticeKind::Denied(_) | NoticeKind::NotDone)
 }
 
 /// Who a notice names, with the suffix that tells them from another
@@ -695,20 +696,23 @@ pub fn notice_label(notice: &Notice) -> String {
 }
 
 /// The room's newest notice while the server is online; a room shown as
-/// last seen tells no one's coming or going.
+/// last seen tells no one's coming or going, only what the drop undid.
 pub fn room_notice(server: &Server) -> Option<&Notice> {
-    if Phase::of(Some(server)) != Phase::Online {
-        return None;
-    }
-    server.room.as_ref()?.notice.as_ref()
+    let notice = server.room.as_ref()?.notice.as_ref()?;
+    let phase = Phase::of(Some(server));
+    let shows = match notice.kind {
+        NoticeKind::NotDone => phase.shows_room(),
+        _ => phase == Phase::Online,
+    };
+    shows.then_some(notice)
 }
 
 /// One line of the room's notice strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoticeLine {
     /// The room's newest notice: someone came, went or stopped sharing,
-    /// an admin moved this user, or the server refused this user's last
-    /// request.
+    /// an admin moved this user, the server refused this user's last
+    /// request, or a drop left it unsent.
     Room(Notice),
     /// An invite link of this server is on the clipboard.
     Copied,
@@ -731,7 +735,7 @@ impl NoticeLine {
         }
     }
 
-    /// The line says why the server refused this user.
+    /// The line says why what this user asked went nowhere.
     pub fn problem(&self) -> bool {
         matches!(self, NoticeLine::Room(n) if !notice_shows_user(n.kind))
     }
@@ -756,7 +760,8 @@ pub fn denied(server: &Server) -> Option<Denied> {
         | NoticeKind::Left
         | NoticeKind::StoppedSharing
         | NoticeKind::Moved(_)
-        | NoticeKind::Removed => None,
+        | NoticeKind::Removed
+        | NoticeKind::NotDone => None,
     }
 }
 
@@ -2092,6 +2097,28 @@ mod tests {
         assert_eq!(shown(&s), None);
         s.status = Status::Off;
         assert_eq!(shown(&s), None);
+    }
+
+    /// What a drop left unsent shows in the room as last seen too, where
+    /// the user is when the hold of the drop ends.
+    #[test]
+    fn what_a_drop_left_unsent_shows_in_the_room_as_last_seen() {
+        let mut r = room(1, vec![member(1, 1)]);
+        r.notice = Some(Notice {
+            id: 7,
+            kind: NoticeKind::NotDone,
+            user: UserId([1; 32]),
+            name: "Ann".into(),
+            suffix: None,
+            color: fixture::color(1),
+        });
+        let mut s = server(retrying(1, 100), Some(r));
+        let lines = notice_lines(&s, false);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].problem());
+        assert_eq!(lines[0].label(), strings::NOT_DONE.get());
+        s.status = Status::Off;
+        assert_eq!(notice_lines(&s, false), []);
     }
 
     /// The strip shows the room's newest notice, then the copy: a newer

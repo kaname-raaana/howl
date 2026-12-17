@@ -7,7 +7,7 @@ use howl_proto::{
 };
 use tokio::time::Instant;
 
-use super::conn::{DEVICE_HOLD, backoff};
+use super::conn::{ASKED_HOLD, DEVICE_HOLD, backoff};
 use super::messages::READ_GAP;
 use super::outbox::FETCH_RETRY;
 use super::*;
@@ -182,6 +182,12 @@ impl T {
 
     fn act(&mut self, action: Action) -> Vec<Out> {
         self.m.act(action);
+        self.step()
+    }
+
+    /// Sends the failed message `id` again; returns what that sent.
+    fn resend(&mut self, id: i64) -> Vec<Out> {
+        let _ = self.m.resend(id);
         self.step()
     }
 
