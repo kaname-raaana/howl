@@ -64,6 +64,8 @@ pub struct Canceller {
     /// `cleaned` goes out as silence before this sample: it holds what the
     /// microphone captured before a crossing of the capture boundary.
     quiet: u64,
+    /// The last period's length.
+    period: usize,
     played: [f32; CHUNK],
     filled: usize,
     /// Where AEC3 writes the render chunk, which it leaves as it is.
@@ -100,6 +102,7 @@ impl Canceller {
             taken: 0,
             sent: 0,
             quiet: 0,
+            period: 0,
             played: [0.0; CHUNK],
             filled: 0,
             sink: [0.0; CHUNK],
@@ -107,8 +110,9 @@ impl Canceller {
     }
 
     /// How late the microphone comes out now: 430 samples, and less than
-    /// a chunk more for periods that do not end where chunks do. It grows
-    /// only when a period needs it to, and a crossing lowers it again.
+    /// a chunk more for periods that do not end where chunks do. The first
+    /// period after a crossing sets it for a steady period length, and a
+    /// period of another length raises it only as far as that period needs.
     pub fn delay(&self) -> usize {
         LAG + self.held()
     }
@@ -125,23 +129,41 @@ impl Canceller {
     /// captured `delay` samples before, the echo removed. A sample that is
     /// not finite counts as silence.
     pub fn capture(&mut self, samples: &mut [f32]) {
-        // Silence first, so that each later sample's chunk is whole by the
-        // time it goes out.
-        let end = (self.at() + samples.len()) % CHUNK;
-        let mut wait = end.saturating_sub(self.held());
-        for samples in samples.chunks_mut(CHUNK) {
-            let (now, later) = samples.split_at_mut(samples.len().min(CHUNK - self.at()));
-            self.take(now, &mut wait);
-            self.take(later, &mut wait);
+        let len = samples.len();
+        // The period's last sample must lie in a chunk AEC3 has cleaned. For
+        // a steady length, the most wait it will need is set at once: growing
+        // it later would cut silence into speech.
+        let need = if len == self.period || self.taken == 0 {
+            steady(len, self.at())
+        } else {
+            (self.at() + len) % CHUNK
+        };
+        self.period = len;
+        let mut wait = need.saturating_sub(self.held());
+        let mut read = 0;
+        while read < len {
+            let next = len.min(read + CHUNK - self.at());
+            self.take(&samples[read..next]);
+            // In place, so a sample goes out only once the microphone's
+            // sample there is read.
+            for sample in &mut samples[read..next] {
+                if let Some(left) = wait.checked_sub(1) {
+                    wait = left;
+                    *sample = 0.0;
+                } else {
+                    *sample = self.send();
+                }
+            }
+            read = next;
         }
     }
 
-    /// `capture` for samples that reach the end of the current chunk at
-    /// most.
-    fn take(&mut self, samples: &mut [f32], wait: &mut usize) {
+    /// Takes samples up to the end of the current chunk at most, and
+    /// cleans the chunk once it is whole.
+    fn take(&mut self, samples: &[f32]) {
         let at = self.at();
         let captured = &mut self.captured[at..at + samples.len()];
-        for (kept, &sample) in captured.iter_mut().zip(&*samples) {
+        for (kept, &sample) in captured.iter_mut().zip(samples) {
             *kept = finite(sample);
         }
         self.high_pass.process_in_place(captured);
@@ -154,19 +176,16 @@ impl Canceller {
                 &mut [&mut self.cleaned[slot..slot + CHUNK]],
             );
         }
-        for sample in samples {
-            if let Some(left) = wait.checked_sub(1) {
-                *wait = left;
-                *sample = 0.0;
-                continue;
-            }
-            let n = self.sent;
-            self.sent += 1;
-            *sample = if n < self.quiet {
-                0.0
-            } else {
-                self.cleaned[(n % RING) as usize]
-            };
+    }
+
+    fn send(&mut self) -> f32 {
+        let n = self.sent;
+        debug_assert!(n < self.taken - self.at() as u64, "not cleaned yet");
+        self.sent += 1;
+        if n < self.quiet {
+            0.0
+        } else {
+            self.cleaned[(n % RING) as usize]
         }
     }
 
@@ -192,6 +211,18 @@ impl Canceller {
         self.quiet = self.taken + BLANK as u64;
         self.high_pass.reset();
     }
+}
+
+/// The most that periods of `len` samples, the first starting `at` into a
+/// chunk, will ever need to wait. With `g` the greatest common divisor of
+/// `len % CHUNK` and `CHUNK`, each period ends `at % g` past a multiple of
+/// `g` into a chunk, and the latest such end is this.
+fn steady(len: usize, at: usize) -> usize {
+    let (mut g, mut b) = (len % CHUNK, CHUNK);
+    while b != 0 {
+        (g, b) = (b, g % b);
+    }
+    CHUNK - g + at % g
 }
 
 fn finite(sample: f32) -> f32 {
