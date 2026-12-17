@@ -1497,7 +1497,11 @@ fn older_messages(app: &mut Headless, os: Os, dirs: &std::path::Path) {
         place(a, "id:messages").1 + howl_ui::theme::PHONE.message_list_y - place(a, "id:older").1
     };
     let mut before = place(app, kept).1;
-    while more(app) {
+    for step in 0.. {
+        if !more(app) {
+            break;
+        }
+        assert!(step < 400, "{os:?}: the chat never asked for older lines");
         before = place(app, kept).1;
         // A drag (`scroll`) runs over frames toward the offset it started
         // for, so a page landing meanwhile would be dragged back: one
