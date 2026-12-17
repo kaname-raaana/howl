@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, HISTORY, Mention, Picture, Posted,
-    SayId, ServerMsg, User, now_ms, valid_say,
+    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Mention, Picture, Posted, SayId,
+    ServerMsg, User, now_ms, valid_say,
 };
 use tokio::time::Instant;
 
@@ -609,14 +609,16 @@ impl Entry {
                 // After a login, the move back to the channel shown is on
                 // its way.
                 messages.open_viewed(s.presence.going(), Some(room));
-                if chats.len() < HISTORY {
-                    messages.chats.reached_start(channel);
-                } else if let Some(first) = chats.first()
-                    && messages.chats.numbered(first.seq).is_none()
-                {
-                    // Messages may have come between those held and these.
-                    let gone = messages.chats.cut(channel, first.seq);
-                    fx.writes(gone.into_iter().map(Write::RemoveLine));
+                // A short history may be cut to fit one message: only a
+                // page tells the start of a channel that has messages.
+                match chats.first() {
+                    None => messages.chats.reached_start(channel),
+                    Some(first) if messages.chats.numbered(first.seq).is_none() => {
+                        // Messages may have come between those held and these.
+                        let gone = messages.chats.cut(channel, first.seq);
+                        fx.writes(gone.into_iter().map(Write::RemoveLine));
+                    }
+                    Some(_) => {}
                 }
                 for chat in chats {
                     let came = match tail {
