@@ -200,6 +200,8 @@ fn finite(sample: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
+
     use sonora::high_pass_filter::HighPassFilter;
 
     use super::*;
@@ -240,6 +242,119 @@ mod tests {
         let peak = peak.unwrap();
         assert_eq!(peak - at, said[peak], "period {period}, click at {at}");
         peak - at
+    }
+
+    fn noise(len: usize) -> Vec<f32> {
+        let mut state = 0x2545_f491_u32;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                0.1 * (state as f32 / u32::MAX as f32 - 0.5)
+            })
+            .collect()
+    }
+
+    /// What a canceller gives for `mic` in periods of the lengths `periods`
+    /// yields, crossing the capture boundary before the periods `crossings`
+    /// lists. Nothing plays, so AEC3 cleans each chunk the same whatever
+    /// the periods are.
+    fn run(
+        mic: &[f32],
+        periods: impl IntoIterator<Item = usize>,
+        crossings: &[usize],
+    ) -> (Vec<f32>, Canceller) {
+        let mut canceller = Canceller::new();
+        let (mut out, mut at) = (Vec::new(), 0);
+        for (i, period) in periods.into_iter().enumerate() {
+            let Some(span) = mic.get(at..at + period) else {
+                break;
+            };
+            if crossings.contains(&i) {
+                canceller.cross();
+            }
+            let mut samples = span.to_vec();
+            canceller.capture(&mut samples);
+            out.extend(samples);
+            at += period;
+        }
+        (out, canceller)
+    }
+
+    /// Steady periods of any length up to a Feed's 8192 send what AEC3
+    /// cleaned, whole and in order: never a slot AEC3 has not written yet,
+    /// and after the first period no silence. Whole chunks wait for AEC3's
+    /// lag alone.
+    #[test]
+    fn a_steady_period_sends_what_aec3_cleaned_in_order() {
+        let mic = noise(3 * 8192);
+        let (cleaned, _) = run(&mic, iter::repeat(CHUNK), &[]);
+        for period in (1..=490).chain([959, 961, 1024, 1056, 2180, 4099, 8192]) {
+            let len = period * (4 * CHUNK).div_ceil(period).max(3);
+            let (out, canceller) = run(&mic[..len], iter::repeat(period), &[]);
+            let held = canceller.delay() - LAG;
+            assert!(held < CHUNK, "period {period}: {held}");
+            if period % CHUNK == 0 {
+                assert_eq!(held, 0, "period {period}");
+            }
+            assert!(out[..held].iter().all(|&s| s == 0.0), "period {period}");
+            assert!(out[held..] == cleaned[..len - held], "period {period}");
+        }
+    }
+
+    /// The samples that are not silence, in order.
+    fn heard(samples: &[f32]) -> Vec<f32> {
+        samples.iter().copied().filter(|&s| s != 0.0).collect()
+    }
+
+    /// Periods that change length still send what AEC3 cleaned in order,
+    /// with silence between where the wait grows.
+    #[test]
+    fn changing_periods_send_what_aec3_cleaned_in_order() {
+        let mic = noise(SAMPLE_RATE as usize);
+        let (cleaned, _) = run(&mic, iter::repeat(CHUNK), &[]);
+        let periods = [441, 512, 480, 1024, 256, 1, 2180, 7, 1056, 960];
+        let (out, canceller) = run(&mic, periods.into_iter().cycle(), &[]);
+        assert!(canceller.delay() < LAG + CHUNK);
+        let (out, cleaned) = (heard(&out), heard(&cleaned));
+        assert!(out == cleaned[..out.len()]);
+        assert!(out.len() > cleaned.len() - 2 * 2180, "{}", out.len());
+    }
+
+    /// After a crossing, steady periods of any length give one silence,
+    /// the blank and less than a chunk more, then the microphone with no
+    /// gap, wherever in a chunk the crossing falls.
+    #[test]
+    fn a_steady_period_cuts_no_gap_after_a_crossing() {
+        let mic = noise(SAMPLE_RATE as usize);
+        for period in [256, 441, 1024, 192, 240, 1056, 2180] {
+            for cross in 3..8 {
+                let at = format!("period {period}, crossing before period {cross}");
+                let (out, _) = run(&mic, iter::repeat(period), &[cross]);
+                let start = cross * period;
+                let quiet = out[start..].iter().position(|&s| s != 0.0).unwrap();
+                assert!((BLANK..BLANK + CHUNK).contains(&quiet), "{at}: {quiet}");
+                let gap = out[start + quiet..].iter().position(|&s| s == 0.0);
+                assert_eq!(gap, None, "{at}");
+            }
+        }
+    }
+
+    /// One longer period among whole chunks makes the microphone wait for
+    /// what that period needs: one silence that long where it starts.
+    #[test]
+    fn a_stray_period_waits_once_for_what_it_needs() {
+        let mic = noise(SAMPLE_RATE as usize);
+        let periods = (0..40).map(|i| if i == 20 { 1056 } else { CHUNK });
+        let (out, canceller) = run(&mic, periods, &[2]);
+        assert_eq!(canceller.delay(), LAG + 1056 % CHUNK);
+        let start = 2 * CHUNK;
+        let quiet = out[start..].iter().position(|&s| s != 0.0).unwrap();
+        let heard = start + quiet;
+        let gaps: Vec<usize> = (heard..out.len()).filter(|&i| out[i] == 0.0).collect();
+        let stray = 20 * CHUNK;
+        assert_eq!(gaps, (stray..stray + 1056 % CHUNK).collect::<Vec<_>>());
     }
 
     /// AEC3 itself holds `LAG` samples. Periods of whole chunks wait for

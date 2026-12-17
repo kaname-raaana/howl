@@ -386,11 +386,11 @@ mod tests {
             mine.lock().unwrap().extend_from_slice(input);
             media.process(input, epoch, output);
         }));
-        let feed = Feed::new(&shared, 1024, Echo::Software);
+        let feed = Feed::new(&shared, period, Echo::Software);
         let mut decoder = Decoder::new().unwrap();
         let (mut sent, mut start) = (Vec::new(), 0);
         let pressed = 2 * SAMPLE_RATE as usize / period;
-        for i in 0..pressed + 30 {
+        for i in 0..=pressed + (15 * FRAME).div_ceil(period) {
             if i == pressed && !during {
                 talk.set(Some(true));
                 start = got.lock().unwrap().len();
@@ -424,15 +424,16 @@ mod tests {
     }
 
     /// Nothing the microphone captured before a press goes out after it,
-    /// whether the press falls on a chunk's edge (480) or inside one (441),
-    /// between periods or during one: against a run that heard silence all
-    /// along, what the callback gets and what the Port sends stay within
-    /// 3 dB, or under -120 dBFS.
+    /// whether the press falls on a chunk's edge (480) or inside one, for
+    /// periods shorter and longer than a chunk, between periods or during
+    /// one: against a run that heard silence all along, what the callback
+    /// gets and what the Port sends stay within 3 dB, or under -120 dBFS.
     #[test]
     fn nothing_captured_before_a_press_goes_out_after_it() {
         use crate::FRAME;
         let floor = |quiet: &[f32]| 2_f32.sqrt() * rms(quiet) + 1e-6;
-        for (period, during) in [(480, false), (441, false), (480, true), (441, true)] {
+        let periods = [480, 441, 256, 1024, 1056, 2180, 2181, 8192];
+        for (period, during) in periods.into_iter().flat_map(|p| [(p, false), (p, true)]) {
             let at = format!("period {period}, during {during}");
             let (input, sent) = press(true, period, during);
             let (quiet_input, quiet_sent) = press(false, period, during);
