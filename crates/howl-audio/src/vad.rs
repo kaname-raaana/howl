@@ -111,6 +111,15 @@ impl Vad {
     }
 }
 
+#[cfg(test)]
+impl Vad {
+    /// Holds no audio, as a fresh `Vad`.
+    pub(crate) fn is_fresh(&self) -> bool {
+        let zero = |s: &[f32]| s.iter().all(|&s| s == 0.0);
+        self.filled == 0 && zero(&self.history) && zero(&self.input) && zero(&self.hidden)
+    }
+}
+
 impl Default for Vad {
     fn default() -> Self {
         Self::new()

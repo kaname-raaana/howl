@@ -911,3 +911,24 @@ impl Port {
         TalkSwitch(self.shared.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With the talk key down, then up, nothing reads Silero's score, so
+    /// it hears nothing.
+    #[test]
+    fn the_talk_key_leaves_silero_idle() {
+        let (mut media, mut port) = media().unwrap();
+        let tone: [f32; FRAME] = array::from_fn(|i| 0.1 * (i as f32 * 0.13).sin());
+        for key in [true, false] {
+            port.talk().set(Some(key));
+            for _ in 0..20 {
+                media.process(&tone, &mut [0.0; FRAME]);
+                port.collect(|_, _| {});
+            }
+            assert!(media.vad.is_fresh(), "key down {key}");
+        }
+    }
+}
