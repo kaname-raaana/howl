@@ -110,10 +110,10 @@ impl Duplex {
     /// `callback` then runs on a real-time audio thread until the Duplex
     /// drops: it gets microphone samples and fills as many speaker samples,
     /// 48 kHz mono. It also gets the samples' `Mic`, which `Media::process`
-    /// takes: the capture boundary's epoch for them, and whether the
-    /// platform's voice processing levels them, which only VPIO with its
-    /// processing on and Android's, where it has automatic gain control,
-    /// do. Where a `Canceller` runs, it gets the buffer that
+    /// takes: the capture boundary's epoch for them, the unit that
+    /// captured them, and whether the platform's voice processing levels
+    /// them, which only VPIO with its processing on and Android's, where
+    /// it has automatic gain control, do. Where a `Canceller` runs, it gets the buffer that
     /// `Media::process` takes as `own`, else None. The length can change
     /// between calls. Where a
     /// `Canceller` runs, the microphone samples come 9 ms late, and less

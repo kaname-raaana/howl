@@ -39,6 +39,7 @@ fn capture(
     let mic = Mic {
         epoch: boundary.epoch(),
         leveled,
+        ..Mic::default()
     };
     without_heap("process", || media.process(input, mic, output, None));
 }
@@ -744,6 +745,7 @@ fn own_holds_the_mic_test_and_nothing_else() {
             let mic = Mic {
                 epoch: boundary.epoch(),
                 leveled: true,
+                ..Mic::default()
             };
             without_heap("process", || {
                 media.process(period, mic, &mut out, Some(&mut own))
@@ -1258,6 +1260,58 @@ fn a_microphone_no_platform_levels_goes_out_leveled_and_gated_as_before() {
     assert_eq!(sent, sent_leveled);
     assert_eq!(levels, levels_leveled);
     assert!(leveled > as_is + 10.0, "{as_is} -> {leveled}");
+}
+
+/// The gain AGC learned in 12 s of quiet speech holds over a mute and a
+/// press of the talk key, which cross the capture boundary, and a new
+/// unit, a new microphone, starts again at 0 dB. Returns the gain in dB
+/// over the speech of the second after the change, and the frames it
+/// counts.
+fn gain_after(new_unit: bool) -> (f32, usize) {
+    let talk = quiet_speech();
+    let (mut media, mut port) = keyed();
+    let (mut decoder, mut sent) = (Decoder::new().unwrap(), Vec::new());
+    let change = 12 * SAMPLE_RATE as usize / FRAME;
+    for (k, frame) in talk.chunks(FRAME).enumerate().take(change + 50) {
+        if k == change {
+            port.mute().set(true);
+            port.mute().set(false);
+            port.talk().set(Some(false));
+            port.talk().set(Some(true));
+        }
+        let mic = Mic {
+            epoch: port.boundary().epoch(),
+            leveled: false,
+            unit: if new_unit && k >= change { 2 } else { 1 },
+        };
+        let mut out = [0.0; FRAME];
+        without_heap("process", || media.process(frame, mic, &mut out, None));
+        port.collect(|frame, packet| {
+            let mut pcm = [0.0; FRAME];
+            decoder.decode(packet, &mut pcm).unwrap();
+            sent.push((frame as usize, pcm));
+        });
+    }
+    let after = sent.iter().filter(|(k, _)| *k >= change);
+    let said = |k: usize| &talk[k * FRAME..(k + 1) * FRAME];
+    let top = (change..change + 50)
+        .map(|k| level(said(k)))
+        .fold(0.0, f32::max);
+    let speech: Vec<_> = after
+        .filter(|(k, _)| level(said(*k)) > top / 30.0)
+        .collect();
+    let heard: Vec<f32> = speech.iter().flat_map(|(_, pcm)| *pcm).collect();
+    let said: Vec<f32> = speech.iter().flat_map(|(k, _)| said(*k).to_vec()).collect();
+    (20.0 * (level(&heard) / level(&said)).log10(), speech.len())
+}
+
+#[test]
+fn agc_keeps_its_gain_on_one_microphone_and_starts_anew_on_the_next() {
+    let ((kept, n), (fresh, m)) = (gain_after(false), gain_after(true));
+    println!("after a mute and a press: {kept:.1} dB; a new unit: {fresh:.1} dB");
+    assert!(n > 10 && m > 10, "{n} {m} speech frames");
+    assert!(kept > 10.0, "the gain went: {kept:.1} dB");
+    assert!(fresh.abs() < 4.0, "the gain stayed: {fresh:.1} dB");
 }
 
 /// What `port` sends and the levels it reads, per 20 ms, for `input`

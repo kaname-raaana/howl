@@ -7,7 +7,7 @@ use std::cell::UnsafeCell;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
 use std::thread;
 
 use crate::{Boundary, Canceller, Mic};
@@ -29,6 +29,8 @@ pub(crate) struct Shared {
     callback: UnsafeCell<Option<Callback>>,
     /// A closer has taken the callback.
     dropped: AtomicBool,
+    /// The units made so far, which `Mic::unit` counts.
+    units: AtomicU64,
 }
 
 // SAFETY: the gate lets one thread at a time touch `callback`.
@@ -44,6 +46,7 @@ impl Shared {
             boundary,
             callback: UnsafeCell::new(Some(Box::new(callback))),
             dropped: AtomicBool::new(false),
+            units: AtomicU64::new(0),
         }
     }
 
@@ -98,6 +101,7 @@ struct Capture {
     /// The capture boundary's epoch at the last period.
     epoch: u64,
     leveled: bool,
+    unit: u64,
 }
 
 // SAFETY: a period touches `capture` only inside the gate of `shared`.
@@ -118,6 +122,7 @@ impl Feed {
                 own: vec![0.0; own].into(),
                 epoch: shared.boundary.epoch(),
                 leveled: echo == Echo::Platform { levels: true },
+                unit: shared.units.fetch_add(1, Relaxed) + 1,
             }),
         }
     }
@@ -149,6 +154,7 @@ impl Feed {
             own,
             epoch: last,
             leveled,
+            unit,
         } = capture;
         if let (Some(input), Some(callback)) = (input.get_mut(..output.len()), callback) {
             // After a panic, the callback's state or the microphone may be
@@ -173,6 +179,7 @@ impl Feed {
                 let mic = Mic {
                     epoch,
                     leveled: *leveled,
+                    unit: *unit,
                 };
                 match canceller {
                     Some(canceller) => {
@@ -599,6 +606,28 @@ mod tests {
             true
         });
         assert_eq!(seen, Some(before + 3));
+    }
+
+    /// Each unit's periods name it, so Media tells a new microphone from a
+    /// crossing on the same one.
+    #[test]
+    fn each_feed_names_its_unit_in_every_period() {
+        let units = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&units);
+        let shared = Arc::new(Shared::new(
+            Boundary::default(),
+            move |_, mic: Mic, _, _| {
+                seen.lock().unwrap().push(mic.unit);
+            },
+        ));
+        let first = Feed::new(&shared, FRAMES, Echo::Off);
+        let second = Feed::new(&shared, FRAMES, Echo::Software);
+        for feed in [&first, &second, &first] {
+            feed.run(&mut [0.0; FRAMES], |_, _| true);
+        }
+        let units = units.lock().unwrap();
+        assert_eq!(*units, [units[0], units[0] + 1, units[0]]);
+        assert!(units[0] > 0, "Mic::default names no unit");
     }
 
     /// Media levels every microphone but one whose platform levels it.
