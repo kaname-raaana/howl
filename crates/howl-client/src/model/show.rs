@@ -122,6 +122,7 @@ impl Model {
         let room = e.room.as_ref().map(|r| Room {
             me: r.me_id(),
             version: r.version,
+            extensions: r.extensions(),
             latency: (r.latency).map(|rtt| rtt.as_millis().min(u32::MAX.into()) as u32),
             icon: r.icon.map(|h| self.img(e, h)),
             channels: (r.channels.iter())
@@ -157,6 +158,7 @@ impl Model {
                     sharing: r.shares.sharing(m.user.id),
                     volume: self.voices.volume(m.user.id),
                     admin: m.user.admin,
+                    bot: m.user.bot,
                     color: m.user.color,
                     avatar: m.user.avatar.map(|h| self.img(e, h)),
                 })
@@ -214,6 +216,7 @@ impl Model {
                 }),
                 file: l.file.as_ref().map(|f| self.file(e, f)),
                 delivery: l.delivery,
+                bot: l.bot,
                 live: l.live,
             })
             .collect();

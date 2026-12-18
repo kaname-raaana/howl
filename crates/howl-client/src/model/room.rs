@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use howl_proto::{ChannelInfo, MAX_CHANNELS, ServerInfo, ServerMsg, User};
+use howl_proto::{ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, ServerInfo, ServerMsg, User};
 use tokio::time::Instant;
 
 use super::admin::Lists;
@@ -18,6 +18,8 @@ use crate::view::{
 pub(super) struct RoomState {
     me: UserId,
     pub(super) version: Version,
+    /// The session's wire revision.
+    rev: u16,
     pub(super) icon: Option<Hash>,
     /// In the order shown.
     pub(super) channels: Vec<ChannelInfo>,
@@ -52,10 +54,17 @@ impl Mem {
 }
 
 impl RoomState {
-    pub(super) fn new(me: UserId, version: Version, server: ServerInfo, members: Vec<Mem>) -> Self {
+    pub(super) fn new(
+        me: UserId,
+        version: Version,
+        rev: u16,
+        server: ServerInfo,
+        members: Vec<Mem>,
+    ) -> Self {
         Self {
             me,
             version,
+            rev,
             max_file: server.max_file(),
             icon: server.icon,
             channels: server.channels,
@@ -72,6 +81,12 @@ impl RoomState {
 
     pub(super) fn me_id(&self) -> UserId {
         self.me
+    }
+
+    /// The session speaks of extensions: an older one never names them,
+    /// and fails to send what asks for them.
+    pub(super) fn extensions(&self) -> bool {
+        self.rev >= EXTENSIONS_REV
     }
 
     pub(super) fn set_latency(&mut self, rtt: Duration) {

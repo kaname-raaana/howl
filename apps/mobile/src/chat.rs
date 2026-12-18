@@ -717,6 +717,7 @@ mod tests {
             color: None,
             room: Some(Room {
                 version: howl_client::VERSION,
+                extensions: true,
                 me: UserId([1; 32]),
                 latency: None,
                 icon: None,

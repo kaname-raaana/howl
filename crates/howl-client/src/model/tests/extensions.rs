@@ -1,0 +1,281 @@
+use howl_proto::{ExtensionInfo, Scopes};
+
+use super::*;
+
+/// A welcome as `welcome` makes it, of a session at `rev`.
+fn welcome_at(rev: u16, others: Vec<User>) -> LinkEvent {
+    let mut w = welcome(vec!["Lobby".into(), "Side".into()], others);
+    if let LinkEvent::Welcome { rev: r, .. } = &mut w {
+        *r = rev;
+    }
+    w
+}
+
+/// Connects `key` at `rev`; returns the link's generation.
+fn online_at(t: &mut T, key: ServerKey, rev: u16) -> (u64, Vec<Out>) {
+    t.act(Action::Connect(key));
+    let link = t.link(key);
+    let out = t.event(key, link, welcome_at(rev, Vec::new()));
+    (link, out)
+}
+
+fn extension(n: u8, name: &str) -> ExtensionInfo {
+    ExtensionInfo {
+        id: UserId([n; 32]),
+        name: name.into(),
+        avatar: None,
+        version: "1.0".into(),
+        wants: Scopes::PRESENCE | Scopes::CHAT_WRITE,
+        grant: Scopes::NONE,
+        enabled: true,
+        online: false,
+        by: None,
+        at: 0,
+    }
+}
+
+/// What `out` asks of `key` about extensions.
+fn asked(out: &[Out], key: ServerKey) -> Vec<ClientMsg> {
+    (out.iter())
+        .filter_map(|o| match o {
+            Out::Send(
+                k,
+                m @ (ClientMsg::Extensions
+                | ClientMsg::ExtensionLink
+                | ClientMsg::SetExtension { .. }
+                | ClientMsg::RemoveExtension(_)),
+            ) if *k == key => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The answers about extensions the front end gets now.
+fn answers(t: &mut T) -> Vec<Update> {
+    (t.m.updates().into_iter())
+        .filter(|u| matches!(u, Update::Extensions { .. } | Update::ExtensionLink { .. }))
+        .collect()
+}
+
+/// The server marks a bot, and the mark stays with its member and its
+/// messages, also those the store kept for the next start.
+#[test]
+fn a_bot_shows_its_mark_on_its_member_and_its_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let mut t = T::with(Store::open(&path).unwrap());
+    let dice = User {
+        bot: true,
+        ..user(5, 1)
+    };
+    let link = t.online(A, vec![dice.clone(), user(2, 1)]);
+    let room = t.room(A);
+    let bots: Vec<_> = (room.members.iter()).map(|m| (m.id, m.bot)).collect();
+    assert_eq!(
+        bots,
+        [(dice.id, true), (UserId([2; 32]), false), (ME, false)]
+    );
+    let said = howl_proto::Chat {
+        bot: true,
+        ..chat(dice.id, 5, "4")
+    };
+    t.msg(A, link, heard(1, said));
+    t.msg(A, link, heard(1, chat(UserId([2; 32]), 6, "hi")));
+    t.say("mine");
+    let marks = |t: &mut T| -> Vec<(String, bool)> {
+        (t.chat(A).unwrap().messages.into_iter())
+            .map(|m| (m.text, m.bot))
+            .collect()
+    };
+    let shown = [
+        ("4".into(), true),
+        ("hi".into(), false),
+        ("mine".into(), false),
+    ];
+    assert_eq!(marks(&mut t), shown);
+    drop(t);
+    let mut t = T::with(Store::open(&path).unwrap());
+    t.online(A, Vec::new());
+    assert_eq!(marks(&mut t), shown, "from the store");
+}
+
+/// A line kept before the server marked bots gets the mark once the
+/// server sends the message again.
+#[test]
+fn a_kept_line_takes_the_bot_mark_the_server_sends_again() {
+    let mut t = T::new();
+    let link = t.online(A, Vec::new());
+    let dice = UserId([5; 32]);
+    t.msg(A, link, heard(1, chat(dice, 5, "4")));
+    let marked = howl_proto::Chat {
+        bot: true,
+        ..chat(dice, 5, "4")
+    };
+    t.msg(
+        A,
+        link,
+        ServerMsg::History {
+            channel: LOBBY,
+            chats: vec![marked],
+        },
+    );
+    let messages = t.chat(A).unwrap().messages;
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].bot);
+}
+
+/// A session older than extensions marks no bots and has no extensions:
+/// the room says so, and nothing about them goes to the server, whose
+/// link would end at the first such request.
+#[test]
+fn a_server_before_extensions_is_never_asked_about_them() {
+    let mut t = T::new();
+    let (_, out) = online_at(&mut t, A, EXTENSIONS_REV - 1);
+    assert!(!t.room(A).extensions);
+    assert_eq!(asked(&out, A), []);
+    let id = UserId([5; 32]);
+    for action in [
+        Action::ListExtensions(A),
+        Action::CreateExtensionLink {
+            server: A,
+            request: 1,
+        },
+        Action::Admin {
+            server: A,
+            change: AdminChange::SetExtension {
+                id,
+                scopes: Scopes::PRESENCE,
+                enabled: true,
+            },
+        },
+        Action::Admin {
+            server: A,
+            change: AdminChange::RemoveExtension(id),
+        },
+    ] {
+        assert_eq!(asked(&t.act(action.clone()), A), [], "{action:?}");
+    }
+    assert_eq!(answers(&mut t), []);
+    let (_, out) = online_at(&mut t, B, WIRE_REV);
+    assert!(t.room(B).extensions);
+    assert_eq!(asked(&out, B), [], "none asked yet");
+}
+
+/// The extensions come as asked, and with each change the server tells;
+/// once asked, each new session asks again, as the answer may have been
+/// lost with a dropped link.
+#[test]
+fn the_extensions_come_as_asked_and_with_each_change() {
+    let mut t = T::new();
+    let (link, _) = online_at(&mut t, A, WIRE_REV);
+    let out = t.act(Action::ListExtensions(A));
+    assert_eq!(asked(&out, A), [ClientMsg::Extensions]);
+    let list = vec![extension(5, "Dice")];
+    t.msg(A, link, ServerMsg::Extensions(list.clone()));
+    let update = |extensions| Update::Extensions {
+        server: A,
+        extensions,
+    };
+    assert_eq!(answers(&mut t), [update(list.clone())]);
+    // A change the server tells everyone.
+    let approved = vec![ExtensionInfo {
+        grant: Scopes::PRESENCE,
+        by: Some(UserId([2; 32])),
+        ..extension(5, "Dice")
+    }];
+    t.msg(A, link, ServerMsg::Extensions(approved.clone()));
+    assert_eq!(answers(&mut t), [update(approved)]);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.act(Action::Connect(A)), A);
+    let out = t.event(A, link, welcome_at(WIRE_REV, Vec::new()));
+    assert_eq!(asked(&out, A), [ClientMsg::Extensions], "asked again");
+}
+
+/// An admin's changes to an extension go as asked.
+#[test]
+fn an_admin_sets_and_removes_an_extension() {
+    let mut t = T::new();
+    online_at(&mut t, A, WIRE_REV);
+    let id = UserId([5; 32]);
+    let change = |change| Action::Admin { server: A, change };
+    let out = t.act(change(AdminChange::SetExtension {
+        id,
+        scopes: Scopes::PRESENCE | Scopes::CHAT_MENTIONS,
+        enabled: false,
+    }));
+    let set = ClientMsg::SetExtension {
+        id,
+        scopes: Scopes::PRESENCE | Scopes::CHAT_MENTIONS,
+        enabled: false,
+    };
+    assert_eq!(asked(&out, A), [set]);
+    let out = t.act(change(AdminChange::RemoveExtension(id)));
+    assert_eq!(asked(&out, A), [ClientMsg::RemoveExtension(id)]);
+}
+
+/// The server answers each extension link request once, in order, as it
+/// answers invites: the link as an invite link with the server's public
+/// address, or a refusal, which ends its request too and shows in the
+/// room. An answer with no request waiting is ignored.
+#[test]
+fn an_extension_link_answers_its_request_or_its_refusal() {
+    let mut t = T::new();
+    let (link, _) = online_at(&mut t, A, WIRE_REV);
+    t.m.updates();
+    let ask = |request| Action::CreateExtensionLink { server: A, request };
+    assert_eq!(asked(&t.act(ask(7)), A), [ClientMsg::ExtensionLink]);
+    assert_eq!(asked(&t.act(ask(8)), A), [ClientMsg::ExtensionLink]);
+    t.msg(
+        A,
+        link,
+        ServerMsg::ExtensionLink {
+            token: Token([4; 16]),
+            expires: 0,
+            addr: Some("voice.example.com:7878".into()),
+        },
+    );
+    t.msg(A, link, ServerMsg::Denied(Denied::TooManyInvites));
+    let made = Invite {
+        addr: "voice.example.com:7878".into(),
+        key: A,
+        token: Some(Token([4; 16])),
+        channel: None,
+    };
+    let answer = |request, link| Update::ExtensionLink {
+        server: A,
+        request,
+        link,
+    };
+    assert_eq!(
+        answers(&mut t),
+        [answer(7, Ok(made)), answer(8, Err(Denied::TooManyInvites))]
+    );
+    let notice = t.room(A).notice.unwrap().kind;
+    assert_eq!(notice, NoticeKind::Denied(Denied::TooManyInvites));
+    t.msg(
+        A,
+        link,
+        ServerMsg::ExtensionLink {
+            token: Token([5; 16]),
+            expires: 0,
+            addr: None,
+        },
+    );
+    t.msg(A, link, ServerMsg::Denied(Denied::NotAdmin));
+    assert_eq!(answers(&mut t), [], "none waiting");
+    // Without the server's public address, the one saved.
+    t.act(ask(9));
+    t.msg(
+        A,
+        link,
+        ServerMsg::ExtensionLink {
+            token: Token([6; 16]),
+            expires: 0,
+            addr: None,
+        },
+    );
+    let [Update::ExtensionLink { link: Ok(made), .. }] = &answers(&mut t)[..] else {
+        panic!("no link")
+    };
+    assert_eq!(made.addr, "10:1");
+}

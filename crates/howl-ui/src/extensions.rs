@@ -1,0 +1,607 @@
+//! The server's extensions as the apps show them: the rows of the 扩展
+//! page and of the members page's group, the sheet that approves one, and
+//! the link 添加扩展 makes. Every member sees each extension and its
+//! grant; only an online admin changes them.
+
+use howl_client::{Denied, Server, ServerKey, Update, UserId};
+pub use howl_client::{ExtensionInfo, Scopes};
+
+use crate::language::Word;
+use crate::scene::{self, Confirm, Phase};
+use crate::strings;
+
+/// Each scope an admin grants, in the order the sheet lists them.
+const SCOPES: [(Scopes, Word); 4] = [
+    (Scopes::PRESENCE, strings::SCOPE_PRESENCE),
+    (Scopes::CHAT_MENTIONS, strings::SCOPE_CHAT_MENTIONS),
+    (Scopes::CHAT_READ, strings::SCOPE_CHAT_READ),
+    (Scopes::CHAT_WRITE, strings::SCOPE_CHAT_WRITE),
+];
+
+/// Where an extension stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExtensionState {
+    /// No admin approved it yet. One the server's operator granted shows
+    /// so too, as no admin set its grant.
+    Pending,
+    /// An admin approved it, and its program now asks for more than its
+    /// grant; it runs on the grant until an admin approves again.
+    WantsMore,
+    Active,
+    /// It keeps its grant, and the server refuses its connection.
+    Disabled,
+}
+
+impl ExtensionState {
+    pub fn of(e: &ExtensionInfo) -> Self {
+        if !e.enabled {
+            Self::Disabled
+        } else if e.by.is_none() {
+            Self::Pending
+        } else if !e.grant.contains(e.wants) {
+            Self::WantsMore
+        } else {
+            Self::Active
+        }
+    }
+
+    pub fn label(self) -> Word {
+        match self {
+            Self::Pending => strings::PENDING_APPROVAL,
+            Self::WantsMore => strings::WANTS_NEW_SCOPES,
+            Self::Active => strings::EXTENSION_ACTIVE,
+            Self::Disabled => strings::EXTENSION_DISABLED,
+        }
+    }
+
+    /// An admin has something to decide: its row says so by its icon.
+    pub fn asks_admin(self) -> bool {
+        matches!(self, Self::Pending | Self::WantsMore)
+    }
+}
+
+/// One extension, as a row of the 扩展 page and of the members page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionRow {
+    pub id: UserId,
+    pub name: String,
+    /// `v1.2`, or empty until its program first connected.
+    pub version: String,
+    pub state: ExtensionState,
+    /// Its program is connected now.
+    pub online: bool,
+}
+
+impl ExtensionRow {
+    fn of(e: &ExtensionInfo) -> Self {
+        Self {
+            id: e.id,
+            name: e.name.clone(),
+            version: match e.version.as_str() {
+                "" => String::new(),
+                v => strings::version_tag(v),
+            },
+            state: ExtensionState::of(e),
+            online: e.online,
+        }
+    }
+
+    /// The one character its face shows.
+    pub fn initial(&self) -> String {
+        scene::initial(&self.name)
+    }
+
+    /// The line under the name, which a tooltip may show whole: the
+    /// version, the state, and whether it is online.
+    pub fn detail(&self) -> String {
+        let online = match self.online {
+            true => strings::ONLINE,
+            false => strings::OFFLINE,
+        };
+        strings::dotted(&[&self.version, self.state.label().get(), online.get()])
+    }
+
+    pub fn spoken(&self) -> String {
+        strings::spoken(&[&self.name, strings::BOT.get(), &self.detail()])
+    }
+}
+
+/// The extensions in the order every list shows them: those an admin
+/// has to decide on first, then active, then disabled ones, each by name
+/// as people sort, and id.
+pub fn extension_rows(list: &[ExtensionInfo]) -> Vec<ExtensionRow> {
+    let mut rows: Vec<_> = list.iter().map(ExtensionRow::of).collect();
+    rows.sort_by_cached_key(|r| {
+        let rank = match r.state {
+            ExtensionState::Pending | ExtensionState::WantsMore => 0,
+            ExtensionState::Active => 1,
+            ExtensionState::Disabled => 2,
+        };
+        (rank, scene::name_key(&r.name), r.id.0)
+    });
+    rows
+}
+
+/// What `server`'s 扩展 page, or the members page's group, shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionPage {
+    pub rows: Vec<ExtensionRow>,
+    /// 添加扩展: this user is an admin, online.
+    pub add: bool,
+}
+
+/// The page of `server`'s extensions in `list`; `None` while the server
+/// has none to show: one older than extensions (`Room::extensions`), or
+/// not online.
+pub fn extension_page(server: &Server, list: &[ExtensionInfo]) -> Option<ExtensionPage> {
+    let room = server.room.as_ref().filter(|r| r.extensions)?;
+    (Phase::of(Some(server)) == Phase::Online).then_some(())?;
+    Some(ExtensionPage {
+        rows: extension_rows(list),
+        add: scene::is_admin(room),
+    })
+}
+
+/// One scope on the sheet: a switch an admin turns, which anyone else
+/// reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopeRow {
+    pub scope: Scopes,
+    pub label: Word,
+    /// Its program asks for it now.
+    pub wanted: bool,
+    /// An admin granted it.
+    pub granted: bool,
+    /// Asked for since an admin last approved: `strings::NEW_REQUEST`.
+    pub new: bool,
+}
+
+/// A button of the sheet, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExtensionButton {
+    /// Grants the scopes switched on and enables it.
+    Approve,
+    Disable,
+    Enable,
+    Remove,
+}
+
+impl ExtensionButton {
+    pub fn label(self) -> Word {
+        match self {
+            Self::Approve => strings::APPROVE,
+            Self::Disable => strings::DISABLE,
+            Self::Enable => strings::ENABLE,
+            Self::Remove => strings::REMOVE_EXTENSION,
+        }
+    }
+
+    pub fn is_danger(self) -> bool {
+        self == Self::Remove
+    }
+
+    /// What the user confirms before it runs on the extension `name`, if
+    /// anything: a removal takes a new extension link to undo.
+    pub fn confirm(self, name: &str) -> Option<Confirm> {
+        (self == Self::Remove).then(|| Confirm {
+            title: strings::confirm_remove_extension_title(name),
+            description: strings::CONFIRM_REMOVE_EXTENSION_DESC,
+            action: strings::REMOVE_EXTENSION,
+            also: None,
+        })
+    }
+}
+
+/// The sheet of one extension, which approves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionSheet {
+    pub row: ExtensionRow,
+    /// Every scope it asks for or holds, always in the same order.
+    pub scopes: Vec<ScopeRow>,
+    /// Where the switches start: what its program asks for while an
+    /// admin has that to decide, else its grant.
+    pub chosen: Scopes,
+    /// An online admin turns the switches and has `buttons`; anyone else
+    /// reads them.
+    pub manage: bool,
+    /// A switch turned sends the grant at once: an extension an admin
+    /// approved, with nothing new to decide. Else the switches wait for
+    /// 批准.
+    pub at_once: bool,
+    /// Empty unless `manage`.
+    pub buttons: Vec<ExtensionButton>,
+    grant: Scopes,
+    enabled: bool,
+}
+
+/// The sheet of the extension `id` in `list` on `server`, while the page
+/// shows it.
+pub fn extension_sheet(
+    server: &Server,
+    list: &[ExtensionInfo],
+    id: UserId,
+) -> Option<ExtensionSheet> {
+    let page = extension_page(server, list)?;
+    let e = list.iter().find(|e| e.id == id)?;
+    let row = ExtensionRow::of(e);
+    let scopes = (SCOPES.into_iter())
+        .filter(|(scope, _)| (e.wants | e.grant).contains(*scope))
+        .map(|(scope, label)| ScopeRow {
+            scope,
+            label,
+            wanted: e.wants.contains(scope),
+            granted: e.grant.contains(scope),
+            new: e.by.is_some() && e.wants.contains(scope) && !e.grant.contains(scope),
+        })
+        .collect();
+    let decide = row.state.asks_admin();
+    let buttons = match row.state {
+        _ if !page.add => Vec::new(),
+        ExtensionState::Pending => vec![ExtensionButton::Approve, ExtensionButton::Remove],
+        ExtensionState::WantsMore => vec![
+            ExtensionButton::Approve,
+            ExtensionButton::Disable,
+            ExtensionButton::Remove,
+        ],
+        ExtensionState::Active => vec![ExtensionButton::Disable, ExtensionButton::Remove],
+        ExtensionState::Disabled => vec![ExtensionButton::Enable, ExtensionButton::Remove],
+    };
+    Some(ExtensionSheet {
+        row,
+        scopes,
+        chosen: if decide { e.wants } else { e.grant },
+        manage: page.add,
+        at_once: page.add && !decide,
+        buttons,
+        grant: e.grant,
+        enabled: e.enabled,
+    })
+}
+
+impl ExtensionSheet {
+    /// `chosen` with `scope` switched `on`.
+    pub fn toggled(chosen: Scopes, scope: Scopes, on: bool) -> Scopes {
+        match on {
+            true => chosen | scope,
+            false => Scopes(chosen.0 & !scope.0),
+        }
+    }
+
+    /// What the server is asked for `button`, with `chosen` switched on:
+    /// the grant and whether it is enabled, or `None` for a removal.
+    pub(crate) fn asks(&self, button: ExtensionButton, chosen: Scopes) -> Option<(Scopes, bool)> {
+        match button {
+            ExtensionButton::Approve => Some((chosen, true)),
+            ExtensionButton::Disable => Some((self.grant, false)),
+            ExtensionButton::Enable => Some((self.grant, true)),
+            ExtensionButton::Remove => None,
+        }
+    }
+
+    /// The grant a switch turned to `chosen` asks for, while it goes at
+    /// once.
+    pub(crate) fn switched(&self, chosen: Scopes) -> Option<(Scopes, bool)> {
+        self.at_once.then_some((chosen, self.enabled))
+    }
+
+    pub fn id(&self) -> UserId {
+        self.row.id
+    }
+}
+
+/// The link 添加扩展 asked for, from the request until its sheet closes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionLinkAsk {
+    pub server: ServerKey,
+    pub(crate) request: u64,
+    pub made: Made,
+}
+
+/// How far the link got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Made {
+    Waiting,
+    /// The link to show and copy, with `strings::EXTENSION_LINK_NOTE`.
+    Link(String),
+    /// Why the server refused it: `scene::denied_line`.
+    Refused(Denied),
+}
+
+impl ExtensionLinkAsk {
+    pub(crate) fn new(server: ServerKey, request: u64) -> Self {
+        Self {
+            server,
+            request,
+            made: Made::Waiting,
+        }
+    }
+
+    /// Takes the core's answer to this request in `update`; whether it
+    /// was that answer.
+    pub fn answer(&mut self, update: &Update) -> bool {
+        let Update::ExtensionLink {
+            server,
+            request,
+            link,
+        } = update
+        else {
+            return false;
+        };
+        if (*server, *request) != (self.server, self.request) || self.made != Made::Waiting {
+            return false;
+        }
+        self.made = match link {
+            Ok(invite) => Made::Link(invite.link()),
+            Err(denied) => Made::Refused(*denied),
+        };
+        true
+    }
+
+    /// The line under the link: its note, or why there is none.
+    pub fn line(&self) -> Option<Word> {
+        match self.made {
+            Made::Waiting => None,
+            Made::Link(_) => Some(strings::EXTENSION_LINK_NOTE),
+            Made::Refused(denied) => Some(scene::denied_line(denied)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use howl_client::{Invite, Status};
+
+    use super::*;
+    use crate::fixture::{self, member};
+
+    const KEY: ServerKey = ServerKey([7; 32]);
+
+    fn extension(n: u8, name: &str) -> ExtensionInfo {
+        ExtensionInfo {
+            id: UserId([n; 32]),
+            name: name.into(),
+            avatar: None,
+            version: "1.2".into(),
+            wants: Scopes::PRESENCE | Scopes::CHAT_MENTIONS | Scopes::CHAT_WRITE,
+            grant: Scopes::NONE,
+            enabled: true,
+            online: false,
+            by: None,
+            at: 0,
+        }
+    }
+
+    /// Approved by an admin with `grant`.
+    fn approved(n: u8, name: &str, grant: Scopes) -> ExtensionInfo {
+        ExtensionInfo {
+            grant,
+            by: Some(UserId([2; 32])),
+            ..extension(n, name)
+        }
+    }
+
+    /// 杭州 online, with this user an admin or not.
+    fn server(admin: bool) -> Server {
+        let me = howl_client::Member {
+            admin,
+            ..member(1, 1)
+        };
+        fixture::server(KEY, Status::Online, Some(fixture::room(vec![me])))
+    }
+
+    const WANTS: Scopes =
+        Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
+
+    /// Each extension stands where its grant, its asks and its switch put
+    /// it: a grant short of what it asks counts only once an admin
+    /// approved it.
+    #[test]
+    fn an_extension_stands_where_its_grant_puts_it() {
+        let state = |e: &ExtensionInfo| ExtensionState::of(e);
+        assert_eq!(state(&extension(1, "a")), ExtensionState::Pending);
+        let operator = ExtensionInfo {
+            grant: WANTS,
+            ..extension(1, "a")
+        };
+        assert_eq!(state(&operator), ExtensionState::Pending, "no admin set it");
+        assert_eq!(state(&approved(1, "a", WANTS)), ExtensionState::Active);
+        assert_eq!(
+            state(&approved(1, "a", Scopes::NONE)),
+            ExtensionState::WantsMore
+        );
+        let narrower = ExtensionInfo {
+            wants: Scopes::PRESENCE,
+            ..approved(1, "a", WANTS)
+        };
+        assert_eq!(state(&narrower), ExtensionState::Active, "asks for less");
+        let off = ExtensionInfo {
+            enabled: false,
+            ..approved(1, "a", Scopes::NONE)
+        };
+        assert_eq!(state(&off), ExtensionState::Disabled);
+    }
+
+    /// Those an admin has to decide on come first, then active, then
+    /// disabled ones, each by name; a row tells its version, state and
+    /// whether it is online.
+    #[test]
+    fn the_rows_put_what_to_decide_first() {
+        let list = [
+            ExtensionInfo {
+                enabled: false,
+                ..approved(1, "Alarm", WANTS)
+            },
+            approved(2, "Zed", WANTS),
+            ExtensionInfo {
+                online: true,
+                ..approved(3, "Echo", WANTS)
+            },
+            approved(4, "Moon", Scopes::PRESENCE),
+            ExtensionInfo {
+                version: String::new(),
+                ..extension(5, "骰子")
+            },
+        ];
+        let rows = extension_rows(&list);
+        let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Moon", "骰子", "Echo", "Zed", "Alarm"]);
+        let details: Vec<_> = rows.iter().map(ExtensionRow::detail).collect();
+        assert_eq!(
+            details,
+            [
+                "v1.2 · 请求新权限 · 离线",
+                "待批准 · 离线",
+                "v1.2 · 已启用 · 在线",
+                "v1.2 · 已启用 · 离线",
+                "v1.2 · 已停用 · 离线",
+            ]
+        );
+        assert_eq!(rows[2].spoken(), "Echo，机器人，v1.2 · 已启用 · 在线");
+        assert_eq!(rows[1].initial(), "骰");
+    }
+
+    /// Every member sees the page; only an online admin adds. A server
+    /// before extensions, or one not online, shows none.
+    #[test]
+    fn every_member_sees_the_page_and_an_admin_adds() {
+        let list = [extension(5, "Dice")];
+        let admin = extension_page(&server(true), &list).unwrap();
+        assert!(admin.add);
+        assert_eq!(admin.rows.len(), 1);
+        let member = extension_page(&server(false), &list).unwrap();
+        assert!(!member.add);
+        assert_eq!(member.rows, admin.rows);
+        let mut older = server(true);
+        older.room.as_mut().unwrap().extensions = false;
+        assert_eq!(extension_page(&older, &list), None);
+        let off = Server {
+            status: Status::Off,
+            ..server(true)
+        };
+        assert_eq!(extension_page(&off, &list), None);
+        assert_eq!(extension_page(&server(false), &[]).unwrap().rows, []);
+    }
+
+    /// The sheet lists each scope asked for or held, marks those asked
+    /// for since the last approval, and starts its switches at what an
+    /// admin has to decide on, else at the grant. Its buttons follow the
+    /// state, for an admin alone, and a switch goes at once only on an
+    /// extension with nothing new to decide.
+    #[test]
+    fn the_sheet_follows_the_state_and_the_role() {
+        let sheet = |e: ExtensionInfo, admin| {
+            extension_sheet(&server(admin), std::slice::from_ref(&e), e.id).unwrap()
+        };
+        use ExtensionButton::{Approve, Disable, Enable, Remove};
+
+        let pending = sheet(extension(5, "Dice"), true);
+        let rows: Vec<_> = (pending.scopes.iter())
+            .map(|s| (s.label.get(), s.wanted, s.granted, s.new))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("出现在频道", true, false, false),
+                ("读取提到它的消息", true, false, false),
+                ("发消息", true, false, false),
+            ]
+        );
+        assert_eq!(pending.chosen, WANTS);
+        assert_eq!(pending.buttons, [Approve, Remove]);
+        assert!(pending.manage && !pending.at_once);
+
+        let more = sheet(approved(5, "Dice", Scopes::PRESENCE), true);
+        let new: Vec<_> = (more.scopes.iter()).map(|s| (s.granted, s.new)).collect();
+        assert_eq!(new, [(true, false), (false, true), (false, true)]);
+        assert_eq!(more.chosen, WANTS);
+        assert_eq!(more.buttons, [Approve, Disable, Remove]);
+        assert!(!more.at_once);
+
+        // A scope granted that the program no longer asks for still shows.
+        let narrower = ExtensionInfo {
+            wants: Scopes::PRESENCE,
+            ..approved(5, "Dice", Scopes::PRESENCE | Scopes::CHAT_READ)
+        };
+        let active = sheet(narrower, true);
+        let held: Vec<_> = (active.scopes.iter())
+            .map(|s| (s.label.get(), s.wanted, s.granted))
+            .collect();
+        assert_eq!(
+            held,
+            [("出现在频道", true, true), ("读取所有消息", false, true)]
+        );
+        assert_eq!(active.chosen, Scopes::PRESENCE | Scopes::CHAT_READ);
+        assert_eq!(active.buttons, [Disable, Remove]);
+        assert!(active.at_once);
+
+        let off = ExtensionInfo {
+            enabled: false,
+            ..approved(5, "Dice", WANTS)
+        };
+        assert_eq!(sheet(off.clone(), true).buttons, [Enable, Remove]);
+        let read = sheet(off, false);
+        assert!(!read.manage && !read.at_once);
+        assert_eq!(read.buttons, []);
+        assert_eq!(read.scopes.len(), 3, "a member reads every grant");
+
+        let list = [extension(5, "Dice")];
+        assert_eq!(extension_sheet(&server(true), &list, UserId([6; 32])), None);
+    }
+
+    #[test]
+    fn a_switch_turns_one_scope() {
+        let chosen = Scopes::PRESENCE | Scopes::CHAT_WRITE;
+        let on = ExtensionSheet::toggled(chosen, Scopes::CHAT_READ, true);
+        assert_eq!(on, chosen | Scopes::CHAT_READ);
+        let off = ExtensionSheet::toggled(chosen, Scopes::PRESENCE, false);
+        assert_eq!(off, Scopes::CHAT_WRITE);
+        assert_eq!(ExtensionSheet::toggled(off, Scopes::PRESENCE, false), off);
+    }
+
+    /// Only a removal asks first.
+    #[test]
+    fn only_a_removal_asks_first() {
+        use ExtensionButton::{Approve, Disable, Enable, Remove};
+        for button in [Approve, Disable, Enable] {
+            assert_eq!(button.confirm("Dice"), None);
+            assert!(!button.is_danger());
+        }
+        let question = Remove.confirm("Dice").unwrap();
+        assert_eq!(question.title, "移除扩展“Dice”？");
+        assert_eq!(question.action, strings::REMOVE_EXTENSION);
+        assert!(Remove.is_danger());
+    }
+
+    /// The link asked for takes only its own answer: the link and its
+    /// note, or the refusal's line.
+    #[test]
+    fn the_link_asked_for_takes_only_its_own_answer() {
+        let invite = Invite {
+            addr: "h:1".into(),
+            key: KEY,
+            token: Some(howl_client::Token([4; 16])),
+            channel: None,
+        };
+        let answer = |server, request, link| Update::ExtensionLink {
+            server,
+            request,
+            link,
+        };
+        let mut asked = ExtensionLinkAsk::new(KEY, 3);
+        assert_eq!(asked.line(), None);
+        assert!(!asked.answer(&answer(KEY, 2, Ok(invite.clone()))));
+        assert!(!asked.answer(&answer(ServerKey([8; 32]), 3, Ok(invite.clone()))));
+        assert_eq!(asked.made, Made::Waiting);
+        assert!(asked.answer(&answer(KEY, 3, Ok(invite.clone()))));
+        assert_eq!(asked.made, Made::Link(invite.link()));
+        assert_eq!(asked.line(), Some(strings::EXTENSION_LINK_NOTE));
+        assert!(
+            !asked.answer(&answer(KEY, 3, Err(Denied::NotAdmin))),
+            "once"
+        );
+
+        let mut refused = ExtensionLinkAsk::new(KEY, 4);
+        assert!(refused.answer(&answer(KEY, 4, Err(Denied::TooManyInvites))));
+        assert_eq!(refused.line(), Some(strings::DENIED_TOO_MANY_INVITES));
+    }
+}

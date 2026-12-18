@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelInfo, ChannelRead, ClientMsg, CloseReason, Denied, HISTORY, MAX_CHANNELS, Mention,
-    Posted, SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal,
-    Token, User, VERSION, VoiceId, VoiceState, now_ms,
+    ChannelInfo, ChannelRead, ClientMsg, CloseReason, Denied, EXTENSIONS_REV, HISTORY,
+    MAX_CHANNELS, Mention, Posted, SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo,
+    ShareKind, ShareRefusal, Token, User, VERSION, VoiceId, VoiceState, WIRE_REV, now_ms,
 };
 use tokio::time::Instant;
 
@@ -20,6 +20,7 @@ use crate::view::{
 
 mod admin;
 mod conn;
+mod extensions;
 mod images;
 mod media;
 mod messages;
@@ -93,6 +94,7 @@ fn welcome(channels: Vec<String>, mut others: Vec<User>) -> LinkEvent {
             ..ServerInfo::default()
         },
         version: VERSION,
+        rev: WIRE_REV,
     }
 }
 

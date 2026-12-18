@@ -47,7 +47,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message this user has read in each channel of each server.
@@ -60,8 +60,10 @@ const READ: &str = "CREATE TABLE read (
 
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next. A migrated
 /// store's columns match a new one's, defaults included.
-const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] =
-    ["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"];
+const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [
+    "ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;",
+    "ALTER TABLE message ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;",
+];
 
 /// The microphone and the sound as one state, so sound off without mute
 /// cannot be stored.
@@ -336,7 +338,8 @@ impl Store {
                      file_size INTEGER,
                      color INTEGER NOT NULL DEFAULT 0,
                      mentions BLOB,
-                     say_id BLOB NOT NULL
+                     say_id BLOB NOT NULL,
+                     bot INTEGER NOT NULL DEFAULT 0
                  ) STRICT;
                  {READ}
                  PRAGMA user_version = {VERSION};
@@ -423,7 +426,7 @@ impl Store {
         let columns = "server, channel, id, author, name, at, text, delivery, seq, image, thumb,
              width, height, file, file_name, file_size, color";
         let sql = format!(
-            "SELECT {columns}, mentions, say_id FROM message ORDER BY server, channel, at, id"
+            "SELECT {columns}, mentions, say_id, bot FROM message ORDER BY server, channel, at, id"
         );
         let lines = (self.db.prepare(&sql)?)
             .query_map([], |row| {
@@ -566,9 +569,9 @@ impl Store {
                 } => tx.execute(
                     "INSERT OR REPLACE INTO message (id, server, channel, author, name, at,
                          text, delivery, seq, image, thumb, width, height,
-                         file, file_name, file_size, color, mentions, say_id)
+                         file, file_name, file_size, color, mentions, say_id, bot)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19)",
+                         ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         line.id,
                         server.0,
@@ -588,7 +591,8 @@ impl Store {
                         line.file.as_ref().map(|f| f.size),
                         line.color.index(),
                         mentions_to(&line.mentions),
-                        line.say_id.0
+                        line.say_id.0,
+                        line.bot
                     ],
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
@@ -737,6 +741,7 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
         image: picture(row)?,
         file: file(row)?,
         delivery,
+        bot: row.get(19)?,
         live: false,
     })
 }
@@ -902,11 +907,13 @@ mod tests {
             image: Some(picture),
             file: None,
             delivery: Delivery::Sent,
+            bot: false,
             live: false,
         };
         let filed = Line {
             id: 2,
             mentions: Vec::new(),
+            bot: true,
             image: None,
             file: Some(ChatFile {
                 hash: Hash([3; 32]),
@@ -939,9 +946,10 @@ mod tests {
         assert_eq!(kept.next_line, 3);
     }
 
-    /// A schema 1 store, from before echo cancellation was a setting,
-    /// keeps its servers and settings, turns echo cancellation on, and
-    /// ends with a new store's columns.
+    /// A schema 1 store, from before echo cancellation was a setting and
+    /// before the bot mark, keeps its servers, settings and lines, turns
+    /// echo cancellation on, marks no line a bot's, and ends with a new
+    /// store's columns.
     #[test]
     fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
         let dir = tempfile::tempdir().unwrap();
@@ -952,25 +960,56 @@ mod tests {
             echo_cancel: false,
             ..Prefs::default()
         };
-        let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
+        let line = Line {
+            id: 1,
+            seq: Some(7),
+            say_id: SayId([7; 6]),
+            author: UserId([2; 32]),
+            name: "Bob".into(),
+            color: Color::new(4).unwrap(),
+            at: 1,
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            delivery: Delivery::Sent,
+            bot: false,
+            live: false,
+        };
+        let writes = [
+            Write::Server(saved(1)),
+            Write::Settings(prefs.clone()),
+            Write::Line {
+                server: saved(1).key,
+                channel: ChannelId(1),
+                line: line.clone(),
+            },
+        ];
         Store::open(&path).unwrap().write(&writes).unwrap();
-        let columns = |db: &Connection| -> Vec<(String, String, bool, Option<String>)> {
-            let mut info = db
-                .prepare("SELECT * FROM pragma_table_info('setting')")
-                .unwrap();
-            let rows = info.query_map([], |row| {
-                Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            });
-            rows.unwrap().map(Result::unwrap).collect()
+        type Columns = Vec<(String, String, bool, Option<String>)>;
+        let columns = |db: &Connection| -> [Columns; 2] {
+            ["setting", "message"].map(|table| {
+                let sql = format!("SELECT * FROM pragma_table_info('{table}')");
+                let mut info = db.prepare(&sql).unwrap();
+                let rows = info.query_map([], |row| {
+                    Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                });
+                rows.unwrap().map(Result::unwrap).collect()
+            })
         };
         let new = columns(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
-        file.execute_batch("ALTER TABLE setting DROP COLUMN echo_cancel; PRAGMA user_version = 1;")
-            .unwrap();
+        file.execute_batch(
+            "ALTER TABLE setting DROP COLUMN echo_cancel;
+             ALTER TABLE message DROP COLUMN bot;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
         drop(file);
 
         let kept = Store::open(&path).unwrap().load().unwrap();
         assert_eq!(kept.servers, [saved(1)]);
+        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
         let on = Prefs {
             echo_cancel: true,
             ..prefs
@@ -1078,6 +1117,7 @@ mod tests {
             image: None,
             file: None,
             delivery: Delivery::Sent,
+            bot: false,
             live: false,
         };
         let server = ServerKey([1; 32]);

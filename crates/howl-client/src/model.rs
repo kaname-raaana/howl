@@ -138,6 +138,8 @@ pub enum LinkEvent {
         server: ServerInfo,
         /// The server's build, from its hello.
         version: Version,
+        /// The session's wire revision: the older of the two ends'.
+        rev: u16,
     },
     Msg(ServerMsg),
     Rtt(Duration),
@@ -652,6 +654,22 @@ impl Model {
             Action::ListMembers(server) => self.list_request(server, ClientMsg::Members, true),
             Action::ListBans(server) => self.list_request(server, ClientMsg::Bans, false),
             Action::ListInvites(server) => self.list_request(server, ClientMsg::Invites, false),
+            Action::ListExtensions(server) => {
+                let Some(e) = entry(&mut self.servers, server) else {
+                    return;
+                };
+                e.lists.ask(&ClientMsg::Extensions);
+                if e.room.as_ref().is_some_and(RoomState::extensions) {
+                    self.send(server, ClientMsg::Extensions);
+                }
+            }
+            Action::CreateExtensionLink { server, request } => {
+                let e = self.servers.iter_mut().find(|e| e.saved.key == server);
+                let e = e.filter(|e| e.room.as_ref().is_some_and(RoomState::extensions));
+                if let Some(c) = e.and_then(|e| e.conn.session_mut()) {
+                    c.pending.extension_link(server, request, &mut self.fx);
+                }
+            }
             Action::RevokeInvite { server, token } => self.send(server, ClientMsg::Revoke(token)),
             Action::Admin { server, change } => {
                 let Some(e) = self.servers.iter().find(|e| e.saved.key == server) else {
@@ -773,9 +791,11 @@ impl Model {
                 users,
                 server,
                 version,
+                rev,
             } => {
                 let voices = &mut self.voices;
-                e.welcome(self.me, users, server, version, voices, now, &mut self.fx);
+                let fx = &mut self.fx;
+                e.welcome(self.me, users, server, version, rev, voices, now, fx);
                 if e.expire_later(now, self.next_notice) {
                     self.next_notice += 1;
                 }
@@ -1013,6 +1033,19 @@ impl Model {
                     });
                 }
             }
+            ServerMsg::Extensions(extensions) => self.fx.answer(Update::Extensions {
+                server: key,
+                extensions,
+            }),
+            ServerMsg::ExtensionLink { token, addr, .. } => {
+                if let Some(request) = s.pending.link_answered() {
+                    self.fx.answer(Update::ExtensionLink {
+                        server: key,
+                        request,
+                        link: Ok(invite(saved, Some(token), addr)),
+                    });
+                }
+            }
             ServerMsg::InviteDenied(denied) => {
                 let mine = room.me().user.clone();
                 if let Some(request) = s.pending.answered() {
@@ -1041,6 +1074,19 @@ impl Model {
                     _ => None,
                 };
                 let own_state = matches!(msg, ServerMsg::State { id: who, .. } if who == me);
+                // The server refuses an extension link with a plain
+                // `Denied`, in its turn; no other request of a session
+                // hears `TooManyInvites`, and one that heard `NotAdmin`
+                // would hear it too.
+                if let ServerMsg::Denied(denied @ (Denied::TooManyInvites | Denied::NotAdmin)) = msg
+                    && let Some(request) = s.pending.link_answered()
+                {
+                    self.fx.answer(Update::ExtensionLink {
+                        server: key,
+                        request,
+                        link: Err(denied),
+                    });
+                }
                 noticed = room.on_msg(key, msg, lists, &mut self.voices, id, now, &mut self.fx);
                 // The token saved for a `Redeem` did its work.
                 if own_admin == Some(true) && saved.invite.take().is_some() {
@@ -1065,8 +1111,6 @@ impl Model {
             | ServerMsg::Online(_)
             | ServerMsg::Pong
             | ServerMsg::Closed(_) => {}
-            // The client keeps no extension list yet.
-            ServerMsg::Extensions(_) | ServerMsg::ExtensionLink { .. } => {}
             msg @ (ServerMsg::ShareStarted(_)
             | ServerMsg::ShareChanged { .. }
             | ServerMsg::ShareEnded { .. }
@@ -1743,6 +1787,7 @@ fn asks(action: &Action) -> Option<ServerKey> {
     match action {
         Action::CreateInvite { server, .. }
         | Action::RevokeInvite { server, .. }
+        | Action::CreateExtensionLink { server, .. }
         | Action::Admin { server, .. } => Some(*server),
         _ => None,
     }

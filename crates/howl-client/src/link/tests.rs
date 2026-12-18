@@ -507,6 +507,18 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         at: 0,
     };
     let v4 = howl_proto::BanTarget::ip([10, 0, 0, 1].into());
+    let extension = |n: u8, name: &str, version: &str| howl_proto::ExtensionInfo {
+        id: UserId([n; 32]),
+        name: name.into(),
+        avatar: None,
+        version: version.into(),
+        wants: howl_proto::Scopes::ALL,
+        grant: howl_proto::Scopes::NONE,
+        enabled: true,
+        online: false,
+        by: None,
+        at: 0,
+    };
     let bad = [
         ServerMsg::Moved {
             id: me,
@@ -659,6 +671,21 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         ),
         ServerMsg::Bans(vec![ban(v4, "Ann"), ban(v4, "Bob")]),
         ServerMsg::Bans(vec![ban(v4, " bad")]),
+        // Extension lists too long, with an id twice, or with a bad name
+        // or version.
+        ServerMsg::Extensions(
+            (0..=howl_proto::MAX_EXTENSIONS as u8)
+                .map(|n| extension(n, "Dice", "1.0"))
+                .collect(),
+        ),
+        ServerMsg::Extensions(vec![extension(5, "Dice", "1.0"), extension(5, "Echo", "")]),
+        ServerMsg::Extensions(vec![extension(5, " bad", "1.0")]),
+        ServerMsg::Extensions(vec![extension(5, "Dice", " 1.0")]),
+        ServerMsg::ExtensionLink {
+            token: howl_proto::Token([1; 16]),
+            expires: 0,
+            addr: Some("not-an-addr".into()),
+        },
         lane(me, 1),
         lane(UserId([1; 32]), 9),
     ];
@@ -701,6 +728,11 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
     let (_handle, mut events, _link, _voice) =
         log_in_with(std::slice::from_ref(&valid_members)).await;
     assert!(matches!(next(&mut events).await, Some(LinkEvent::Msg(m)) if m == valid_members));
+    // One the operator granted has no version until its runner connects.
+    let extensions =
+        ServerMsg::Extensions(vec![extension(5, "Dice", "1.0"), extension(6, "Echo", "")]);
+    let (_handle, mut events, _link, _voice) = log_in_with(std::slice::from_ref(&extensions)).await;
+    assert!(matches!(next(&mut events).await, Some(LinkEvent::Msg(m)) if m == extensions));
 
     // The Welcome lists this user once, everyone in a channel with a
     // valid name, and a valid server name.

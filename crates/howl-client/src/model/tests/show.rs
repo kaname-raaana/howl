@@ -21,6 +21,8 @@ fn a_step_reports_only_the_blocks_that_changed() {
                 | Update::Added { .. }
                 | Update::Bans { .. }
                 | Update::Invites { .. }
+                | Update::Extensions { .. }
+                | Update::ExtensionLink { .. }
                 | Update::BadImage(_)
                 | Update::Fetched { .. }
                 | Update::Stats { .. } => "answer",

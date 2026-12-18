@@ -33,6 +33,8 @@ pub struct Line {
     pub image: Option<Picture>,
     pub file: Option<ChatFile>,
     pub delivery: Delivery,
+    /// An extension's program said it, as `Chat::bot`.
+    pub bot: bool,
     /// News to this run: it came as `ServerMsg::Chat`, or in a `History`
     /// that caught up after the link dropped; not in the first `History` of
     /// a channel, a page, or from disk.

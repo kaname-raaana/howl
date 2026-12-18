@@ -42,6 +42,7 @@ fn an_avatar_goes_with_each_login_and_up_once_the_server_lacks_it() {
             ..ServerInfo::default()
         },
         version: VERSION,
+        rev: WIRE_REV,
     };
     let out = t.event(B, b, welcome);
     assert!(
