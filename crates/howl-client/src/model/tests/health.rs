@@ -1,26 +1,46 @@
 use howl_proto::PING_INTERVAL;
 
 use super::*;
-use crate::view::{LINK_HISTORY, LinkSample};
+use crate::view::{LINK_HISTORY, LinkMark};
 
 fn rtts(t: &mut T) -> Vec<Option<u16>> {
-    t.room(A).link.iter().map(|s| s.rtt_ms).collect()
+    t.room(A).link.iter().map(|m| m.rtt_ms()).collect()
 }
 
 fn pong(t: &mut T, link: u64, ms: u64) {
     t.event(A, link, LinkEvent::Rtt(Duration::from_millis(ms)));
 }
 
-/// Each ping that returns adds its round trip, and the link keeps the
-/// last hour of them.
+/// Each `Pong`'s datagrams due and lost.
+fn losses(t: &mut T) -> Vec<(u32, u32)> {
+    (t.room(A).link.iter())
+        .filter_map(|m| match *m {
+            LinkMark::Pong { due, lost, .. } => Some((due, lost)),
+            LinkMark::Dropped { .. } => None,
+        })
+        .collect()
+}
+
+/// The server's datagrams `seqs` of this session, all from user 2.
+fn hear(t: &mut T, link: u64, seqs: impl IntoIterator<Item = u64>) {
+    for seq in seqs {
+        t.m.voice_in(A, link, seq, VoiceId(2));
+    }
+}
+
+/// Each ping that returns adds its round trip at the time it came, and
+/// the link keeps the newest `LINK_HISTORY` of them.
 #[test]
-fn each_ping_adds_its_round_trip_and_an_hour_stays() {
+fn each_ping_adds_its_round_trip_at_its_time() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     assert!(t.room(A).link.is_empty());
+    let before = now_ms();
     pong(&mut t, link, 28);
     pong(&mut t, link, 70_000);
     assert_eq!(rtts(&mut t), [Some(28), Some(u16::MAX)]);
+    let at: Vec<_> = t.room(A).link.iter().map(|m| m.at_ms()).collect();
+    assert!(at[0] >= before && at[0] <= at[1] && at[1] <= now_ms());
     for ms in 0..LINK_HISTORY as u64 {
         pong(&mut t, link, ms);
     }
@@ -29,11 +49,11 @@ fn each_ping_adds_its_round_trip_and_an_hour_stays() {
     assert_eq!((rtts[0], rtts[LINK_HISTORY - 1]), (Some(0), Some(359)));
 }
 
-/// A drop marks its interval and each one it lasts as down, so a short
-/// drop still shows as one reconnect; the next session's pings go on in
-/// the same history. Leaving the server clears it.
+/// A drop is one mark, however long it lasts: time passing while the
+/// link is down adds nothing, so the history keeps real time. The next
+/// session's pings go on in the same history. Leaving clears it.
 #[test]
-fn a_drop_marks_each_interval_it_lasts_and_leaving_clears_the_history() {
+fn a_drop_is_one_mark_and_leaving_clears_the_history() {
     let mut t = T::new();
     let link = t.online(A, vec![]);
     let came = t.room(A).online_ms.expect("online");
@@ -41,16 +61,16 @@ fn a_drop_marks_each_interval_it_lasts_and_leaving_clears_the_history() {
     pong(&mut t, link, 30);
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     assert_eq!(t.room(A).online_ms, None);
-    t.pass(PING_INTERVAL - Duration::from_millis(1));
+    t.pass(PING_INTERVAL * 3);
     assert_eq!(rtts(&mut t), [Some(30), None]);
-    t.pass(Duration::from_millis(1) + PING_INTERVAL);
-    assert_eq!(rtts(&mut t), [Some(30), None, None, None]);
     t.act(Action::Connect(A));
     let link = t.link(A);
     t.event(A, link, welcome(vec!["Lobby".into()], vec![]));
     pong(&mut t, link, 40);
     t.pass(PING_INTERVAL * 3);
-    assert_eq!(rtts(&mut t), [Some(30), None, None, None, Some(40)]);
+    assert_eq!(rtts(&mut t), [Some(30), None, Some(40)]);
+    let at: Vec<_> = t.room(A).link.iter().map(|m| m.at_ms()).collect();
+    assert!(at.is_sorted(), "{at:?}");
     t.act(Action::Disconnect(A));
     let link = t.online(A, vec![]);
     pong(&mut t, link, 50);
@@ -71,51 +91,67 @@ fn a_first_connection_that_fails_marks_nothing() {
     assert_eq!(rtts(&mut t), [Some(40)]);
 }
 
-/// The loss of a ping's interval: frames of a speaker that never came, of
-/// those due. A short jump in the numbers is loss, a long one a pause in
-/// their speech, and a frame that comes late was not lost.
+/// The server numbers each datagram it sends this session, so a pause
+/// in a speaker's voice skips no number: no loss, however long the pause.
 #[test]
-fn the_loss_counts_the_frames_that_never_came() {
-    let mut t = T::new();
-    let link = t.online(A, vec![user(2, 1), user(3, 1)]);
-    let hear = |t: &mut T, voice: u32, frames: &[u32]| {
-        for &frame in frames {
-            t.m.voice_in(A, link, VoiceId(voice), frame).unwrap();
-        }
-    };
-    pong(&mut t, link, 20);
-    // 2 lost of 20 due.
-    hear(&mut t, 2, &[100, 101, 103, 104, 106, 107, 108, 109, 110]);
-    hear(
-        &mut t,
-        3,
-        &(u32::MAX - 2..=u32::MAX).chain(0..6).collect::<Vec<_>>(),
-    );
-    pong(&mut t, link, 20);
-    // A pause of 10 frames, 123 late, 126 never, and a copy: 1 of 10.
-    hear(
-        &mut t,
-        2,
-        &[121, 122, 124, 125, 123, 127, 128, 129, 130, 130],
-    );
-    pong(&mut t, link, 20);
-    let loss: Vec<_> = t.room(A).link.iter().map(|s| s.loss_permille).collect();
-    assert_eq!(loss, [None, Some(100), Some(100)]);
-}
-
-/// A voice of no one in the room counts for nothing.
-#[test]
-fn only_the_voice_of_others_in_the_room_counts() {
+fn a_pause_in_speech_is_no_loss() {
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
-    assert_eq!(t.m.voice_in(A, link, VoiceId(9), 1), None);
-    assert_eq!(t.m.voice_in(A, link, VoiceId(9), 5), None);
+    // Per interval 10 frames, a pause of 400, 420 or 440 ms, 10 frames:
+    // the server numbers the 20 it sent one after the other.
+    for from in [0, 20, 40] {
+        hear(&mut t, link, from..from + 20);
+        pong(&mut t, link, 20);
+    }
+    assert_eq!(losses(&mut t), [(20, 0); 3]);
+}
+
+/// Every number skipped is a datagram lost, however many in a row: 4 in
+/// a row of 50 is 4 of 50, 8 %.
+#[test]
+fn a_run_of_loss_counts_in_full() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    hear(&mut t, link, (0..50).filter(|s| !(20..24).contains(s)));
     pong(&mut t, link, 20);
-    assert_eq!(
-        *t.room(A).link,
-        [LinkSample {
-            rtt_ms: Some(20),
-            loss_permille: None
-        }]
-    );
+    // A session's first datagram heard may come after some lost.
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    t.act(Action::Connect(A));
+    let link = t.link(A);
+    t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
+    hear(&mut t, link, 5..10);
+    pong(&mut t, link, 20);
+    assert_eq!(losses(&mut t), [(50, 4), (10, 5)]);
+}
+
+/// A datagram that comes late corrects the interval its gap counted in,
+/// not the one it came in; one too late stays lost.
+#[test]
+fn a_late_datagram_corrects_its_own_interval() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1), user(3, 1)]);
+    hear(&mut t, link, [0, 2]);
+    pong(&mut t, link, 20);
+    hear(&mut t, link, [3, 5, 1]);
+    pong(&mut t, link, 20);
+    assert_eq!(losses(&mut t), [(3, 0), (3, 1)]);
+    hear(&mut t, link, [6, 8, 7]);
+    pong(&mut t, link, 20);
+    assert_eq!(losses(&mut t)[2], (3, 0), "late within its own interval");
+    hear(&mut t, link, [300, 9]);
+    pong(&mut t, link, 20);
+    assert_eq!(losses(&mut t)[3], (292, 291), "9 came over 128 behind");
+}
+
+/// Every datagram the server sent counts, whoever spoke, but only on the
+/// session's own link.
+#[test]
+fn every_datagram_of_the_session_counts_and_no_other() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    assert_eq!(t.m.voice_in(A, link, 0, VoiceId(9)), None);
+    assert!(t.m.voice_in(A, link, 1, VoiceId(2)).is_some());
+    assert_eq!(t.m.voice_in(A, link + 1, 5, VoiceId(2)), None);
+    pong(&mut t, link, 20);
+    assert_eq!(losses(&mut t), [(2, 0)]);
 }

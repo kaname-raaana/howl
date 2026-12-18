@@ -642,8 +642,8 @@ async fn run(
             }
             Some((server, link, from)) = from_links.recv() => match from {
                 FromLink::Event(event) => model.on_link(server, link, *event, Instant::now()),
-                FromLink::Voice { speaker, frame, packet } => {
-                    if let Some(speaker) = model.voice_in(server, link, speaker, frame) {
+                FromLink::Voice { seq, speaker, frame, packet } => {
+                    if let Some(speaker) = model.voice_in(server, link, seq, speaker) {
                         media.deliver(speaker, frame, &packet);
                     }
                 }

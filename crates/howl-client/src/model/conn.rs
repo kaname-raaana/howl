@@ -402,7 +402,7 @@ impl Entry {
             _ => Tries::default().failed(),
         };
         if self.conn.session().is_some() {
-            self.health.dropped(now);
+            self.health.dropped(now_ms());
             self.device_until = Some(now + DEVICE_HOLD);
             let until = now + ASKED_HOLD;
             let asked = Vec::new();

@@ -50,14 +50,16 @@ pub struct LinkChart {
     loss_bottom: f32,
     /// Each point's place on the curve while the link was up.
     places: Vec<Option<(f32, f32)>>,
-    /// The latency grid, every 100 ms, and the loss bars' baseline.
+    /// The latency grid, every `LinkTrend::grid_ms`, and the loss bars'
+    /// baseline.
     pub grid: Vec<f32>,
     /// The dashed lines where latency and loss turn poor.
     pub poor_y: f32,
     pub loss_poor_y: f32,
     /// The curve, one piece per run of points the link was up.
     pub curves: Vec<Curve>,
-    /// Where the link was down, from x to x.
+    /// Where the link was down, from x to x: at least a point wide, so a
+    /// drop of a second shows.
     pub gaps: Vec<(f32, f32)>,
     pub bars: Vec<Bar>,
     /// The newest point, while the link is up.
@@ -133,10 +135,13 @@ impl LinkChart {
         let (left, right, top, bottom) = (AXIS, width - NET_HALO * HALO_TO, TOP, plot);
         let loss_top = plot + LOSS_GAP;
         let loss_bottom = loss_top + NET_LOSS;
-        let n = trend.points.len();
-        let x = |i: usize| left + i as f32 / (n.max(2) - 1) as f32 * (right - left);
-        let ceiling = trend.ceiling_ms as f32;
-        let y = |ms: u32| top + (1.0 - ms as f32 / ceiling) * (bottom - top);
+        let n = trend.points.len().max(1);
+        // Each point owns an even slot: its dot, its bar and the pointer
+        // over it share the slot's middle.
+        let slot = (right - left) / n as f32;
+        let x = |i: usize| left + (i as f32 + 0.5) * slot;
+        let ceiling = trend.ceiling_ms;
+        let y = |ms: u32| top + (1.0 - ms.min(ceiling) as f32 / ceiling as f32) * (bottom - top);
         let loss_ceiling = trend.loss_ceiling_permille as f32;
         let loss_y = |p: u32| loss_bottom - p as f32 / loss_ceiling * NET_LOSS;
 
@@ -148,24 +153,31 @@ impl LinkChart {
             .filter(|run| !run.is_empty())
             .map(|run| monotone(&run.iter().flatten().copied().collect::<Vec<_>>()))
             .collect();
-        let gaps: Vec<(f32, f32)> = (trend.gaps().into_iter())
-            .map(|g| (x(g.start.saturating_sub(1)), x(g.end.min(n - 1))))
+        let step = trend.span.step_ms();
+        let at = |ms: u64| ms.saturating_sub(trend.start_ms) as f32 / step as f32;
+        let gaps: Vec<(f32, f32)> = (trend.downs.iter())
+            .map(|d| {
+                let (from, to) = (at(d.start), at(d.end));
+                let middle = ((from + to) / 2.0).clamp(0.5, n as f32 - 0.5);
+                let (from, to) = (from.min(middle - 0.5), to.max(middle + 0.5));
+                (left + from * slot, left + to * slot)
+            })
             .collect();
-        let slot = (right - left) / n as f32;
         let bar = (slot - BAR_GAP).max(BAR_MIN);
         let bars = (trend.points.iter().enumerate())
             .filter_map(|(i, p)| {
                 let loss = p.loss_permille().filter(|l| *l > 0)?;
                 let top = loss_y(loss);
                 (loss_bottom - top >= BAR_MIN).then_some(Bar {
-                    x: left + i as f32 * slot + (slot - bar) / 2.0,
+                    x: x(i) - bar / 2.0,
                     width: bar,
                     top,
                     poor: poor_loss(loss),
                 })
             })
             .collect();
-        let end = (trend.points.last().and_then(|p| p.rtt_ms())).map(|ms| Dot {
+        let up = trend.now_ms.is_some();
+        let end = (trend.points.last().and_then(|p| p.rtt_ms()).filter(|_| up)).map(|ms| Dot {
             x: x(n - 1),
             y: y(ms),
             poor: poor_latency(ms),
@@ -178,8 +190,8 @@ impl LinkChart {
             align,
             kind,
         };
-        let mut labels: Vec<Label> = (0..=trend.ceiling_ms)
-            .step_by(100)
+        let lines = || (0..=trend.ceiling_ms).step_by(trend.grid_ms as usize);
+        let mut labels: Vec<Label> = lines()
             .map(|ms| {
                 let at = y(ms);
                 label(
@@ -256,11 +268,7 @@ impl LinkChart {
             top,
             bottom,
             loss_bottom,
-            grid: (0..=trend.ceiling_ms)
-                .step_by(100)
-                .map(y)
-                .chain([loss_bottom])
-                .collect(),
+            grid: lines().map(y).chain([loss_bottom]).collect(),
             poor_y: y(GOOD_LATENCY_MS),
             loss_poor_y: loss_y(GOOD_LOSS_PERMILLE),
             places,
@@ -273,17 +281,19 @@ impl LinkChart {
         }
     }
 
-    /// The point nearest to `x`.
+    fn slot(&self) -> f32 {
+        (self.right - self.left) / self.places.len().max(1) as f32
+    }
+
+    /// The point whose slot holds `x`.
     pub fn index_at(&self, x: f32) -> usize {
         let last = self.places.len().saturating_sub(1);
-        let k = ((x - self.left) / (self.right - self.left)).clamp(0.0, 1.0);
-        (k * last as f32).round() as usize
+        (((x - self.left) / self.slot()).max(0.0) as usize).min(last)
     }
 
     pub fn hover(&self, index: usize) -> Hover {
-        let last = self.places.len().saturating_sub(1).max(1);
-        let index = index.min(last);
-        let x = self.left + index as f32 / last as f32 * (self.right - self.left);
+        let index = index.min(self.places.len().saturating_sub(1));
+        let x = self.left + (index as f32 + 0.5) * self.slot();
         let dot = self.places.get(index).copied().flatten().map(|(x, y)| Dot {
             x,
             y,
@@ -574,25 +584,50 @@ fn monotone(points: &[(f32, f32)]) -> Curve {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::LinkSample;
+    use howl_client::LinkMark;
     use nsh_core::canvas::CanvasOp;
 
     use super::*;
 
-    fn up(rtt: u16, loss: Option<u16>) -> LinkSample {
-        LinkSample {
-            rtt_ms: Some(rtt),
-            loss_permille: loss,
+    /// Some time by this device's clock.
+    const T0: u64 = 1_765_000_000_000;
+
+    /// A round trip `s` seconds after `T0`, with the voice due and lost.
+    fn pong(s: u64, rtt_ms: u16, due: u32, lost: u32) -> LinkMark {
+        LinkMark::Pong {
+            at_ms: T0 + s * 1000,
+            rtt_ms,
+            due,
+            lost,
         }
     }
 
-    const DOWN: LinkSample = LinkSample {
-        rtt_ms: None,
-        loss_permille: None,
-    };
+    fn dropped(s: u64) -> LinkMark {
+        LinkMark::Dropped {
+            at_ms: T0 + s * 1000,
+        }
+    }
 
-    fn chart(samples: &[LinkSample]) -> LinkChart {
-        LinkChart::of(&LinkTrend::of(samples, Span::TenMinutes), 328.0, 120.0)
+    /// A ping every 10 s from `T0`, each with the round trip and the
+    /// voice lost of 1000 due, per thousand.
+    fn pings(each: impl IntoIterator<Item = (u16, u32)>) -> Vec<LinkMark> {
+        (each.into_iter().enumerate())
+            .map(|(i, (rtt_ms, lost))| pong(i as u64 * 10, rtt_ms, 1000, lost))
+            .collect()
+    }
+
+    fn rtts(each: &[u16]) -> Vec<LinkMark> {
+        pings(each.iter().map(|ms| (*ms, 0)))
+    }
+
+    /// The chart of `marks` in `span`, as the newest of them came.
+    fn chart_of(marks: &[LinkMark], span: Span) -> LinkChart {
+        let now = marks.last().map_or(T0, |m| m.at_ms());
+        LinkChart::of(&LinkTrend::of(marks, span, now), 328.0, 120.0)
+    }
+
+    fn chart(marks: &[LinkMark]) -> LinkChart {
+        chart_of(marks, Span::TenMinutes)
     }
 
     fn texts(c: &LinkChart) -> Vec<&str> {
@@ -601,22 +636,21 @@ mod tests {
 
     #[test]
     fn a_gap_splits_the_line_and_makes_one_labelled_band() {
-        let mut samples = vec![up(30, None); 60];
-        samples[40..44].fill(DOWN);
-        let c = chart(&samples);
+        let mut marks = rtts(&[30; 60]);
+        marks.drain(40..44);
+        marks.insert(40, dropped(395));
+        let c = chart(&marks);
         assert_eq!(c.curves.len(), 2);
         assert_eq!(c.curves[0].segments.len(), 39, "40 points");
         assert_eq!(c.curves[1].segments.len(), 15, "16 points");
         let [(from, to)] = c.gaps[..] else {
             panic!("one band: {:?}", c.gaps)
         };
-        let before = c.curves[0].segments[38][2].0;
-        let after = c.curves[1].start.0;
-        assert_eq!(
-            (from, to),
-            (before, after),
-            "from the last point up to the next"
-        );
+        let slot = (c.right - c.left) / 60.0;
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(from, c.left + 40.0 * slot), "from the drop at 395 s");
+        assert!(near(to, c.curves[1].start.0), "to the next round trip");
+        assert!(c.curves[0].segments[38][2].0 < from);
         let band = (c.labels.iter())
             .filter(|l| l.text == "重连")
             .map(|l| l.x)
@@ -624,34 +658,56 @@ mod tests {
         assert_eq!(band, [(from + to) / 2.0]);
     }
 
+    /// A drop of 2 s still shows as a band a point wide.
+    #[test]
+    fn a_short_drop_is_a_band_a_point_wide() {
+        let mut marks = rtts(&[30; 20]);
+        marks.extend([dropped(191), pong(193, 30, 0, 0), pong(203, 30, 0, 0)]);
+        let c = chart(&marks);
+        let [(from, to)] = c.gaps[..] else {
+            panic!("one band: {:?}", c.gaps)
+        };
+        let slot = (c.right - c.left) / 60.0;
+        assert!((to - from - slot).abs() < 0.01, "{from}..{to}");
+    }
+
+    /// While the link is down there is no end dot, and the band reaches the
+    /// right, now, in the hour as in the 10 minutes.
     #[test]
     fn a_link_down_now_has_a_band_to_the_end_and_no_end_dot() {
-        let mut samples = vec![up(30, None); 60];
-        samples[58..].fill(DOWN);
-        let c = chart(&samples);
-        assert_eq!(c.gaps.len(), 1);
-        assert_eq!(c.gaps[0].1, c.right);
-        assert_eq!(c.end, None);
-        assert_eq!(chart(&samples[..58]).end.map(|d| d.poor), Some(false));
+        let mut marks = rtts(&[28; 60]);
+        marks.push(dropped(595));
+        for span in [Span::TenMinutes, Span::Hour] {
+            let trend = LinkTrend::of(&marks, span, T0 + 600_000);
+            let c = LinkChart::of(&trend, 328.0, 120.0);
+            assert_eq!(c.end, None, "{span:?}");
+            assert_eq!(c.gaps.len(), 1, "{span:?}");
+            assert_eq!(c.gaps[0].1, c.right, "{span:?}");
+        }
+        let up = chart(&marks[..60]);
+        assert_eq!(up.end.map(|d| d.poor), Some(false));
+        assert!(up.gaps.is_empty());
     }
 
     #[test]
     fn the_time_before_history_draws_nothing() {
-        let c = chart(&[up(30, Some(10)), up(40, Some(10))]);
+        let c = chart(&pings([(30, 10), (40, 10)]));
         assert_eq!(c.curves.len(), 1);
         assert!(c.gaps.is_empty());
         assert_eq!(c.bars.len(), 2);
-        assert_eq!(c.end.map(|d| d.x), Some(c.right), "the newest at the right");
+        let slot = (c.right - c.left) / 60.0;
+        assert_eq!(
+            c.end.map(|d| d.x),
+            Some(c.right - slot / 2.0),
+            "the newest in the last slot"
+        );
     }
 
     #[test]
     fn loss_over_5_percent_is_a_poor_bar_and_none_is_no_bar() {
-        let c = chart(&[
-            up(30, Some(50)),
-            up(30, Some(51)),
-            up(30, Some(0)),
-            up(30, None),
-        ]);
+        let mut marks = pings([(30, 50), (30, 51), (30, 0)]);
+        marks.push(pong(30, 30, 0, 0));
+        let c = chart(&marks);
         assert_eq!(
             c.bars.iter().map(|b| b.poor).collect::<Vec<_>>(),
             [false, true]
@@ -666,8 +722,8 @@ mod tests {
 
     #[test]
     fn the_150_ms_line_sits_where_150_falls_on_the_scale() {
-        let low = chart(&[up(30, None)]);
-        let high = chart(&[up(300, None)]);
+        let low = chart(&rtts(&[30]));
+        let high = chart(&rtts(&[300]));
         let at = |ms: f32, ceiling: f32| TOP + (1.0 - ms / ceiling) * (120.0 - TOP);
         assert_eq!(low.poor_y, at(150.0, 200.0));
         assert_eq!(high.poor_y, at(150.0, 300.0));
@@ -679,39 +735,78 @@ mod tests {
         assert!(!texts(&low).contains(&"300"));
     }
 
+    /// One ping of 3 s or 10 s leaves the grid readable: at most 6 lines,
+    /// each further apart than a label is tall, and the slow point at the
+    /// top.
+    #[test]
+    fn a_slow_ping_keeps_the_grid_readable() {
+        for slow in [3000, 10_000] {
+            for (width, plot) in [(328.0, 120.0), (300.0, 130.0)] {
+                let marks = rtts(&[30, slow, 30]);
+                let trend = LinkTrend::of(&marks, Span::TenMinutes, T0 + 20_000);
+                let c = LinkChart::of(&trend, width, plot);
+                let lines = &c.grid[..c.grid.len() - 1];
+                assert!(lines.len() <= 6, "{slow}: {} lines", lines.len());
+                let apart = (lines.windows(2))
+                    .map(|w| w[0] - w[1])
+                    .fold(f32::MAX, f32::min);
+                assert!(apart > FONT_NET_AXIS.line, "{slow}: {apart} apart");
+                let ticks = ["0", "200", "400", "600", "800", "1000"];
+                assert_eq!(texts(&c)[..lines.len()], ticks);
+                let top = c.places[58].map(|(_, y)| y);
+                assert_eq!(top, Some(c.top), "{slow} at the top");
+                assert_eq!(trend.tip(58, T0 + 20_000).value, format!("{slow} ms"));
+            }
+        }
+    }
+
     #[test]
     fn the_x_labels_follow_the_span() {
-        let ten = chart(&[up(30, None)]);
+        let ten = chart(&rtts(&[30]));
         fn x(c: &LinkChart) -> Vec<&str> {
             let all = texts(c);
             all[all.len() - 3..].to_vec()
         }
         assert_eq!(x(&ten), ["10 分钟前", "5 分钟前", "现在"]);
-        let hour = LinkChart::of(&LinkTrend::of(&[up(30, None)], Span::Hour), 328.0, 120.0);
+        let hour = chart_of(&rtts(&[30]), Span::Hour);
         assert_eq!(x(&hour), ["1 小时前", "30 分钟前", "现在"]);
     }
 
+    /// The pointer over a loss bar reads that bar's point, at every x it
+    /// covers, at the desktop's width and a phone's.
     #[test]
-    fn hover_finds_the_nearest_point_and_keeps_the_tip_inside() {
-        let mut samples = vec![up(30, None); 60];
-        samples[30] = DOWN;
-        let c = chart(&samples);
-        assert_eq!(c.index_at(0.0), 0);
-        assert_eq!(c.index_at(c.width + 50.0), 59);
-        let step = (c.right - c.left) / 59.0;
-        assert_eq!(c.index_at(c.left + step * 10.4), 10);
-        assert_eq!(c.index_at(c.left + step * 10.6), 11);
-        let h = c.hover(10);
-        assert_eq!(h.x, c.left + step * 10.0);
-        assert!(h.dot.is_some());
-        assert_eq!(c.hover(30).dot, None, "no dot where the link was down");
-        assert_eq!(c.hover(0).tip_x, 0.0);
-        assert_eq!(c.hover(59).tip_x, c.width - NET_TIP_WIDTH);
+    fn hover_reads_the_point_under_the_pointer() {
+        let marks = pings((0..60).map(|i| (30, 10 + i)));
+        for width in [331.2, 328.0, 300.0] {
+            let trend = LinkTrend::of(&marks, Span::TenMinutes, T0 + 590_000);
+            let c = LinkChart::of(&trend, width, 120.0);
+            assert_eq!(c.bars.len(), 60);
+            for (i, bar) in c.bars.iter().enumerate() {
+                for k in 0..=10 {
+                    let x = bar.x + bar.width * k as f32 / 10.0;
+                    assert_eq!(c.index_at(x), i, "{width}: x {x} over bar {i}");
+                }
+                let h = c.hover(i);
+                assert!((h.x - (bar.x + bar.width / 2.0)).abs() < 0.01);
+                assert_eq!(h.dot.map(|d| d.x), Some(h.x));
+            }
+            assert_eq!(c.index_at(0.0), 0);
+            assert_eq!(c.index_at(c.width + 50.0), 59);
+            assert_eq!(c.hover(0).tip_x, 0.0);
+            assert_eq!(c.hover(59).tip_x, c.width - NET_TIP_WIDTH);
+        }
+        let mut gap = rtts(&[30; 60]);
+        gap.remove(30);
+        assert_eq!(
+            chart(&gap).hover(30).dot,
+            None,
+            "no dot where no round trip"
+        );
     }
 
     #[test]
     fn the_curve_never_bumps_past_its_points() {
-        let c = chart(&[up(20, None), up(80, None), up(90, None), up(30, None)]);
+        let c = chart(&rtts(&[20, 80, 90, 30]));
         let curve = &c.curves[0];
         let mut from = curve.start;
         for [a, b, to] in &curve.segments {
@@ -726,7 +821,9 @@ mod tests {
 
     #[test]
     fn the_chart_is_spoken_as_its_numbers() {
-        let c = chart(&[up(20, Some(10)), DOWN, up(40, Some(6))]);
+        let mut marks = pings([(20, 10), (40, 6)]);
+        marks.insert(1, dropped(5));
+        let c = chart(&marks);
         assert_eq!(
             c.summary,
             "近期：平均延迟 30 ms，最高 40 ms，平均丢包 0.8%，重连 1 次"
@@ -738,10 +835,12 @@ mod tests {
     #[test]
     fn the_canvas_draws_every_label() {
         let p = crate::theme::Theme::Light.palette();
-        let mut samples = vec![up(30, Some(10)); 30];
-        samples[10..13].fill(DOWN);
-        samples.push(up(260, Some(80)));
-        for c in [chart(&samples), chart(&[]), chart(&[DOWN; 5])] {
+        let mut marks = pings([(30, 10); 30]);
+        marks.drain(10..13);
+        marks.insert(10, dropped(95));
+        marks.push(pong(300, 260, 1000, 80));
+        let down = [dropped(0)];
+        for c in [chart(&marks), chart(&[]), chart(&down)] {
             for hover in [None, Some(0), Some(11), Some(59)] {
                 let drawing = c.painter(&p, hover, p.surface_popover, None).finish();
                 let drawn: Vec<&str> = (drawing.ops.iter())

@@ -53,10 +53,10 @@ fn panel(state: State, key: ServerKey) -> impl IntoElement {
     let link = move || server.with(|s| s.as_ref().map_or(Link::Off, Link::of));
     let span = signal(Span::TenMinutes);
     let trend = computed(move || {
-        let span = span.get();
+        let (span, now) = (span.get(), state.live.now.get());
         server.with(|s| {
-            let samples = s.as_ref().and_then(|s| s.room.as_ref());
-            LinkTrend::of(samples.map_or(&[][..], |r| &r.link), span)
+            let room = s.as_ref().and_then(|s| s.room.as_ref());
+            LinkTrend::of(room.map_or(&[][..], |r| &r.link), span, now)
         })
     });
     let width = signal(0.0_f32);

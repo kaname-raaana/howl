@@ -27,13 +27,13 @@ pub fn popover(state: State) -> View {
     let server = computed(move || state.live.call().map(|s| state.live.shown(s)));
     let span = signal(Span::TenMinutes);
     let trend = computed(move || {
-        let span = span.get();
+        let (span, now) = (span.get(), state.live.now.get());
         server.with(|s| {
             let link = s
                 .as_ref()
                 .and_then(|s| s.room.as_ref())
                 .map(|r| r.link.clone());
-            LinkTrend::of(link.as_deref().unwrap_or_default(), span)
+            LinkTrend::of(link.as_deref().unwrap_or_default(), span, now)
         })
     });
     let signal = move || server.with(|s| s.as_ref().map_or(scene::Signal::Off, scene::Signal::of));

@@ -789,7 +789,7 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()?.rtt_ms) {
+            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()?.rtt_ms()) {
                 Some(ms) if u32::from(ms) <= GOOD_LATENCY_MS => Signal::Good(ms.into()),
                 Some(ms) => Signal::Poor(ms.into()),
                 None => Signal::Measuring,
@@ -1881,12 +1881,15 @@ mod tests {
     fn the_signal_names_each_connection_state_and_the_latency() {
         let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
         assert_eq!(Signal::of(&s).label(), "延迟测量中");
-        let pinged = |s: &mut Server, rtt_ms| {
-            let sample = howl_client::LinkSample {
+        let dropped = howl_client::LinkMark::Dropped { at_ms: 0 };
+        let pinged = |s: &mut Server, rtt_ms: Option<u16>| {
+            let mark = rtt_ms.map_or(dropped, |rtt_ms| howl_client::LinkMark::Pong {
+                at_ms: 1,
                 rtt_ms,
-                loss_permille: None,
-            };
-            s.room.as_mut().unwrap().link = [Default::default(), sample].into();
+                due: 0,
+                lost: 0,
+            });
+            s.room.as_mut().unwrap().link = [dropped, mark].into();
         };
         pinged(&mut s, Some(0));
         assert_eq!(Signal::of(&s).label(), "延迟 0 ms");

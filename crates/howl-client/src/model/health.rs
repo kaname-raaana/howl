@@ -1,129 +1,108 @@
 //! A server's link over the last hour: each ping's round trip, the voice
-//! that never came, and the intervals it was down.
+//! the server sent this device that never came, and each drop.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
-use howl_proto::{PING_INTERVAL, VoiceId};
-use tokio::time::Instant;
+use crate::view::{LINK_HISTORY, LinkMark};
 
-use crate::view::{LINK_HISTORY, LinkSample};
-
-/// The longest jump in a speaker's frame numbers that counts as lost
-/// frames. A sender numbers each 20 ms frame, sent or not: its voice gate
-/// holds a pause back and, as it opens, sends the last 4 frames held, so a
-/// pause leaves a jump of any length. Up to 3 frames only a pause of 400
-/// to 440 ms after the gate's 300 ms hangover leaves one, while most
-/// losses on a path are that short.
-const LOST_RUN: u32 = 3;
+/// How far behind the newest datagram a late one still counts as heard:
+/// over 2 s of one speaker's voice. The server numbers the datagrams it
+/// sends each listener, so a number it skipped never went out.
+const REORDER: u64 = 128;
 
 #[derive(Default)]
 pub(super) struct Health {
-    samples: Arc<[LinkSample]>,
-    /// While the link is down after it was online: when the next interval
-    /// with no round trip ends.
-    down_until: Option<Instant>,
-    voices: HashMap<VoiceId, Heard>,
-    /// Packets heard and frames lost since the last sample.
-    heard: u32,
+    marks: Arc<[LinkMark]>,
+    /// The marks made so far, and so the number of the next one.
+    made: u64,
+    heard: Heard,
+}
+
+/// One session's voice datagrams since the last mark: the server numbers
+/// them from 0 each session.
+#[derive(Default)]
+struct Heard {
+    /// One past the newest number heard.
+    top: u64,
+    /// The numbers below `top`, within `REORDER` of it, not heard yet,
+    /// each with the number of the mark its loss counts toward, so one
+    /// that comes late corrects that mark.
+    missing: VecDeque<(u64, u64)>,
+    due: u32,
     lost: u32,
 }
 
-/// One speaker's frames as they came.
-struct Heard {
-    newest: u32,
-    /// Bit `i`: frame `newest - 1 - i` counted as lost, so one that comes
-    /// late counts as heard after all.
-    missing: u64,
-}
-
 impl Health {
-    pub(super) fn samples(&self) -> Arc<[LinkSample]> {
-        self.samples.clone()
+    pub(super) fn marks(&self) -> Arc<[LinkMark]> {
+        self.marks.clone()
     }
 
-    /// A session came online: the voices it hears are new.
+    /// A session came online: its datagrams are numbered anew.
     pub(super) fn online(&mut self) {
-        self.down_until = None;
-        self.voices.clear();
+        self.heard = Heard::default();
     }
 
-    /// A ping came back after `rtt`.
-    pub(super) fn pong(&mut self, rtt_ms: u128) {
-        let total = self.heard + self.lost;
-        let loss = (total > 0).then(|| (self.lost * 1000 / total) as u16);
-        (self.heard, self.lost) = (0, 0);
-        self.push(LinkSample {
-            rtt_ms: Some(rtt_ms.min(u16::MAX.into()) as u16),
-            loss_permille: loss,
+    /// A ping came back after `rtt`, at `at_ms`.
+    pub(super) fn pong(&mut self, rtt_ms: u128, at_ms: u64) {
+        let Heard { due, lost, .. } = self.heard;
+        (self.heard.due, self.heard.lost) = (0, 0);
+        self.push(LinkMark::Pong {
+            at_ms,
+            rtt_ms: rtt_ms.min(u16::MAX.into()) as u16,
+            due,
+            lost,
         });
     }
 
-    /// The online link dropped: the interval it dropped in is down.
-    pub(super) fn dropped(&mut self, now: Instant) {
-        (self.heard, self.lost) = (0, 0);
-        self.push(LinkSample::default());
-        self.down_until = Some(now + PING_INTERVAL);
+    /// The online link dropped at `at_ms`. What its last interval heard
+    /// goes with the session: no round trip came to mark it.
+    pub(super) fn dropped(&mut self, at_ms: u64) {
+        self.heard = Heard::default();
+        self.push(LinkMark::Dropped { at_ms });
     }
 
-    /// Marks each interval of the drop that ended by `now`, at most the
-    /// history's worth after a long sleep; whether one did.
-    pub(super) fn tick(&mut self, now: Instant) -> bool {
-        let Some(until) = self.down_until.filter(|until| *until <= now) else {
-            return false;
-        };
-        let due = ((now - until).as_millis() / PING_INTERVAL.as_millis()) as u32 + 1;
-        for _ in 0..due.min(LINK_HISTORY as u32) {
-            self.push(LinkSample::default());
+    /// The server's datagram `seq` of this session came, authentic and
+    /// not seen before.
+    pub(super) fn voice(&mut self, seq: u64) {
+        let h = &mut self.heard;
+        if seq >= h.top {
+            let skipped = seq - h.top;
+            let first = h.top.max(seq.saturating_sub(REORDER));
+            h.missing.extend((first..seq).map(|s| (s, self.made)));
+            h.due = h
+                .due
+                .saturating_add(u32::try_from(skipped + 1).unwrap_or(u32::MAX));
+            h.lost = h
+                .lost
+                .saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX));
+            h.top = seq + 1;
+            while h.missing.front().is_some_and(|(s, _)| h.top - s > REORDER) {
+                h.missing.pop_front();
+            }
+            return;
         }
-        self.down_until = Some(until + PING_INTERVAL * due);
-        true
-    }
-
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.down_until
-    }
-
-    /// A voice packet of `voice`'s frame `frame` came.
-    pub(super) fn voice(&mut self, voice: VoiceId, frame: u32) {
-        let heard = match self.voices.entry(voice) {
-            Entry::Vacant(v) => {
-                v.insert(Heard {
-                    newest: frame,
-                    missing: 0,
-                });
-                self.heard += 1;
-                return;
-            }
-            Entry::Occupied(o) => o.into_mut(),
+        let Some(i) = h.missing.iter().position(|(s, _)| *s == seq) else {
+            return;
         };
-        let ahead = frame.wrapping_sub(heard.newest) as i32;
-        if ahead > 0 {
-            let gap = ahead as u32 - 1;
-            let kept = heard.missing.checked_shl(ahead as u32).unwrap_or(0);
-            heard.missing = match gap <= LOST_RUN {
-                true => {
-                    self.lost += gap;
-                    kept | ((1 << gap) - 1)
-                }
-                false => kept,
-            };
-            heard.newest = frame;
-            self.heard += 1;
-        } else if ahead < 0 {
-            let bit = 1u64.checked_shl(ahead.unsigned_abs() - 1).unwrap_or(0);
-            if heard.missing & bit != 0 {
-                heard.missing &= !bit;
-                self.lost = self.lost.saturating_sub(1);
-                self.heard += 1;
-            }
+        let (_, mark) = h.missing.remove(i).expect("found");
+        if mark == self.made {
+            h.lost -= 1;
+            return;
+        }
+        let back = (self.made - mark) as usize;
+        let mut marks = self.marks.to_vec();
+        let i = marks.len().checked_sub(back);
+        if let Some(LinkMark::Pong { lost, .. }) = i.and_then(|i| marks.get_mut(i)) {
+            *lost -= 1;
+            self.marks = marks.into();
         }
     }
 
-    fn push(&mut self, sample: LinkSample) {
-        let keep = self.samples.len().min(LINK_HISTORY - 1);
-        let old = self.samples[self.samples.len() - keep..].iter().copied();
-        self.samples = old.chain([sample]).collect();
+    fn push(&mut self, mark: LinkMark) {
+        let keep = self.marks.len().min(LINK_HISTORY - 1);
+        let old = self.marks[self.marks.len() - keep..].iter().copied();
+        self.marks = old.chain([mark]).collect();
+        self.made += 1;
     }
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use howl_proto::{
     ChatFile, ClientMsg, CloseReason, Denied, MAX_CHAT_CHARS, MAX_FILE, OutOfWindow, Picture,
-    Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality, VoiceState,
+    Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality, VoiceState, now_ms,
 };
 use tokio::time::Instant;
 
@@ -789,7 +789,7 @@ impl Model {
                 }
             }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
-            LinkEvent::Rtt(rtt) => e.health.pong(rtt.as_millis()),
+            LinkEvent::Rtt(rtt) => e.health.pong(rtt.as_millis(), now_ms()),
             LinkEvent::Closed(reason) => e.closed(reason, now, &mut self.shares, &mut self.fx),
             LinkEvent::KeyChanged => {
                 let refused = Conn::Refused(Refusal::KeyChanged);
@@ -1418,9 +1418,6 @@ impl Model {
             if let Some(c) = e.conn.session_mut() {
                 c.outbox.retry_due(now);
             }
-            if e.health.tick(now) {
-                self.fx.server_changed();
-            }
         }
         self.dial_each(|e| e.retry_due(now));
         self.reconcile();
@@ -1453,9 +1450,7 @@ impl Model {
         let holds = self.servers.iter().filter_map(Entry::hold_until);
         let later = (self.servers.iter()).filter_map(|e| Some(e.later.as_ref()?.until));
         let waits = self.shares.wait_until();
-        let down = self.servers.iter().filter_map(|e| e.health.deadline());
         (notices
-            .chain(down)
             .chain(problems)
             .chain(retries)
             .chain(holds)
@@ -1496,20 +1491,16 @@ impl Model {
         (m.speaker != MIC).then_some(m.speaker)
     }
 
-    /// A voice datagram of `voice`'s frame `frame` came on this link: it
-    /// counts toward the link's loss. The media's speaker for it.
-    pub fn voice_in(
-        &mut self,
-        key: ServerKey,
-        link: u64,
-        voice: VoiceId,
-        frame: u32,
-    ) -> Option<u32> {
-        let speaker = self.speaker(key, link, voice)?;
-        if let Some(e) = entry(&mut self.servers, key) {
-            e.health.voice(voice, frame);
+    /// The server's voice datagram `seq` of this link's session came,
+    /// with `voice`'s frame: it counts toward the link's loss, whoever
+    /// spoke. The media's speaker for it.
+    pub fn voice_in(&mut self, key: ServerKey, link: u64, seq: u64, voice: VoiceId) -> Option<u32> {
+        let e = entry(&mut self.servers, key)?;
+        if e.conn.session()?.link != link {
+            return None;
         }
-        Some(speaker)
+        e.health.voice(seq);
+        self.speaker(key, link, voice)
     }
 
     /// The media's speaker for the sound of the share this link watches.

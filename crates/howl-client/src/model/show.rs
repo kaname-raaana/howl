@@ -122,7 +122,7 @@ impl Model {
         let room = e.room.as_ref().map(|r| Room {
             me: r.me_id(),
             version: r.version,
-            link: e.health.samples(),
+            link: e.health.marks(),
             online_ms: e.conn.session().map(|c| c.since_ms),
             icon: r.icon.map(|h| self.img(e, h)),
             channels: (r.channels.iter())
