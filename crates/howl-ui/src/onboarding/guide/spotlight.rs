@@ -280,7 +280,8 @@ fn veil(
                         let reach = f.screen.width.0 + f.screen.height.0;
                         (reach, reach)
                     })
-                    .border_color(move || colors().guide_veil.alpha(1.0)),
+                    .border_color(move || colors().guide_veil.alpha(1.0))
+                    .test_id("guide-hole"),
                 ),
         )
         .child(
