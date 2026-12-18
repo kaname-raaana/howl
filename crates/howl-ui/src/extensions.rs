@@ -364,6 +364,7 @@ mod tests {
             version: "1.2".into(),
             wants: Scopes::PRESENCE | Scopes::CHAT_MENTIONS | Scopes::CHAT_WRITE,
             grant: Scopes::NONE,
+            decided: Scopes::NONE,
             enabled: true,
             online: false,
             by: None,

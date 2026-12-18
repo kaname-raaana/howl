@@ -5,8 +5,8 @@ use std::path::Path;
 
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
 use howl_proto::{
-    ChannelId, ClientMsg, CloseReason, Denied, ExtAct, ExtEvent, Keypair, Mention, PublicKey,
-    SayId, Scopes, ServerMsg, Token, User, UserId,
+    ChannelId, ClientMsg, CloseReason, Denied, ExtAct, ExtEvent, ExtensionInfo, Keypair, Mention,
+    PublicKey, SayId, Scopes, ServerMsg, Token, User, UserId,
 };
 
 const LOBBY: ChannelId = ChannelId(1);
@@ -432,6 +432,40 @@ async fn a_bot_gets_its_grant_within_what_its_link_wants() {
         s.ann.grant(id(&me), Scopes::ALL).await;
     })
     .await;
+}
+
+/// The list keeps what a bot wanted when an admin last set its grant: a
+/// grant the admin narrowed asks for nothing, and a link that later wants
+/// more asks again.
+#[tokio::test(start_paused = true)]
+async fn a_narrowed_grant_asks_nothing_and_wider_wants_ask_again() {
+    held(async {
+        let mut s = setup().await;
+        let few = PRESENCE | MENTIONS;
+        let (mut bot, me) = s.bot("Dice", few, few).await;
+        s.ann.grant(bot.id, MENTIONS).await;
+        assert_eq!(bot.answer().await, ExtEvent::Granted(MENTIONS));
+        s.ann.send(ClientMsg::Extensions).await;
+        let dice = listed(&mut s.ann, |e| e.grant == MENTIONS).await;
+        assert_eq!((dice.wants, dice.decided), (few, few), "nothing new");
+        drop(bot);
+        let more = s.connect(&me, "Dice", None, Scopes::ALL).await.unwrap();
+        assert_eq!(more.grant, MENTIONS);
+        let dice = listed(&mut s.ann, |e| e.wants == Scopes::ALL).await;
+        assert_eq!((dice.grant, dice.decided), (MENTIONS, few), "asks again");
+    })
+    .await;
+}
+
+/// The first extension in a list `who` reads that `matches`.
+async fn listed(who: &mut Session, matches: impl Fn(&ExtensionInfo) -> bool) -> ExtensionInfo {
+    loop {
+        if let ServerMsg::Extensions(list) = who.next().await
+            && let Some(e) = list.into_iter().find(&matches)
+        {
+            return e;
+        }
+    }
 }
 
 /// A session of revision 2 sees a bot as a user, and its messages as

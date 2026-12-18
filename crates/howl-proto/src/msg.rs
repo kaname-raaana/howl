@@ -628,6 +628,14 @@ impl std::ops::BitOr for Scopes {
     }
 }
 
+/// The scopes in `self` that are not in `other`.
+impl std::ops::Sub for Scopes {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
 /// What an extension's program asks for each time it connects. The server
 /// grants at most `scopes`; `api` and `version` say which program it is.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -649,16 +657,19 @@ pub struct ExtensionInfo {
     pub version: String,
     /// What its last link asked for.
     pub wants: Scopes,
-    /// What admins granted it, within `wants` as it was then. Its link
-    /// gets `grant & wants`.
+    /// What admins granted it, within `decided`. Its link gets
+    /// `grant & wants`.
     pub grant: Scopes,
+    /// What its link asked for when an admin last set the grant. An
+    /// extension an admin approved asks for new scopes while `wants` holds
+    /// one beyond `decided`; a scope the admin left out of the grant was
+    /// decided on, and asks for nothing.
+    pub decided: Scopes,
     /// A disabled extension keeps its grant, and the server refuses its
     /// links.
     pub enabled: bool,
     pub online: bool,
-    /// The admin who last set the grant; `None` until one does. An
-    /// extension an admin approved whose `wants` outgrew its grant asks
-    /// for new scopes.
+    /// The admin who last set the grant; `None` until one does.
     pub by: Option<UserId>,
     /// When the grant was last set, or the extension registered, in
     /// milliseconds since the Unix epoch.
@@ -1986,6 +1997,7 @@ mod tests {
             version: longest,
             wants: Scopes(u32::MAX),
             grant: Scopes(u32::MAX),
+            decided: Scopes(u32::MAX),
             enabled: true,
             online: true,
             by: Some(UserId([0xff; 32])),

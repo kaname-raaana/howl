@@ -535,6 +535,7 @@ fn samples() -> Vec<(String, Sample)> {
             version: "0.1.0".into(),
             wants: Scopes::ALL,
             grant: Scopes::PRESENCE,
+            decided: Scopes::PRESENCE | Scopes::CHAT_READ,
             enabled: true,
             online: false,
             by: Some(id(1)),

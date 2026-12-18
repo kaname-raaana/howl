@@ -1563,6 +1563,7 @@ mod tests {
                 version: "1.0".into(),
                 wants: Scopes::PRESENCE,
                 grant: Scopes::NONE,
+                decided: Scopes::NONE,
                 enabled: true,
                 online: true,
                 by: None,
