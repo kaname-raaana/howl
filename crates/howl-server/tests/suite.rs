@@ -16,6 +16,8 @@ mod images;
 mod link;
 #[path = "suite/members.rs"]
 mod members;
+#[path = "suite/presence.rs"]
+mod presence;
 #[path = "suite/rename.rs"]
 mod rename;
 #[path = "suite/share.rs"]
