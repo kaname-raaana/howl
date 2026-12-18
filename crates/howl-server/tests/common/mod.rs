@@ -40,7 +40,11 @@ pub async fn wait_for(db: &Path, sql: &str) {
         if n > 0 {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        // The writer is a thread of its own, so this waits on the wall
+        // clock: a paused clock that `held` keeps from advancing would never
+        // end a `tokio::time::sleep`.
+        let pause = || std::thread::sleep(Duration::from_millis(10));
+        tokio::task::spawn_blocking(pause).await.unwrap();
     }
     panic!("the database never answered {sql}");
 }
