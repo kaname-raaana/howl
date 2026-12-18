@@ -52,6 +52,8 @@ own=$root/target/own
 work=$root/target/package
 # Release builds only: a C build script that ignores a change of CFLAGS
 # (libopus') would keep objects other builds made without the maps below.
+# A cargo with one shared build directory ignores this; then scan_package
+# stops a package that still names this machine's paths.
 # nsh builds the phone app's crate here too, not in apps/mobile/target.
 build_dir=$root/target/release-build
 # nsh builds the phone app in a workspace it writes here, with a lock of

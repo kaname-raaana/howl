@@ -12,6 +12,10 @@ trap 'rm -rf "$tmp"' EXIT
 git -C "$root" archive HEAD | tar -x -C "$tmp"
 cp -R "$crate/." "$tmp/crates/howl-audio"
 src=$tmp/crates/howl-audio/src/jitter.rs
+# The copy's own target dir, even when the caller exports one: cargo judges a
+# build fresh by file times, so a copy built into the tree's would stand in
+# for the tree's own build.
+export CARGO_TARGET_DIR="$tmp/target"
 cd "$tmp"
 for rev in "${@:-}"; do
   case $rev in
