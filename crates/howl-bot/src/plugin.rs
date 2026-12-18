@@ -1,7 +1,9 @@
 //! One run of the plugin's program: a task writes its stdin from a
 //! bounded queue, one reads its stdout into actions, one passes its
-//! stderr on to the runner's, and one waits for it to end. None of them
-//! ever waits on the runner, nor the runner on them.
+//! stderr on to the runner's, and one waits for it to end. The runner
+//! never waits on them. Only the stdout reader waits on the runner, which
+//! takes an action when it can send one: so a plugin that writes faster
+//! than the server reads waits on its own stdout, and no action is lost.
 
 use std::io;
 use std::path::Path;
