@@ -107,24 +107,20 @@ fn an_admin_adds_approves_and_removes_an_extension() {
     });
     assert_eq!(buttons(&app), ["停用", "移除扩展"]);
 
-    // An approved one's switch changes its grant at once. One it asks for
-    // and lacks is a new request, which waits for 批准 again.
+    // An approved one's switch changes its grant at once. Taking back a
+    // scope it asks for is the admin's decision, not a new request.
     app.press("role:switch[发消息]").unwrap();
     until(&mut app, "发消息 taken back", |a| {
-        named(a, "Dice，机器人，v1.0 · 请求新权限 · 在线").is_some()
+        named(a, "Dice，机器人，v1.0 · 已启用 · 在线").is_some()
             && switch(a, "发消息") == Some((false, true))
     });
-    assert!(app.has_text("新请求"));
-    assert_eq!(buttons(&app), ["批准", "停用", "移除扩展"]);
+    assert!(!app.has_text("新请求"));
+    assert_eq!(buttons(&app), ["停用", "移除扩展"]);
     app.press("role:switch[发消息]").unwrap();
-    until(&mut app, "发消息 on, to approve", |a| {
+    until(&mut app, "发消息 granted again", |a| {
         switch(a, "发消息") == Some((true, true))
     });
-    app.press("role:button[批准]").unwrap();
-    until(&mut app, "Dice approved again", |a| {
-        named(a, "Dice，机器人，v1.0 · 已启用 · 在线").is_some()
-    });
-    assert!(!app.has_text("新请求"));
+    assert!(named(&app, "Dice，机器人，v1.0 · 已启用 · 在线").is_some());
 
     // 停用 keeps its grant and ends its link; 启用 lets it in again.
     app.press("role:button[停用]").unwrap();
@@ -167,7 +163,9 @@ fn a_member_reads_the_extensions_apart_from_the_members() {
         key,
         Some(invites[0]),
     ));
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    // 离开 shows while the link still comes up; this user's own row shows
+    // once the server welcomed them, when the server menu is a member's.
+    until(&mut app, "the room", |a| named(a, "林舟（你）").is_some());
     assert!(named(&app, "林舟（你），管理员").is_none(), "a member");
 
     // 成员 lists the extensions apart, with no 扩展 page and no 添加扩展.
