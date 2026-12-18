@@ -4,6 +4,7 @@
 
 mod blobs;
 mod conn;
+mod extension;
 mod hub;
 mod index;
 mod members;
@@ -28,7 +29,7 @@ use std::time::Duration;
 
 // What `bind`, `public_key` and `admin_invite` take and give, so a caller
 // needs no howl-proto.
-pub use howl_proto::{Keypair, PublicKey, Token};
+pub use howl_proto::{Keypair, PublicKey, Scopes, Token};
 use howl_proto::{MAX_CHANNELS, host_of, now_ms, valid_name};
 use rusqlite::Connection;
 pub use store::backup;
@@ -199,6 +200,38 @@ impl Server {
     #[cfg(feature = "test-support")]
     pub fn member_invites(&mut self, n: usize) -> io::Result<Vec<Token>> {
         self.change_book(|book| (0..n).map(|_| book.member_invite()).collect())
+    }
+
+    /// Registers the key `id` as the extension `name` and grants it
+    /// `scopes`, once kept on the disk, for an operator who runs the
+    /// extension themselves, as `howl-bot dev` does. Its link then needs
+    /// no extension link, and gets `scopes` within what it wants. Members
+    /// see it as never approved by an admin.
+    pub fn grant_extension(&mut self, id: PublicKey, name: &str, scopes: Scopes) -> io::Result<()> {
+        if !valid_name(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("bad extension name {name:?}"),
+            ));
+        }
+        let id = howl_proto::UserId(id);
+        if self.kept.book.members.contains_key(&id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the key is a member's",
+            ));
+        }
+        self.change_book(|book| book.grant_extension(id, name, scopes, now_ms()))
+    }
+
+    /// An extension link from the operator, once kept on the disk, for
+    /// tests that register an extension without an admin to ask for one.
+    #[cfg(feature = "test-support")]
+    pub fn extension_link(&mut self) -> io::Result<Token> {
+        let made = self.change_book(|book| book.extension_link(None, now_ms()));
+        made?
+            .map(|(token, _)| token)
+            .map_err(|denied| io::Error::other(format!("no extension link: {denied:?}")))
     }
 
     /// Applies `change` to the book and keeps the book on the disk. When
