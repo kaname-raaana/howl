@@ -66,9 +66,7 @@ pub struct Options {
 pub async fn run(o: Options) -> Result<Infallible, String> {
     let manifest = manifest::read(&o.plugin)?;
     let state = State::open(&o.state).map_err(|e| format!("{}: {e}", o.state.display()))?;
-    let me = state
-        .key()
-        .map_err(|e| format!("{}: {e}", o.state.display()))?;
+    let me = state.key().map_err(|e| e.to_string())?;
     let (addr, server, token) = match o.link {
         // Kept before the first try, so that a run stopped after the
         // server took the link still finds its server.

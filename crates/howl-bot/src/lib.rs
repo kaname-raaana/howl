@@ -5,6 +5,7 @@
 pub mod api;
 pub mod dev;
 pub mod manifest;
+mod platform;
 pub mod plugin;
 pub mod runner;
 pub mod state;

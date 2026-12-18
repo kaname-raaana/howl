@@ -19,6 +19,13 @@ Its stderr is its log: the runner copies each line to its own stderr as `plugin:
 
 `--state <dir>` holds the extension's key, which is its identity, and its server.
 The default is `<plugin dir>/.howl-bot`. Keep it private: whoever has the key is the bot.
+On Unix the runner writes a new key with mode 0600, and refuses to start when the key's mode lets other users read or write it.
+On Windows it checks nothing: keep the state directory where only your account can read it.
+
+The plugin runs under the runner's OS account, so it can read every file that account can read.
+Run plugins that do not trust each other under separate OS accounts.
+A state directory must not be readable by plugins of other owners.
+The default state directory sits inside the plugin directory, which the plugin can read.
 
 `howl-bot dev <plugin dir>` runs the plugin on a server of its own, in memory on loopback, with every scope of the manifest granted.
 Each line you type is a chat message of a member named `dev`, and `@<name>` in it mentions the bot.
