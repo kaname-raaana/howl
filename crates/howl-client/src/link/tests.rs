@@ -243,6 +243,7 @@ async fn log_in_server(
         name: "Ann".into(),
         avatar: None,
         invite: None,
+        off: false,
     };
     let (tx, events) = mpsc::unbounded_channel();
     let handle = Handle::spawn(dial, ServerKey(*key.public()), 0, tx, Arc::new(()));
@@ -857,6 +858,7 @@ async fn a_login_that_gets_no_answer_times_out() {
             name: "Ann".into(),
             avatar: None,
             invite: None,
+            off: false,
         };
         let (tx, mut events) = mpsc::unbounded_channel();
         let _handle = Handle::spawn(dial, ServerKey([0; 32]), 0, tx, Arc::new(()));

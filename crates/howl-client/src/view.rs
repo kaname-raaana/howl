@@ -1352,6 +1352,9 @@ pub enum Older {
 pub struct Message {
     /// Stays the same from sending to sent.
     pub id: i64,
+    /// The server's number for it, once sent: a chat shown is read up to
+    /// its newest.
+    pub seq: Option<u64>,
     pub author: UserId,
     /// The author's name and color when they sent it.
     pub name: String,

@@ -214,6 +214,81 @@ fn the_chat_shows_and_pages_any_channel_wherever_this_user_is() {
     assert_eq!(t.chat(A).unwrap().channel, LOBBY);
 }
 
+/// A channel opened whose messages the login told of, with none held,
+/// asks for its newest page by itself, as no `History` brings it: on its
+/// first open, and after a reconnect cut what it held. Once a link, so an
+/// empty answer is not asked for again.
+#[test]
+fn a_channel_opened_with_its_messages_missing_asks_for_its_newest_page() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    let page = |before| ClientMsg::Page {
+        channel: SIDE,
+        before,
+    };
+    let asked = |out: &[Out]| (out.iter()).any(|o| *o == Out::Send(A, page(u64::MAX)));
+    t.msg(A, link, unread([0, 9], [0, 3], Vec::new()));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert!(asked(&out), "{out:?}");
+    assert_eq!(t.chat(A).unwrap().older, Older::Loading);
+    let chats: Vec<_> = (7..=9).map(|seq| chat(bob, seq, "side")).collect();
+    let answer = |chats| ServerMsg::Page {
+        channel: SIDE,
+        before: u64::MAX,
+        chats,
+        start: false,
+    };
+    t.msg(A, link, answer(chats.clone()));
+    assert_eq!(t.chat(A).unwrap().messages.len(), 3);
+
+    // The link drops; Side got news meanwhile, so the catch-up cuts it.
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, ServerMsg::Shares(Vec::new()));
+    let out = t.msg(A, link, unread([0, 12], [0, 9], Vec::new()));
+    assert!(asked(&out), "{out:?}");
+    let out = t.msg(A, link, answer(Vec::new()));
+    assert!(!asked(&out), "{out:?}");
+    assert!(!asked(&t.act(Action::ViewChat {
+        server: A,
+        channel: None
+    })));
+    assert!(!asked(&t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE)
+    })));
+}
+
+/// The channel whose chat shows goes: the chat and the send target go
+/// back to this user's channel together, and the apps hear of it, so the
+/// composer never sends to a channel other than the one shown.
+#[test]
+fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    t.m.updates();
+    let mut gone = two_channels();
+    gone.channels.pop();
+    t.msg(A, link, ServerMsg::Server(gone));
+    let chats: Vec<_> = (t.m.updates().into_iter())
+        .filter_map(|u| match u {
+            Update::Chat { server: A, chat } => Some(chat.map(|c| c.channel)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chats.last(), Some(&Some(LOBBY)), "{chats:?}");
+    assert_eq!(t.room(A).viewing, None);
+}
+
 /// Each message has its own `SayId`, and the server's copy names it, so
 /// an echo finds its line whatever the order the echoes come in.
 #[test]

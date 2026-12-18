@@ -89,13 +89,14 @@ pub(super) struct Sent {
 }
 
 impl Sent {
-    /// A new session holds the defaults until this user sends otherwise.
-    pub(super) fn new(landed: ChannelId, name: String) -> Self {
+    /// A new session holds this user where the server landed them, as its
+    /// `Welcome` says, until they send otherwise.
+    pub(super) fn new((channel, state): (ChannelId, VoiceState), name: String) -> Self {
         Self {
-            state: VoiceState::default(),
+            state,
             unechoed: 0,
             moving: 0,
-            channel: landed,
+            channel,
             name,
             reach: (Availability::Online, None),
         }

@@ -82,6 +82,8 @@ pub struct Dial {
     pub name: String,
     pub avatar: Option<Hash>,
     pub invite: Option<Token>,
+    /// The session opens out of voice.
+    pub off: bool,
 }
 
 pub enum FromLink {
@@ -272,11 +274,12 @@ pub async fn connect(
 async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
     let (mut link, peer, from) = connect(dial).await?;
     let name = dial.name.clone();
-    let (avatar, invite) = (dial.avatar, dial.invite);
+    let (avatar, invite, off) = (dial.avatar, dial.invite, dial.off);
     link.send(&Open::Session {
         name,
         avatar,
         invite,
+        off,
     })
     .await?;
     match link.recv().await? {

@@ -82,6 +82,9 @@ pub(super) struct Sent {
     /// This user's messages that the server answered `NotSaid` or
     /// `SayBusy` once on this link: the next such answer fails them.
     retried: HashSet<SayId>,
+    /// The channels whose newest page `Messages::fill` asked for on this
+    /// link.
+    filled: HashSet<ChannelId>,
     /// The read marks the server holds, by channel, once its `Unread`
     /// told them; marks newer than these go to it.
     sent_reads: Option<HashMap<ChannelId, u64>>,
@@ -97,6 +100,7 @@ impl Sent {
         Self {
             paging: None,
             retried: HashSet::new(),
+            filled: HashSet::new(),
             sent_reads: None,
             unread_news: None,
             read_at: now,
@@ -211,6 +215,25 @@ impl Messages {
     ) {
         self.viewing = channel.filter(|c| room.is_some_and(|r| r.channel(*c).is_some()));
         self.open_viewed(going, room);
+    }
+
+    /// Asks for the newest page of `channel`, whose chat shows, when the
+    /// login's `Unread` says it has messages and none is held: a channel
+    /// never opened on this device, or one whose lines the catch-up cut as
+    /// they stopped short of its newest. A `History` brings only the
+    /// user's own channel. Once a link, so a page the server answers with
+    /// nothing is not asked for again and again.
+    pub(super) fn fill(&self, key: ServerKey, channel: ChannelId, sent: &mut Sent, fx: &mut Fx) {
+        let told = sent.sent_reads.is_some() && self.lasts.get(&channel).is_some_and(|l| *l > 0);
+        if !told || self.chats.newest(channel).is_some() || sent.paging.is_some() {
+            return;
+        }
+        if sent.filled.insert(channel) {
+            let before = u64::MAX;
+            sent.paging = Some((channel, before));
+            fx.send(key, ClientMsg::Page { channel, before });
+            fx.chat_changed(key);
+        }
     }
 
     pub(super) fn older(&self, channel: ChannelId, sent: Option<&Sent>) -> Older {
@@ -386,11 +409,21 @@ impl Messages {
         }
     }
 
-    /// A channel the server lacks was deleted, and its chat with it.
-    pub(super) fn forget_gone(&mut self, room: &RoomState, fx: &mut Fx) {
+    /// A channel the server lacks was deleted, and its chat with it. The
+    /// chat of one the user chose to see goes back to theirs, the list
+    /// and the send target together.
+    pub(super) fn forget_gone(
+        &mut self,
+        key: ServerKey,
+        going: Option<ChannelId>,
+        room: &RoomState,
+        fx: &mut Fx,
+    ) {
         let gone = self.chats.retain(|c| room.channel(c).is_some());
         if self.viewing.is_some_and(|c| room.channel(c).is_none()) {
             self.viewing = None;
+            self.open_viewed(going, Some(room));
+            fx.chat_changed(key);
         }
         self.reads.retain(|c, _| room.channel(*c).is_some());
         self.lasts.retain(|c, _| room.channel(*c).is_some());

@@ -1122,6 +1122,7 @@ mod tests {
                 older: Default::default(),
                 messages: vec![Message {
                     id: 1,
+                    seq: Some(1),
                     author: UserId([3; 32]),
                     name: "Bob".into(),
                     color: howl_client::Color::default(),

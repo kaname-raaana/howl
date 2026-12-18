@@ -832,6 +832,21 @@ impl Port {
         }
     }
 
+    /// Drops `speaker`'s track now, and what it holds to play, as their
+    /// going quiet does a second later: the user left the call they speak
+    /// in. Their gain stays. With no room in the inbox the track goes at a
+    /// later collect, once quiet.
+    pub fn hush(&mut self, speaker: u32) {
+        let Some(known) = self.speakers.get_mut(&speaker) else {
+            return;
+        };
+        if known.slot.is_some() && self.inbox.slots() > 0 {
+            let sent = (self.inbox).push(Msg::Swap(Vec::with_capacity(TRACKS), Some(speaker)));
+            debug_assert!(sent.is_ok(), "only the Port pushes");
+            known.slot = None;
+        }
+    }
+
     /// Total output samples the audio callback has played so far.
     pub fn played(&self) -> u64 {
         self.shared.played.load(Relaxed)

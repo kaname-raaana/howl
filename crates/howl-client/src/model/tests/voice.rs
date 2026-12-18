@@ -88,9 +88,42 @@ fn out_of_voice_a_join_moves_without_voice_and_nothing_shares() {
     assert_eq!(t.room(A).share, None);
 }
 
-/// A dropped link keeps the user out of voice: the next session leaves it
-/// at once, before its move back, so they never show in either channel's
-/// voice. A session the user starts again starts in voice.
+/// The welcome of a session the server opened out of voice, as a dial
+/// with `off` asks: this user in the first channel, `off`.
+fn welcome_off(channels: &[&str]) -> LinkEvent {
+    let channels = channels.iter().map(|c| c.to_string()).collect();
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+        rev,
+    } = welcome(channels, vec![])
+    else {
+        unreachable!()
+    };
+    for u in users.iter_mut().filter(|u| u.id == ME) {
+        u.state.off = true;
+    }
+    LinkEvent::Welcome {
+        users,
+        server,
+        version,
+        rev,
+    }
+}
+
+/// Whether the last dial of `key` opens its session out of voice.
+fn dialed_off(out: &[Out], key: ServerKey) -> Option<bool> {
+    (out.iter().rev()).find_map(|o| match o {
+        Out::Dial { server, off, .. } if *server == key => Some(*off),
+        _ => None,
+    })
+}
+
+/// A dropped link keeps the user out of voice: the next session opens out
+/// of it, so the server never holds them in the first channel's voice, and
+/// only the move back goes. A session the user starts again starts in
+/// voice.
 #[test]
 fn a_reconnect_keeps_voice_off_and_the_users_own_connect_turns_it_on() {
     let mut t = T::new();
@@ -110,13 +143,16 @@ fn a_reconnect_keeps_voice_off_and_the_users_own_connect_turns_it_on() {
     );
     t.act(Action::LeaveVoice(A));
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
-    let link = T::dialed(&t.retry(A), A);
-    let out = t.welcome(A, link, &["Lobby", "Side"]);
-    assert_eq!(sends(&out), [&state(false, true), &ClientMsg::Move(SIDE)]);
+    let out = t.retry(A);
+    assert_eq!(dialed_off(&out, A), Some(true), "{out:?}");
+    let link = T::dialed(&out, A);
+    let out = t.event(A, link, welcome_off(&["Lobby", "Side"]));
+    assert_eq!(sends(&out), [&ClientMsg::Move(SIDE)]);
     assert!(!in_voice(&mut t, A));
 
     t.act(Action::Disconnect(A));
-    t.act(Action::Connect(A));
+    let out = t.act(Action::Connect(A));
+    assert_eq!(dialed_off(&out, A), Some(false), "{out:?}");
     let link = t.link(A);
     let out = t.welcome(A, link, &["Lobby", "Side"]);
     assert!(!sends(&out).contains(&&state(false, true)), "{out:?}");
@@ -125,11 +161,58 @@ fn a_reconnect_keeps_voice_off_and_the_users_own_connect_turns_it_on() {
     // A refusal ends the session too.
     t.act(Action::LeaveVoice(A));
     t.event(A, link, LinkEvent::Closed(CloseReason::Kicked));
-    t.act(Action::Connect(A));
+    let out = t.act(Action::Connect(A));
+    assert_eq!(dialed_off(&out, A), Some(false), "{out:?}");
     let link = t.link(A);
     let out = t.welcome(A, link, &["Lobby", "Side"]);
     assert!(!sends(&out).contains(&&state(false, true)), "{out:?}");
     assert!(in_voice(&mut t, A));
+}
+
+/// The choice to leave voice outlasts a restart: the start dials the
+/// server out of voice, and the microphone opens for no one, though the
+/// user left it unmuted and the server is the active one. Joining voice
+/// again is kept too.
+#[test]
+fn a_restart_keeps_a_server_the_user_left_out_of_voice() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.act(Action::LeaveVoice(A));
+    let store = std::mem::replace(&mut t.store, Store::open(":memory:".as_ref()).unwrap());
+    let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+    assert_eq!(dialed_off(&m.take_out(), A), Some(true));
+    let mut t = T::with(store);
+    let link = t.link(A);
+    let out = t.event(A, link, welcome_off(&["Lobby", "Side"]));
+    assert!(sends(&out).is_empty(), "{out:?}");
+    assert!(!out.contains(&Out::Mic(true)), "{out:?}");
+    assert!(!in_voice(&mut t, A));
+    assert_eq!(t.settings().talking_to, None);
+
+    t.act(Action::JoinVoice {
+        server: A,
+        channel: LOBBY,
+    });
+    let store = std::mem::replace(&mut t.store, Store::open(":memory:".as_ref()).unwrap());
+    let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+    assert_eq!(dialed_off(&m.take_out(), A), Some(false));
+}
+
+/// Leaving voice stops its sound here at once, before the server's echo:
+/// the media drops what it holds of each speaker there and keeps their
+/// gain, no datagram of theirs plays, and no one shows speaking.
+#[test]
+fn leaving_voice_stops_its_sound_at_once() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = t.m.speaker(A, link, VoiceId(2)).expect("Bob plays");
+    t.m.speaking(bob, true);
+    assert!(t.room(A).members.iter().any(|m| m.speaking));
+    let out = t.act(Action::LeaveVoice(A));
+    assert!(out.contains(&Out::Hush(bob)), "{out:?}");
+    assert!(!out.contains(&Out::Forget(bob)), "{out:?}");
+    assert_eq!(t.m.speaker(A, link, VoiceId(2)), None);
+    assert!(!t.room(A).members.iter().any(|m| m.speaking));
 }
 
 /// Another call keeps the device open while one server leaves voice.

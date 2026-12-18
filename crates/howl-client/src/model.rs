@@ -58,7 +58,8 @@ pub(crate) const MIC: u32 = 0;
 /// What the loop must do, in order.
 #[derive(Debug, PartialEq)]
 pub enum Out {
-    /// Starts a link, ending any other one to the same server.
+    /// Starts a link, ending any other one to the same server; `off`
+    /// opens the session out of voice.
     Dial {
         server: ServerKey,
         link: u64,
@@ -66,6 +67,7 @@ pub enum Out {
         name: String,
         avatar: Option<Hash>,
         invite: Option<Token>,
+        off: bool,
     },
     /// Ends the link at once.
     Hang(ServerKey),
@@ -103,6 +105,9 @@ pub enum Out {
     },
     /// The speaker's session ended; the media may drop what it holds for it.
     Forget(u32),
+    /// The speaker's voice stops here now: the media drops what it holds
+    /// to play of it, and keeps its gain.
+    Hush(u32),
     /// Whether the microphone's frames go out denoised.
     Denoise(bool),
     /// How loud speech must be for the voice gate to open.
@@ -220,9 +225,6 @@ struct Entry {
     room: Option<RoomState>,
     /// The channel the user chose, sent again after each reconnect.
     want: Want,
-    /// Whether the user chose to be in voice there, also sent again after
-    /// each reconnect. A session the user starts starts in voice.
-    voice: bool,
     messages: messages::Messages,
     lists: admin::Lists,
     asked: images::Asked,
@@ -389,13 +391,22 @@ impl Model {
                 let Some(e) = entry(&mut self.servers, server) else {
                     return;
                 };
-                if !e.room.as_ref().is_some_and(RoomState::presence) || !e.voice {
+                if !e.room.as_ref().is_some_and(RoomState::presence) || !e.saved.voice {
                     return;
                 }
-                e.voice = false;
+                e.saved.voice = false;
+                self.fx.write(Write::Server(e.saved.clone()));
                 // The server ends them too: out of voice, no one sees or
                 // shows a share.
                 self.shares.end(server);
+                // Its voice stops here at once, not at the server's echo,
+                // which may wait behind other requests: `speaker` takes no
+                // more of it, and what the media holds of it goes.
+                if let Some(room) = e.room.as_mut() {
+                    let speakers = room.members.iter().map(|m| m.speaker);
+                    (self.fx).extend(speakers.filter(|s| *s != MIC).map(Out::Hush));
+                    room.clear_speaking();
+                }
                 self.fx.server_changed();
             }
             Action::SetAvailability(availability) => {
@@ -492,7 +503,7 @@ impl Model {
                 // counts as there, as a login goes back to its channel:
                 // the share waits until the server holds them there.
                 let here = e.room.as_ref().map(RoomState::here);
-                if e.going().or(here) != Some(channel) || !e.voice {
+                if e.going().or(here) != Some(channel) || !e.saved.voice {
                     return;
                 }
                 (self.shares).start(server, channel, source, e.room.as_mut());
@@ -510,7 +521,7 @@ impl Model {
                     return;
                 };
                 // Out of voice no share is watched.
-                if share.is_some() && !e.voice {
+                if share.is_some() && !e.saved.voice {
                     return;
                 }
                 // A share that ended as the user asked is not watched.
@@ -1036,7 +1047,7 @@ impl Model {
                     saved.title = title;
                     self.fx.write(Write::Server(saved.clone()));
                 }
-                messages.forget_gone(room, &mut self.fx);
+                messages.forget_gone(key, s.presence.going(), room, &mut self.fx);
             }
             ServerMsg::Members(members) => lists.set(key, members, &mut self.fx),
             ServerMsg::Bans(bans) => self.fx.answer(Update::Bans { server: key, bans }),
@@ -1530,10 +1541,11 @@ impl Model {
         }
     }
 
-    /// The media's speaker for a voice datagram from this link.
+    /// The media's speaker for a voice datagram from this link, while
+    /// this user is in its voice.
     pub fn speaker(&self, key: ServerKey, link: u64, voice: VoiceId) -> Option<u32> {
         let e = self.servers.iter().find(|e| e.saved.key == key)?;
-        if e.conn.session()?.link != link {
+        if e.conn.session()?.link != link || !e.saved.voice {
             return None;
         }
         let m = e
@@ -1573,7 +1585,7 @@ impl Model {
     /// the user silenced relays none.
     pub fn uplink(&self) -> Option<ServerKey> {
         let key = self.prefs.active?;
-        let e = (self.servers.iter()).find(|e| e.saved.key == key && e.voice)?;
+        let e = (self.servers.iter()).find(|e| e.saved.key == key && e.saved.voice)?;
         let settled = e.conn.session().is_some_and(|c| c.presence.settled());
         let silenced = (e.room.as_ref()).is_some_and(|r| r.me().user.silenced);
         (settled && !self.prefs.mic.muted() && !silenced).then_some(key)
@@ -1692,15 +1704,20 @@ impl Model {
         for (e, want_avatar) in self.servers.iter_mut().zip(wants) {
             let key = e.saved.key;
             used.extend(e.saved.avatar);
+            let viewed = e.viewed();
             let Some(Session {
                 presence,
                 shares,
                 outbox,
+                messages,
                 ..
             }) = e.conn.session_mut()
             else {
                 continue;
             };
+            if let Some(channel) = viewed {
+                e.messages.fill(key, channel, messages, &mut self.fx);
+            }
             // Online, the choice is a channel id the room has: the welcome,
             // `choose` and a new channel list make it so.
             let channels = e.room.as_ref().map_or(&[][..], |r| &r.channels);
@@ -1731,7 +1748,7 @@ impl Model {
             let state = VoiceState {
                 muted: muted || self.prefs.active != Some(key),
                 deafened,
-                off: !e.voice,
+                off: !e.saved.voice,
             };
             presence.reconcile(key, name, state, want, &mut self.fx);
             if e.room.as_ref().is_some_and(RoomState::presence) {
@@ -1771,7 +1788,6 @@ impl Entry {
             conn: Conn::Off,
             room: None,
             want: Want::First,
-            voice: true,
             messages: messages::Messages::default(),
             lists: admin::Lists::default(),
             asked: images::Asked::default(),
@@ -1834,7 +1850,10 @@ impl Model {
         }
         let want = Want::Channel(channel);
         (e.want).choose(want, server, e.room.as_ref(), &mut self.shares);
-        e.voice |= voice;
+        if voice && !e.saved.voice {
+            e.saved.voice = true;
+            self.fx.write(Write::Server(e.saved.clone()));
+        }
         e.messages.view(None, Some(channel), e.room.as_ref());
         self.fx.chat_changed(server);
         self.fx.server_changed();

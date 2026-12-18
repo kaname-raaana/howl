@@ -63,7 +63,8 @@ const READ: &str = "CREATE TABLE read (
 const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [
     "ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;",
     "ALTER TABLE setting ADD COLUMN availability INTEGER NOT NULL DEFAULT 0;
-     ALTER TABLE setting ADD COLUMN note TEXT;",
+     ALTER TABLE setting ADD COLUMN note TEXT;
+     ALTER TABLE server ADD COLUMN voice INTEGER NOT NULL DEFAULT 1;",
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -102,6 +103,10 @@ pub struct Saved {
     pub avatar: Option<Hash>,
     /// The user's color there, as the server gave it at the last join.
     pub color: Option<Color>,
+    /// Whether the user is in the server's voice. Once they leave it, a
+    /// start and a reconnect keep them out, until they join it again or
+    /// connect again by hand.
+    pub voice: bool,
 }
 
 impl Saved {
@@ -116,6 +121,7 @@ impl Saved {
             invite: None,
             avatar: None,
             color: None,
+            voice: true,
         }
     }
 }
@@ -291,7 +297,8 @@ impl Store {
                      connect INTEGER NOT NULL,
                      invite BLOB,
                      avatar BLOB,
-                     color INTEGER
+                     color INTEGER,
+                     voice INTEGER NOT NULL DEFAULT 1
                  ) STRICT;
                  CREATE TABLE setting (
                      id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -360,7 +367,8 @@ impl Store {
 
     pub fn load(&self) -> rusqlite::Result<Kept> {
         let mut servers = self.db.prepare(
-            "SELECT key, addr, label, name, connect, invite, avatar, color FROM server ORDER BY id",
+            "SELECT key, addr, label, name, connect, invite, avatar, color, voice FROM server
+             ORDER BY id",
         )?;
         let servers = servers
             .query_map([], |row| {
@@ -373,6 +381,7 @@ impl Store {
                     invite: row.get::<_, Option<[u8; 16]>>(5)?.map(Token),
                     avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                     color: row.get::<_, Option<u8>>(7)?.and_then(Color::new),
+                    voice: row.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -515,10 +524,10 @@ impl Store {
         for write in batch {
             match write {
                 Write::Server(s) => tx.execute(
-                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT (key) DO UPDATE SET addr = ?2, label = ?3, name = ?4,
-                         connect = ?5, invite = ?6, avatar = ?7, color = ?8",
+                         connect = ?5, invite = ?6, avatar = ?7, color = ?8, voice = ?9",
                     params![
                         s.key.0,
                         s.addr,
@@ -527,7 +536,8 @@ impl Store {
                         s.connect,
                         s.invite.map(|t| t.0),
                         s.avatar.map(|h| h.0),
-                        s.color.map(Color::index)
+                        s.color.map(Color::index),
+                        s.voice
                     ],
                 )?,
                 Write::RemoveServer(key) => {
@@ -856,6 +866,7 @@ mod tests {
             invite: None,
             avatar: None,
             color: None,
+            voice: true,
         }
     }
 
@@ -873,6 +884,7 @@ mod tests {
             invite: Some(Token([3; 16])),
             avatar: Some(Hash([4; 32])),
             color: Color::new(9),
+            voice: false,
             ..saved(1)
         };
         let prefs = Prefs {
@@ -967,10 +979,10 @@ mod tests {
         assert_eq!(kept.next_line, 3);
     }
 
-    /// A schema 1 store, from before echo cancellation and availability
-    /// were settings, keeps its servers and settings, turns echo
-    /// cancellation on, shows this user online with no note, and ends with
-    /// a new store's columns.
+    /// A schema 1 store, from before echo cancellation, availability and
+    /// leaving voice, keeps its servers and settings, turns echo
+    /// cancellation on, shows this user online with no note and in each
+    /// server's voice, and ends with a new store's columns.
     #[test]
     fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
         let dir = tempfile::tempdir().unwrap();
@@ -983,14 +995,22 @@ mod tests {
             note: Some("忙".into()),
             ..Prefs::default()
         };
-        let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
+        let out = Saved {
+            voice: false,
+            ..saved(1)
+        };
+        let writes = [Write::Server(out), Write::Settings(prefs.clone())];
         Store::open(&path).unwrap().write(&writes).unwrap();
         let columns = |db: &Connection| -> Vec<(String, String, bool, Option<String>)> {
             let mut info = db
-                .prepare("SELECT * FROM pragma_table_info('setting')")
+                .prepare(
+                    "SELECT t.name || '.' || c.name, c.type, c.\"notnull\", c.dflt_value
+                     FROM pragma_table_list() t, pragma_table_info(t.name) c
+                     WHERE t.name IN ('server', 'setting') ORDER BY t.name, c.cid",
+                )
                 .unwrap();
             let rows = info.query_map([], |row| {
-                Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             });
             rows.unwrap().map(Result::unwrap).collect()
         };
@@ -1000,6 +1020,7 @@ mod tests {
             "ALTER TABLE setting DROP COLUMN echo_cancel;
              ALTER TABLE setting DROP COLUMN availability;
              ALTER TABLE setting DROP COLUMN note;
+             ALTER TABLE server DROP COLUMN voice;
              PRAGMA user_version = 1;",
         )
         .unwrap();

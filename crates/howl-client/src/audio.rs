@@ -305,6 +305,11 @@ impl Media for Voice {
         self.speaking.remove(&speaker);
     }
 
+    fn hush(&mut self, speaker: u32) {
+        self.port.hush(speaker);
+        self.speaking.remove(&speaker);
+    }
+
     fn speaking(&mut self, report: &mut dyn FnMut(u32, bool)) {
         self.poll_playback_liveness();
         let active = self.playback_active();

@@ -165,7 +165,7 @@ impl Model {
                     color: m.user.color,
                     avatar: m.user.avatar.map(|h| self.img(e, h)),
                     in_voice: match m.speaker {
-                        MIC => e.voice,
+                        MIC => e.saved.voice,
                         _ => !m.user.state.off,
                     },
                     availability: m.user.availability,
@@ -209,6 +209,7 @@ impl Model {
         let messages = lines
             .map(|l| Message {
                 id: l.id,
+                seq: l.seq,
                 author: l.author,
                 name: l.name.clone(),
                 color: l.color,

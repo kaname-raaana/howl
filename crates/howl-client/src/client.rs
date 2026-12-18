@@ -70,6 +70,10 @@ pub trait Media: Send + 'static {
     /// The speaker's session ended and the client never names it again, so
     /// the media may drop what it holds for it, its gain included.
     fn forget(&mut self, _speaker: u32) {}
+    /// The speaker's voice stops here now: the media drops what it holds
+    /// to play of it and keeps its gain. Their next packet plays as their
+    /// first.
+    fn hush(&mut self, _speaker: u32) {}
     /// Reports each speaker that started or stopped playing since the last
     /// call, and `MIC` for the user's own speech. The media decides how
     /// long a pause ends speech.
@@ -496,6 +500,7 @@ async fn run(
                     name,
                     avatar,
                     invite,
+                    off,
                 } => {
                     let dial = Dial {
                         addr,
@@ -504,6 +509,7 @@ async fn run(
                         name,
                         avatar,
                         invite,
+                        off,
                     };
                     let handle =
                         Handle::spawn(dial.clone(), server, link, events.clone(), video.clone());
@@ -567,6 +573,7 @@ async fn run(
                 Out::Sound(on) => media.set_sound(on),
                 Out::Gain { speaker, gain } => media.set_gain(speaker, gain),
                 Out::Forget(speaker) => media.forget(speaker),
+                Out::Hush(speaker) => media.hush(speaker),
                 Out::Denoise(on) => media.set_denoise(on),
                 Out::Threshold(threshold) => media.set_threshold(threshold),
                 Out::Meter(on) => media.set_metering(on),
