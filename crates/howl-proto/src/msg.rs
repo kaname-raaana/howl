@@ -88,6 +88,13 @@ pub const MOVE_WINDOW: Duration = Duration::from_secs(10);
 /// user's own name does not count.
 pub const RENAME_BURST: usize = 2;
 pub const RENAME_WINDOW: Duration = Duration::from_secs(10);
+/// A server also passes on at most `STATUS_BURST` availability changes of
+/// one link in any `STATUS_WINDOW`, as each one goes to every user online.
+/// One beyond that waits apart, and only the newest one, so a user who
+/// clicks through the statuses never holds back their chat, moves or
+/// mute.
+pub const STATUS_BURST: usize = 2;
+pub const STATUS_WINDOW: Duration = Duration::from_secs(10);
 /// A server passes on at most `MANAGE_BURST` requests about the server
 /// itself (`Members`, `Invite`, and the admin requests) per connection in
 /// any `MANAGE_WINDOW`: each one costs a write, a broadcast, or a member
@@ -630,11 +637,16 @@ pub enum Open {
     /// with `BadName`. The avatar counts only if the server has the blob
     /// and it fits `Purpose::Avatar`; the `Welcome` shows whether it
     /// did. A non-member needs a valid invite unless the server is
-    /// open; an existing member only uses an admin invite.
+    /// open; an existing member only uses an admin invite. The session
+    /// starts in the first channel, out of voice when `off`, so a user
+    /// who left voice never shows in it, nor hears or sends it, as a
+    /// dropped link comes back.
     Session {
         name: String,
         avatar: Option<Hash>,
         invite: Option<Token>,
+        #[wire(since = 3)]
+        off: bool,
     },
     /// A link for blobs alone, which `BlobReq` and `BlobReply` carry, so
     /// that no upload holds back the session's messages. The server takes
@@ -654,8 +666,10 @@ pub enum ClientMsg {
     /// Reports this user's own voice state. A new session is in voice;
     /// one with `off` leaves it and stays online.
     SetState(VoiceState),
-    /// A chat message to `channel`, or to this user's channel for `None`
-    /// or a channel the server lacks; `valid_say` must hold.
+    /// A chat message to `channel`, or to this user's channel for `None`;
+    /// `valid_say` must hold. For a channel the server lacks it answers
+    /// `NotSaid` and says nothing: the channel went after the client
+    /// wrote it.
     /// The picture's blobs must be on the server and fit their purposes,
     /// and its sides must be the full one's; the file's blob must be on
     /// the server, of the file's size. Else the server answers `NotSaid`
@@ -878,7 +892,9 @@ pub enum ServerMsg {
     },
     /// To the sender of a `Say` whose blobs the server does not hold as it
     /// names them, in place of its `Chat`. The sender stores them again
-    /// and says it again. It holds the `Say`'s `say_id`.
+    /// and says it again. Also to the sender of a `Say` to a channel the
+    /// server lacks, which the sender heard went before this: its line
+    /// fails. It holds the `Say`'s `say_id`.
     NotSaid(SayId),
     /// The channel's last chat messages, oldest first, to a user who enters
     /// it: after the `Welcome` or the user's own `Moved`.

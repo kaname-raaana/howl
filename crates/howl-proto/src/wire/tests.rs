@@ -161,11 +161,13 @@ fn samples() -> Vec<(String, Sample)> {
             name: "Ann".into(),
             avatar: None,
             invite: Some(Token([7; 16])),
+            off: false,
         }),
         O(Open::Session {
             name: "Bob".into(),
             avatar: Some(hash(1)),
             invite: None,
+            off: true,
         }),
         O(Open::Blobs),
         Client(C::Ping),

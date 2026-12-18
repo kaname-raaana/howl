@@ -138,6 +138,8 @@ pub struct Login {
     pub name: String,
     pub avatar: Option<Hash>,
     pub invite: Option<Token>,
+    /// The session starts out of voice.
+    pub off: bool,
     /// The link's address, the only one voice may come from.
     pub ip: IpAddr,
     pub conn: u64,
@@ -422,6 +424,7 @@ impl Hub {
             name,
             avatar,
             invite,
+            off,
             ip,
             conn,
             rev,
@@ -462,7 +465,8 @@ impl Hub {
             self.touch(hash);
         }
         let voice = VoiceSetup::generate(VoiceId(self.new_id()));
-        let place = Place::new(self.book.info.channels[0].id, self.book.is_silenced(id));
+        let mut place = Place::new(self.book.info.channels[0].id, self.book.is_silenced(id));
+        place.state.off = off;
         let _ = self.voice.send(ToVoice::Add(voice.clone(), ip, place));
         let mut users: Vec<_> = self
             .online
@@ -626,10 +630,12 @@ impl Hub {
             } => {
                 // Any member may post in any channel, as each is open to
                 // all: a message sent again lands where it was written,
-                // wherever its author is now.
-                let info = &self.book.info;
-                let channel =
-                    (channel.filter(|c| info.channel(*c).is_some())).unwrap_or(place.channel);
+                // wherever its author is now. One written for a channel
+                // that went lands nowhere else.
+                let channel = channel.unwrap_or(place.channel);
+                if self.book.info.channel(channel).is_none() {
+                    return self.send(To::User(id), ServerMsg::NotSaid(say_id));
+                }
                 let (name, color) = (s.name.clone(), s.color);
                 let pictured = image.iter().flat_map(|p| [p.full, p.thumb]);
                 let named: Vec<_> = pictured.chain(file.as_ref().map(|f| f.hash)).collect();
@@ -1491,6 +1497,7 @@ mod tests {
             name: format!("u{conn}"),
             avatar: None,
             invite,
+            off: false,
             ip: [127, 0, 0, 1].into(),
             conn,
             rev: howl_proto::WIRE_REV,
@@ -2492,11 +2499,12 @@ mod tests {
             .collect()
     }
 
-    /// A Say lands in the channel it names while the server has it, else
-    /// in the sender's own, in voice or out of it. One sent again finds the
-    /// copy taken in the channel it landed in.
+    /// A Say lands in the channel it names, or in the sender's own when it
+    /// names none, in voice or out of it. One that names a channel the
+    /// server lacks lands nowhere: its sender hears `NotSaid`. One sent
+    /// again finds the copy taken in the channel it landed in.
     #[test]
-    fn a_say_lands_in_the_channel_it_names_or_else_the_senders() {
+    fn a_say_lands_in_the_channel_it_names_or_the_senders_and_never_elsewhere() {
         let (mut hub, _voice) = hub();
         let mut ann = join(&mut hub, [1; 32], 1, 64);
         let mut bob = join(&mut hub, [2; 32], 2, 64);
@@ -2508,16 +2516,20 @@ mod tests {
             };
             hub.act(ann.id, 1, set_state(state));
             for (to, lands) in [
-                (None, LOBBY),
-                (Some(LOBBY), LOBBY),
-                (Some(SIDE), SIDE),
-                (Some(missing), LOBBY),
+                (None, Some(LOBBY)),
+                (Some(LOBBY), Some(LOBBY)),
+                (Some(SIDE), Some(SIDE)),
+                (Some(missing), None),
             ] {
+                ann.received();
                 bob.received();
-                hub.act(ann.id, 1, say_to(to, SayId::generate()));
+                let say_id = SayId::generate();
+                hub.act(ann.id, 1, say_to(to, say_id));
                 let got = bob.received();
                 let landed: Vec<_> = chats(&got).iter().map(|(c, _)| *c).collect();
-                assert_eq!(landed, [lands], "{to:?}, off: {off}");
+                assert_eq!(landed, Vec::from_iter(lands), "{to:?}, off: {off}");
+                let refused = ann.received().contains(&ServerMsg::NotSaid(say_id));
+                assert_eq!(refused, lands.is_none(), "{to:?}, off: {off}");
             }
         }
         let say_id = SayId::generate();
@@ -2531,6 +2543,38 @@ mod tests {
         assert!(bob.received().is_empty(), "taken once");
         let again = ann.received();
         assert_eq!(chats(&again), [(SIDE, taken)]);
+    }
+
+    /// A session opened out of voice starts out of it: its Welcome, the
+    /// others' `Joined` and the relay all hold it off, so no one hears a
+    /// user come into the first channel's voice and go again.
+    #[test]
+    fn a_session_opened_off_starts_out_of_voice() {
+        let (mut hub, mut voice) = hub();
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        bob.received();
+        let invite = Some(hub.book.member_invite());
+        let (mut login, mut ann) = login([1; 32], 1, 64, invite);
+        login.off = true;
+        hub.join(login, Vec::new());
+        let welcome = ann.received();
+        let Some(ServerMsg::Welcome { users, .. }) = welcome.first() else {
+            panic!("{welcome:?}")
+        };
+        let me = users.iter().find(|u| u.id == ann.id).unwrap();
+        assert!(me.state.off, "the Welcome");
+        let joined = bob.received();
+        assert!(
+            matches!(&joined[..], [ServerMsg::Joined(u)] if u.id == ann.id && u.state.off),
+            "{joined:?}"
+        );
+        let offs: Vec<_> = std::iter::from_fn(|| voice.try_recv().ok())
+            .filter_map(|v| match v {
+                ToVoice::Add(_, _, place) => Some(place.state.off),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(offs, [false, true], "the relay: Bob, then Ann");
     }
 
     /// Going out of voice ends the user's share and watch, as a move does.

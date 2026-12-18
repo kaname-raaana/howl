@@ -39,10 +39,10 @@ pub use msg::{
     MAX_CHAT_CHARS, MAX_INVITES, MAX_KEPT_CHANNELS, MAX_MEMBERS, MAX_MENTIONS, MAX_NAME_CHARS,
     MAX_ONLINE, MAX_SHARES, MAX_WATCHERS, MOVE_BURST, MOVE_WINDOW, MemberInfo, Mention, Open, PAGE,
     PAGE_BURST, PAGE_WINDOW, PING_INTERVAL, Posted, RATE_BURST, RATE_WINDOW, RENAME_BURST,
-    RENAME_WINDOW, SHARE_GRACE, SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo,
-    ShareKind, ShareRefusal, Token, UNREAD_MENTIONS, UNREAD_PARTS, User, UserId, VoiceState,
-    WATCH_BURST, WATCH_WINDOW, WELCOME_PARTS, now_ms, relay_bitrates, share_fits, valid_chat,
-    valid_chat_within, valid_mentions, valid_name, valid_say, valid_say_at,
+    RENAME_WINDOW, SHARE_GRACE, STATUS_BURST, STATUS_WINDOW, SayId, ServerInfo, ServerMsg,
+    ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token, UNREAD_MENTIONS, UNREAD_PARTS,
+    User, UserId, VoiceState, WATCH_BURST, WATCH_WINDOW, WELCOME_PARTS, now_ms, relay_bitrates,
+    share_fits, valid_chat, valid_chat_within, valid_mentions, valid_name, valid_say, valid_say_at,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

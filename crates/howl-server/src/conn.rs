@@ -10,9 +10,9 @@ use howl_proto::{
     Availability, BanTarget, Candidate, ChannelId, Chat, ClientMsg, CloseReason, Hash,
     IDLE_TIMEOUT, INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_WINDOW,
     MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_WINDOW, Open, OutOfWindow, PAGE_BURST,
-    PAGE_WINDOW, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, Reach, ServerMsg, ShareId,
-    UserId, VERSION, WATCH_BURST, WATCH_WINDOW, benchmarking_v4, global_v6, private_ip,
-    valid_mentions, valid_name, valid_say,
+    PAGE_WINDOW, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, Reach, STATUS_BURST,
+    STATUS_WINDOW, ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_WINDOW, benchmarking_v4,
+    global_v6, private_ip, valid_mentions, valid_name, valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -79,7 +79,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     };
     // Read once the handshake is done, so a ban made during it holds too.
     let banned = bans.borrow().contains(&BanTarget::ip(ip));
-    let (name, avatar, invite) = match first {
+    let (name, avatar, invite, off) = match first {
         // A blobs link reads no `ServerMsg`.
         Ok(Open::Blobs) if banned => return Ending::Lost,
         // After the client's first message, as a close before it may reach
@@ -89,7 +89,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             name,
             avatar,
             invite,
-        }) => (name, avatar, invite),
+            off,
+        }) => (name, avatar, invite, off),
         Ok(Open::Blobs) => {
             blobs::serve(link, UserId(peer), hub, shared, handshake).await;
             return Ending::Lost;
@@ -116,6 +117,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         name: name.clone(),
         avatar,
         invite,
+        off,
         ip,
         conn,
         rev: link.rev(),
@@ -131,11 +133,31 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     // A request read but not passed on, as its own budget is spent. Reads
     // wait behind it, so the hub gets the requests in order.
     let mut held: Option<Request> = None;
+    // The newest availability read and not passed on. It waits apart, as
+    // only the newest one matters and none must hold back the rest.
+    let mut status: Option<Request> = None;
     // Oldest first; each waits for the disk, and for the Welcome to go.
     let mut pages: VecDeque<Paging> = VecDeque::new();
     loop {
         let now = Instant::now();
         let mut paused = reads.wait(1, now);
+        let mut status_at = None;
+        if let Some(request) = status.take() {
+            if unsaved.is_some() {
+                status = Some(request);
+            } else if let Some(at) = budgets.wait(&request, now) {
+                status_at = Some(at);
+                status = Some(request);
+            } else {
+                budgets.spend(&request, now);
+                let Request::Hub(act) = request else {
+                    unreachable!("a status goes to the hub")
+                };
+                if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
+                    break Ending::Lost;
+                }
+            }
+        }
         if let Some(request) = held.take() {
             // Only once the hub let the user in: the disk reads a page only
             // for a member, and the hub may take the login after a request
@@ -217,6 +239,13 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         held = Some(Request::Page { channel, before });
                         continue;
                     }
+                    Ok(msg @ ClientMsg::SetAvailability { .. }) => {
+                        match validate(&msg, &bounds) {
+                            Ok(()) => status = Some(Request::Hub(Act::Msg(msg))),
+                            Err(reason) => break send_closed(&mut link, reason).await,
+                        }
+                        continue;
+                    }
                     Ok(ClientMsg::Bye) => break Ending::HungUp,
                     // A later revision's message, from a client that skipped
                     // its own check: it costs the read budget and nothing more.
@@ -245,6 +274,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 }));
             }
             () = sleep_until(paused.unwrap_or(idle)), if paused.is_some() => {}
+            () = sleep_until(status_at.unwrap_or(idle)), if status_at.is_some() => {}
             () = sleep_until(idle) => break Ending::Lost,
         }
     }
@@ -398,11 +428,12 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &Serve
 /// nothing spends none: the hub answers it with nothing, so a held one
 /// would keep the link silent for a window. The link cannot tell whether a
 /// request about the server changes anything, so each one spends. An
-/// avatar and an availability go to everyone, as a name does, so the
-/// three share a budget.
+/// avatar goes to everyone, as a name does, so the two share a budget; an
+/// availability has its own, as the device's idleness changes it too.
 struct Budgets {
     moves: Window,
     renames: Window,
+    statuses: Window,
     manage: Window,
     watches: Window,
     pages: Window,
@@ -427,6 +458,7 @@ impl Budgets {
         Self {
             moves: Window::new(MOVE_BURST, MOVE_WINDOW),
             renames: Window::new(RENAME_BURST, RENAME_WINDOW),
+            statuses: Window::new(STATUS_BURST, STATUS_WINDOW),
             manage: Window::new(MANAGE_BURST, MANAGE_WINDOW),
             watches: Window::new(WATCH_BURST, WATCH_WINDOW),
             pages: Window::new(PAGE_BURST, PAGE_WINDOW),
@@ -452,7 +484,7 @@ impl Budgets {
             ClientMsg::SetAvailability { availability, note }
                 if (*availability, note) != (self.availability.0, &self.availability.1) =>
             {
-                Some(&mut self.renames)
+                Some(&mut self.statuses)
             }
             msg if is_manage(msg) => Some(&mut self.manage),
             ClientMsg::Watch { share, .. } if self.watching != Some(*share) => {
@@ -551,6 +583,7 @@ mod tests {
             name: "Ann".into(),
             avatar: None,
             invite: None,
+            off: false,
         }
     }
 
@@ -826,11 +859,13 @@ mod tests {
         assert_eq!(at, [now, now, now, WINDOW, WINDOW]);
     }
 
-    /// An availability goes to everyone, as a name does, so it spends the
-    /// renames' budget; one the session has already spends none, the
-    /// first `Online` with no note included.
+    /// An availability has a budget of its own; one the session has
+    /// already spends none, the first `Online` with no note included. One
+    /// beyond the budget waits apart and holds back nothing: the requests
+    /// after it go at once, and of those that wait only the newest goes,
+    /// once the window allows.
     #[tokio::test(start_paused = true)]
-    async fn availabilities_spend_the_renames_budget() {
+    async fn availabilities_beyond_their_budget_wait_apart_and_only_the_newest_goes() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         let set = |availability, note: Option<&str>| ClientMsg::SetAvailability {
             availability,
@@ -842,11 +877,44 @@ mod tests {
             set(Availability::Away, None),
             set(Availability::Away, Some("lunch")),
             set(Availability::Busy, Some("lunch")),
-            ClientMsg::Ping,
+            ClientMsg::Rename("Bob".into()),
+            set(Availability::Online, None),
+            ClientMsg::Move(ChannelId(2)),
         ];
-        let at = arrivals(&mut link, &mut hub, &sent).await;
+        for msg in &sent {
+            link.send(msg).await.unwrap();
+        }
+        let start = Instant::now();
+        let mut got = Vec::new();
+        while got.len() < 6 {
+            let Some(ToHub::Act {
+                act: Act::Msg(msg), ..
+            }) = hub.recv().await
+            else {
+                panic!("no Act")
+            };
+            got.push((msg, start.elapsed()));
+        }
         let now = Duration::ZERO;
-        assert_eq!(at, [now, now, now, now, WINDOW, WINDOW]);
+        assert_eq!(
+            got,
+            [
+                (sent[0].clone(), now),
+                (sent[1].clone(), now),
+                (sent[2].clone(), now),
+                (sent[3].clone(), now),
+                (sent[5].clone(), now),
+                (sent[7].clone(), now),
+            ]
+        );
+        let Some(ToHub::Act {
+            act: Act::Msg(last),
+            ..
+        }) = hub.recv().await
+        else {
+            panic!("no Act")
+        };
+        assert_eq!((last, start.elapsed()), (sent[6].clone(), WINDOW));
     }
 
     /// A note holds as a name does.

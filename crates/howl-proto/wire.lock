@@ -1019,6 +1019,7 @@ Open = enum
     name: String
     avatar: Option<Hash>
     invite: Option<Token>
+    off: bool
   1 Blobs
 Picture = struct
   full: Hash

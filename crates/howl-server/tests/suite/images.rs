@@ -40,6 +40,7 @@ async fn log_in(
         name: "u".into(),
         avatar,
         invite,
+        off: false,
     };
     Session::log_in(addr, &key, me, &open).await.unwrap()
 }
