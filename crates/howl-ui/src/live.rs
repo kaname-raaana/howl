@@ -40,6 +40,7 @@ use crate::scene::{self, Answer, Confirm, Mark, PersonAction, Phase, VoiceSettin
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
 use crate::task::{outlive, owned};
 use crate::theme;
+use crate::transfer::Transfer;
 use crate::{stats, strings};
 
 thread_local! {
@@ -153,6 +154,14 @@ where
     });
 }
 
+/// How far the chat shown is read: its newest message the server
+/// numbered. A chat that shows none of the server's marks nothing, as its
+/// page may still be on its way.
+fn read_mark(chat: &Chat) -> Option<(ChannelId, u64)> {
+    let newest = chat.messages.iter().filter_map(|m| m.seq).max()?;
+    Some((chat.channel, newest))
+}
+
 /// The server whose chat this user reads now: on screen with nothing
 /// over it, in the app's main window while the app is in front with the
 /// focus. Notes and read marks both go by it.
@@ -220,6 +229,35 @@ pub trait Shell: Copy + 'static {
         let opening = open_path(path);
         async move { opening.await.is_ok() }
     }
+
+    /// Lets the user keep `path`, a file Howl made, where they choose:
+    /// the desktop's save dialog, which offers the file's name, then a
+    /// copy there. A phone shows the share sheet instead. After
+    /// `Kept::Shared` the app the user chose still reads `path`.
+    fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let asking = pick_save_path(SaveDialog::new().file_name(name.unwrap_or_default()));
+        async move {
+            match asking.await {
+                Ok(Some(to)) if std::fs::copy(&path, &to).is_ok() => Kept::Kept,
+                Ok(None) => Kept::Cancelled,
+                _ => Kept::Failed,
+            }
+        }
+    }
+}
+
+/// How `Shell::keep_file` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// The file is where the user chose: copied there, or the app it went
+    /// to finished with it.
+    Kept,
+    /// The user chose an app, which reads the file after this answer and
+    /// may not keep it. Android tells no more.
+    Shared,
+    Cancelled,
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -296,6 +334,8 @@ pub struct Live {
     pub chat_problem: Signal<Option<(ChatProblem, u64)>>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
+    /// Where 导出身份 or 导入身份 stands.
+    pub transfer: Signal<Transfer>,
     /// The views that show each `Feed`.
     feeds: Feeds,
 }
@@ -346,6 +386,7 @@ impl Default for Live {
             viewing: signal(None),
             chat_problem: signal(None),
             handing: signal(Vec::new()),
+            transfer: signal(Transfer::default()),
             feeds: Feeds::new(),
         }
     }
@@ -707,8 +748,8 @@ impl Live {
 
     /// Sends a failed message of the chat of `server` again; the line
     /// says why it stays failed, as for a new message.
-    pub fn resend(self, server: Option<&Server>, id: i64) {
-        let Some(sent) = core(|c| c.resend(server, id)).flatten() else {
+    pub fn resend(self, server: Option<&Server>, m: &Message) {
+        let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
         outlive(async move {
@@ -936,10 +977,11 @@ impl Live {
     }
 
     /// Marks the chat of `reading`, the server whose chat this user reads,
-    /// read, as each of its messages comes.
+    /// read up to its newest message shown, as each of its messages comes.
     fn mark_read(self, reading: Option<ServerKey>) {
         let Some(key) = reading else { return };
-        let Some(channel) = self.chats.with(|c| c.get(&key).map(|c| c.channel)) else {
+        let shown = self.chats.with(|c| c.get(&key).and_then(read_mark));
+        let Some((channel, newest)) = shown else {
             return;
         };
         let unread = self.servers.with(|all| {
@@ -949,7 +991,7 @@ impl Live {
                 .is_some_and(|c| c.unread)
         });
         if unread {
-            core(|c| c.read(key, channel, u64::MAX));
+            core(|c| c.read(key, channel, newest));
         }
     }
 
@@ -967,6 +1009,14 @@ impl Live {
         let room = server.room.as_ref();
         let channel = room.and_then(|r| r.channel(channel));
         self.connected(server) && channel.is_some_and(|c| c.unread)
+    }
+
+    /// Whether the status and its text show for this user to set, as
+    /// `scene::shows_status` tells.
+    pub fn shows_status(&self) -> bool {
+        let settings = self.settings.get();
+        self.servers
+            .with(|all| scene::shows_status(all, settings.as_ref()))
     }
 
     /// The chat that shows for `server` has a message newer than this user
@@ -1456,6 +1506,27 @@ impl Live {
         self.audio
             .with(|a| self.settings.with(|s| scene::voice_settings(a, s.as_ref())))
     }
+
+    /// A press of 试音: it ends a test that runs, else starts one, where
+    /// `MicTestButton::ask` says so only once the user confirmed
+    /// `scene::mic_test_confirm`, which `ask` shows. The user's word is
+    /// for this start alone.
+    pub fn press_mic_test<F>(self, ask: impl FnOnce(Confirm) -> F)
+    where
+        F: Future<Output = Answer> + 'static,
+    {
+        let test = untracked(move || self.voice_settings().mic_test);
+        let start = || {
+            core(|c| c.set_mic_test(true));
+        };
+        match (test.running, test.ask) {
+            (true, _) => {
+                core(|c| c.set_mic_test(false));
+            }
+            (false, false) => start(),
+            (false, true) => confirmed(scene::mic_test_confirm(), ask, start),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1754,8 +1825,8 @@ mod tests {
     }
 
     /// The call bar follows the microphone's server alone, while it
-    /// connects, is online or retries: a server in view, joined or on its
-    /// way, holds no call until 加入.
+    /// connects, is online or retries, in its voice: a server in view,
+    /// joined or on its way, holds no call until 加入.
     #[test]
     fn the_call_is_the_microphones_server_whatever_is_in_view() {
         with_live(|live, _app| {
@@ -1773,10 +1844,34 @@ mod tests {
             live.picked.set(Some(B));
             live.settings.set(Some(active(A)));
             assert_eq!(call(), Some(A), "B in view, the call A's");
+            let mut out = online(A);
+            out.room.as_mut().unwrap().members[0].in_voice = false;
+            live.servers.set(vec![out]);
+            assert_eq!(call(), None, "out of voice, the microphone goes nowhere");
             live.servers
                 .set(vec![fixture::server(A, Status::Off, None)]);
             assert_eq!(call(), None, "a server off has no call");
         });
+    }
+
+    /// A chat is read up to its newest message shown: none while it shows
+    /// nothing of the server's, as its page is on its way, and not past a
+    /// message this user still sends.
+    #[test]
+    fn a_chat_is_read_up_to_its_newest_message_shown() {
+        let chat = |messages| Chat {
+            channel: ChannelId(2),
+            older: Default::default(),
+            messages,
+        };
+        assert_eq!(read_mark(&chat(Vec::new())), None);
+        let sending = Message {
+            seq: None,
+            ..fixture::message(9, 1)
+        };
+        assert_eq!(read_mark(&chat(vec![sending.clone()])), None);
+        let shown = vec![fixture::message(4, 2), fixture::message(6, 2), sending];
+        assert_eq!(read_mark(&chat(shown)), Some((ChannelId(2), 6)));
     }
 
     /// A server shows what this user missed there only while connected:

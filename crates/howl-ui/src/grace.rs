@@ -1,7 +1,7 @@
 //! A drop the core repairs at once never shows. A server whose link drops
 //! after it was online, other than by a protocol break, is held for up to
 //! `GRACE`: the apps show it online, so a link back within it shows no
-//! 正在重连, no dimming and no signal cross. Only what the user sees reads
+//! 正在重连, no dimming and no reconnecting bars. Only what the user sees reads
 //! the hold: the status words, the signal, the dimming, and which open
 //! windows and sheets stay (`Live::kept_open`), so a drop closes none and
 //! keeps what the user typed. Sending, joins, menu entries and every other

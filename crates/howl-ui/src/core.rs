@@ -11,18 +11,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use howl_client::{Action, AdminChange, Client, Codec, valid_name};
+pub use howl_client::trigger::Hotkey;
+use howl_client::{
+    Action, AdminChange, Client, Codec, IdentityError, Imported, Opened, valid_name,
+};
 pub use howl_client::{
-    Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, Ban, BanTarget, CanShare, Channel,
-    ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery, Denied, DeviceKind, DeviceName,
-    Failure, FileState, Hash, ImageError, Img, ImgState, Invite, LEVEL_FLOOR, Lens, MAX_CHAT_CHARS,
-    MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_PIXELS, MIN_DB, Media, Member, MemberInfo, Message,
-    MessageFile, MessageImage, MicLevel, NotSent, Notice, NoticeKind, Older, Pick, Playback,
-    RELAY_BITRATES, Refusal, Room, STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey,
-    Settings, ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality,
-    ShareSource, ShareStats, Sharing, Source, Status, Still, Talk, Threshold, Token, Transmit,
-    Transport, Unfetched, Update, UserId, VERSION, Version, Video, VoiceQuality, Volume,
-    WatchLayers, WatchStats, WatcherStats, config_dir, now_ms,
+    Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, AudioPlayback, Availability, Ban,
+    BanTarget, CanShare, Channel, ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery,
+    Denied, DeviceKind, DeviceName, Failure, FileState, Hash, ImageError, Img, ImgState, Invite,
+    LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
+    MAX_PIXELS, MIN_DB, Media, Member, MemberInfo, Message, MessageFile, MessageImage, MicLevel,
+    NotSent, Notice, NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room,
+    STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps,
+    ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality, ShareSource, ShareStats, Sharing,
+    Source, Status, Still, Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId,
+    VERSION, Version, Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats,
+    config_dir, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,9 +41,17 @@ use crate::scene::{MicButton, PersonAction, Phase};
 use crate::share::{Asked, ShareChoices};
 use crate::{grace, invite, scene, theme};
 
+/// The most characters a status text holds, as a name does: its field
+/// takes no more, so `Core::set_note` never drops one for its length.
+pub const STATUS_TEXT_CHARS: u32 = 32;
+
 /// Under the core's directory: the one file a phone handed to another app
 /// last, under its own name.
 const HANDED_DIR: &str = "handed";
+
+/// Under the core's directory: the identity file of the last export, which
+/// an app the user chose may still read.
+const EXPORTED_DIR: &str = "exported";
 
 /// Each invite link stays valid for two weeks, within the days a server
 /// allows. The user picks no other.
@@ -57,6 +69,8 @@ pub struct Core {
     video: Arc<dyn Video>,
     /// Where a phone puts a file it hands to another app.
     handed: PathBuf,
+    /// Where an export puts the identity file: `identity::write_export`.
+    exported: PathBuf,
 }
 
 /// A draft sent, and the core's answer to come.
@@ -189,6 +203,9 @@ impl Core {
         let client = Client::start(dir, media, video.clone(), move |u| {
             let _ = tx.send(u);
         })?;
+        // The app the user chose had the last run to read its export.
+        let exported = dir.join(EXPORTED_DIR);
+        let _ = std::fs::remove_dir_all(&exported);
         let (found, device) = oneshot::channel();
         let probed = video.clone();
         std::thread::Builder::new()
@@ -214,6 +231,7 @@ impl Core {
                 sending,
                 video,
                 handed: dir.join(HANDED_DIR),
+                exported,
             },
             updates,
         ))
@@ -251,6 +269,18 @@ impl Core {
         /// 离开: disconnects; the server stays saved and off until the user
         /// joins it again. With the microphone there, it goes nowhere.
         pub fn leave(server: ServerKey) => Action::Disconnect(server);
+        /// 离开语音: this user stays online on `server`, in their channel, to
+        /// read and write the chat, and leaves its voice: they neither talk
+        /// nor hear there, and their share and watch end. It holds through
+        /// dropped links and restarts; connecting again by hand starts in
+        /// voice. Only while `scene::can_leave_voice`.
+        pub fn leave_voice(server: ServerKey) => Action::LeaveVoice(server);
+        /// 在线, 暂离 or 请勿打扰 on every server that knows it, kept on this
+        /// device. 请勿打扰 also shows no message notifications here.
+        pub fn set_availability(availability: Availability) => Action::SetAvailability(availability);
+        /// No input reached the device for a while (`true`), or it came
+        /// back: meanwhile 在线 shows as 暂离.
+        pub fn set_idle(idle: bool) => Action::SetIdle(idle);
         pub fn set_muted(muted: bool) => Action::SetMuted(muted);
         /// Sound off also mutes; sound on brings the microphone back as it was.
         pub fn set_sound_off(off: bool) => Action::SetSoundOff(off);
@@ -321,14 +351,23 @@ impl Core {
         /// while muted, and the microphone is in use. `feeds::Feed::Meter`
         /// turns it on and off.
         pub(crate) fn show_meter(on: bool) => Action::Meter(on);
+        /// 试音: starts or ends it. It starts only while the meter shows and
+        /// `scene::MicTestButton::blocked` is `None`; it ends by itself with
+        /// the meter, voice, a failed device, or a move to an output that
+        /// may play into the room. A press goes through
+        /// `Live::press_mic_test`, which asks first where it must.
+        pub(crate) fn set_mic_test(on: bool) => Action::MicTest(on);
         /// 语音激活 or 按键说话. A new mode starts with nothing held.
         pub fn set_transmit(transmit: Transmit) => Action::SetTransmit(transmit);
-        /// The next key or mouse button pressed, in any app, becomes the talk
-        /// key; Escape binds nothing. The press reaches the app it went to.
-        pub fn bind_talk_key() => Action::CaptureTalkKey(true);
-        pub fn cancel_binding() => Action::CaptureTalkKey(false);
-        /// Unbinds the talk key: the key mode then waits for a new one.
-        pub fn clear_talk_key() => Action::SetTalkKey(None);
+        /// The next key or mouse button pressed, in any app, binds the
+        /// hotkey, and leaves another hotkey that had it; Escape binds
+        /// nothing. The press reaches the app it went to. Where the system
+        /// has not asked the user for access yet (macOS), it asks now.
+        pub fn bind_key(hotkey: Hotkey) => Action::CaptureKey(Some(hotkey));
+        pub fn cancel_binding() => Action::CaptureKey(None);
+        /// Unbinds the hotkey. Without a talk key, the key mode waits for
+        /// a new one.
+        pub fn clear_key(hotkey: Hotkey) => Action::SetKey(hotkey, None);
         /// Asks the system to let Howl see keys pressed in other apps. On
         /// macOS the system asks the user once; call it only on their press.
         pub fn request_key_access() => Action::RequestKeyAccess;
@@ -421,17 +460,33 @@ impl Core {
         Ok(joined)
     }
 
-    /// Opening a channel joins it: this user moves to `channel` on
-    /// `server`, and the call comes with them. Only while `server` is
+    /// Opening a channel: in voice, this user moves to `channel` on
+    /// `server`, the call comes with them, and the chat shows it. Out of
+    /// voice, the chat shows it and nothing moves. Only while `server` is
     /// online.
     pub fn join(&self, server: &Server, channel: ChannelId) {
         self.run(plan::join_channel(server, channel));
     }
 
+    /// 加入语音: back into the voice of `server`, in the channel whose chat
+    /// shows (`scene::viewed`); the call comes with this user. Only while
+    /// `scene::can_join_voice`.
+    pub fn join_voice(&self, server: &Server) {
+        self.run(plan::join_voice(server));
+    }
+
+    /// 状态文字: the line shown with the availability, on every server
+    /// that knows it; empty clears it. One the core would refuse is not
+    /// kept.
+    pub fn set_note(&self, note: &str) -> Result<(), FieldProblem> {
+        self.client.act(Action::SetNote(plan::status_text(note)?));
+        Ok(())
+    }
+
     /// Opens `place`, a pressed note's conversation, as opening its
-    /// channel would: the call comes to its server, and this user moves to
-    /// the channel unless there. Only while its server is online, as
-    /// `notify::open` tells.
+    /// channel would, unless its chat shows already: in voice, the call
+    /// comes to its server, and this user moves to the channel. Only while
+    /// its server is online, as `notify::open` tells.
     pub fn open_note(&self, servers: &[Server], place: &Place) {
         self.run(plan::open_note(servers, place));
     }
@@ -466,6 +521,37 @@ impl Core {
     /// stays there.
     pub fn handed_dir(&self) -> &Path {
         &self.handed
+    }
+
+    /// Where an export puts the identity file.
+    pub fn exported_dir(&self) -> &Path {
+        &self.exported
+    }
+
+    /// This user's key as an identity file sealed with `passphrase`:
+    /// `Client::export_identity`.
+    pub fn export_identity(
+        &self,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Vec<u8>, IdentityError>> + use<> {
+        self.client.export_identity(passphrase)
+    }
+
+    /// Opens an identity file with its passphrase: `Client::open_identity`.
+    pub fn open_identity(
+        &self,
+        file: Vec<u8>,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Opened, IdentityError>> + use<> {
+        self.client.open_identity(file, passphrase)
+    }
+
+    /// Makes this device the user of `opened`: `Client::use_identity`.
+    pub fn use_identity(
+        &self,
+        opened: Opened,
+    ) -> impl Future<Output = Result<Imported, IdentityError>> + use<> {
+        self.client.use_identity(opened)
     }
 
     /// Uses an image file's bytes as the user chose: the core says by
@@ -505,15 +591,15 @@ impl Core {
         Ok(())
     }
 
-    /// Sends a failed message of the chat of `server` again, only while
-    /// `scene::can_resend` lets it: a menu keeps the items it opened with.
-    /// The core answers as it does a new message.
+    /// Sends `m`, a failed message of the chat of `server`, again, only
+    /// while `scene::can_resend` lets it: a menu keeps the items it
+    /// opened with. The core answers as it does a new message.
     pub fn resend(
         &self,
         server: Option<&Server>,
-        message: i64,
+        m: &Message,
     ) -> Option<impl Future<Output = Sent> + use<>> {
-        scene::can_resend(server).then(|| self.client.resend(message))
+        scene::can_resend(server, m).then(|| self.client.resend(m.id))
     }
 
     /// The name for every server without one of its own. A name the
@@ -841,31 +927,73 @@ mod plan {
         }
     }
 
+    /// Out of voice the call stays where it is: the microphone would go
+    /// nowhere here.
     pub fn join_channel(server: &Server, channel: ChannelId) -> Vec<Action> {
         if !scene::Phase::of(Some(server)).can_join_channel() {
             return Vec::new();
         }
+        let key = server.key;
+        if (server.room.as_ref()).is_some_and(|r| !scene::in_voice(r)) {
+            let channel = Some(channel);
+            return vec![Action::ViewChat {
+                server: key,
+                channel,
+            }];
+        }
         let mut out = take_call(server);
         out.push(Action::Join {
+            server: key,
+            channel,
+        });
+        out
+    }
+
+    pub fn join_voice(server: &Server) -> Vec<Action> {
+        let room = server.room.as_ref();
+        let Some(channel) = room.and_then(scene::viewed) else {
+            return Vec::new();
+        };
+        if !scene::can_join_voice(server) {
+            return Vec::new();
+        }
+        let mut out = take_call(server);
+        out.push(Action::JoinVoice {
             server: server.key,
             channel,
         });
         out
     }
 
+    /// A status text as the core keeps it: without surrounding spaces,
+    /// none for an empty one.
+    pub fn status_text(text: &str) -> Result<Option<String>, FieldProblem> {
+        match text.trim() {
+            "" => Ok(None),
+            n if valid_name(n) => Ok(Some(n.to_owned())),
+            _ => Err(FieldProblem::BadName),
+        }
+    }
+
+    /// A note's conversation shows; in voice, as opening its channel does.
     pub fn open_note(servers: &[Server], place: &Place) -> Vec<Action> {
         let Some(server) = servers.iter().find(|s| s.key == place.server) else {
+            return Vec::new();
+        };
+        let Some(room) = server.room.as_ref() else {
             return Vec::new();
         };
         if server.status != Status::Online {
             return Vec::new();
         }
-        let here = Place::of(server).is_some_and(|p| p.channel == place.channel);
-        let known = (server.room.as_ref()).is_some_and(|r| r.channel(place.channel).is_some());
-        if known && !here {
+        let shown = Place::of(server).is_some_and(|p| p.channel == place.channel);
+        let known = room.channel(place.channel).is_some();
+        if known && !shown {
             join_channel(server, place.channel)
-        } else {
+        } else if scene::in_voice(room) {
             take_call(server)
+        } else {
+            Vec::new()
         }
     }
 
@@ -1066,7 +1194,13 @@ mod tests {
     fn server(key: ServerKey, status: Status, room: bool) -> Server {
         let room = room.then(|| Room {
             version: howl_client::VERSION,
-            latency: Some(5),
+            link: [howl_client::LinkMark::Pong {
+                at_ms: 0,
+                rtt_ms: 5,
+                due: 0,
+                lost: 0,
+            }]
+            .into(),
             ..fixture::room(vec![fixture::member(1, 1)])
         });
         fixture::server(key, status, room)
@@ -1161,6 +1295,69 @@ mod tests {
         let on_its_way = [server(A, Status::Connecting { attempt: 1 }, true)];
         assert_eq!(plan::open_note(&on_its_way, &place(2)), []);
         assert_eq!(plan::open_note(&[], &place(2)), []);
+        // Out of voice the note's chat shows, and the call stays.
+        let out = [out_of_voice(A)];
+        let view = |channel| Action::ViewChat {
+            server: A,
+            channel: Some(ChannelId(channel)),
+        };
+        assert_eq!(plan::open_note(&out, &place(2)), [view(2)]);
+        assert_eq!(plan::open_note(&out, &place(1)), [], "it shows");
+    }
+
+    /// `server(.., true)` with this user out of voice.
+    fn out_of_voice(key: ServerKey) -> Server {
+        let mut s = server(key, Status::Online, true);
+        s.room.as_mut().unwrap().members[0].in_voice = false;
+        s
+    }
+
+    /// In voice, opening a channel moves there with the call; out of it,
+    /// it shows the channel's chat and takes no call, and 加入语音 comes
+    /// back in that channel with the call.
+    #[test]
+    fn out_of_voice_a_channel_opens_its_chat_and_join_voice_comes_back_there() {
+        let online = server(A, Status::Online, true);
+        let join = Action::Join {
+            server: A,
+            channel: ChannelId(2),
+        };
+        assert_eq!(
+            plan::join_channel(&online, ChannelId(2)),
+            [Action::SetActive(A), join]
+        );
+        assert_eq!(plan::join_voice(&online), [], "in voice already");
+        let mut out = out_of_voice(A);
+        let view = Action::ViewChat {
+            server: A,
+            channel: Some(ChannelId(2)),
+        };
+        assert_eq!(plan::join_channel(&out, ChannelId(2)), [view]);
+        out.room.as_mut().unwrap().viewing = Some(ChannelId(2));
+        let back = Action::JoinVoice {
+            server: A,
+            channel: ChannelId(2),
+        };
+        assert_eq!(plan::join_voice(&out), [Action::SetActive(A), back]);
+        let down = Server {
+            status: Status::Off,
+            ..out
+        };
+        assert_eq!(plan::join_voice(&down), []);
+    }
+
+    /// 状态文字 goes without surrounding spaces; empty clears it, and one
+    /// the core would refuse goes nowhere.
+    #[test]
+    fn a_status_text_is_checked_as_a_name() {
+        assert_eq!(plan::status_text("  开会 "), Ok(Some("开会".into())));
+        assert_eq!(plan::status_text("  "), Ok(None));
+        // Past the characters a name takes.
+        let most = STATUS_TEXT_CHARS as usize;
+        assert!(plan::status_text(&"长".repeat(most)).is_ok_and(|t| t.is_some()));
+        let long = "长".repeat(most + 1);
+        assert_eq!(plan::status_text(&long), Err(FieldProblem::BadName));
+        assert_eq!(plan::status_text("a\nb"), Err(FieldProblem::BadName));
     }
 
     /// The chat asks for older messages only while there may be some and
@@ -1223,19 +1420,24 @@ mod tests {
     }
 
     /// A failed message goes again only while its server is online, so a
-    /// menu that opened online sends nothing after the link drops.
+    /// menu that opened online sends nothing after the link drops. Only
+    /// its author sends it: one of the identity this device used before an
+    /// import stays failed.
     #[test]
-    fn a_resend_goes_only_while_online() {
+    fn a_resend_goes_only_while_online_and_as_its_author() {
+        let mine = fixture::message(1, 1);
         let online = server(A, Status::Online, true);
-        assert!(scene::can_resend(Some(&online)));
+        assert!(scene::can_resend(Some(&online), &mine));
+        let before_import = fixture::message(2, 7);
+        assert!(!scene::can_resend(Some(&online), &before_import));
         let retrying = Status::Retrying {
             attempt: 1,
             retry_at_ms: 0,
             error: Failure::Dropped,
         };
         let down = server(A, retrying, true);
-        assert!(!scene::can_resend(Some(&down)));
-        assert!(!scene::can_resend(None));
+        assert!(!scene::can_resend(Some(&down), &mine));
+        assert!(!scene::can_resend(None, &mine));
     }
 
     /// With the sound off, the mic offers to unmute, and a press brings

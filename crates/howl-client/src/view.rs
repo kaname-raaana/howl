@@ -5,15 +5,16 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use howl_audio::trigger::{Access, Trigger};
+use howl_audio::trigger::{Access, Bindings, Hotkey, Trigger};
 pub use howl_audio::{
     Cue, Device as AudioDevice, DeviceError as AudioError, DeviceEvent as AudioEvent, DeviceKind,
-    DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Threshold,
+    DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Playback as AudioPlayback,
+    Threshold,
 };
 pub use howl_proto::{
-    Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, ExtensionInfo, Hash, Invite,
-    InviteInfo, MemberInfo, Mention, RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind,
-    Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
+    Availability, Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, ExtensionInfo,
+    Hash, Invite, InviteInfo, MemberInfo, Mention, PING_INTERVAL, RELAY_BITRATES, Reach, Scopes,
+    ServerKey, ShareId, ShareKind, Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -69,11 +70,34 @@ pub enum Action {
     /// online the microphone goes nowhere; the core never picks another.
     SetActive(ServerKey),
     /// Moves to a channel of the room shown, and back to it after each
-    /// reconnect.
+    /// reconnect. The chat shows that channel. Out of voice, the user
+    /// stays out of it.
     Join {
         server: ServerKey,
         channel: ChannelId,
     },
+    /// Leaves the voice of `server` and stays online there, in the same
+    /// channel, to read and write its chat: the server relays no voice
+    /// from or to this user, and their share and watch there end. With no
+    /// other call the audio device closes. Its sound stops here at once.
+    /// It holds through dropped links and restarts until the user's own
+    /// `Disconnect`, or a refusal, ends the session. Only where
+    /// `Room::presence` holds.
+    LeaveVoice(ServerKey),
+    /// Moves to `channel`, as `Join` does, and back into its voice.
+    JoinVoice {
+        server: ServerKey,
+        channel: ChannelId,
+    },
+    /// What this user tells everyone of whether to reach them, on every
+    /// server where `Room::presence` holds. Saved in the store.
+    SetAvailability(Availability),
+    /// The line shown with the availability, or `None` for none. One that
+    /// fails `valid_name` changes nothing. Saved in the store.
+    SetNote(Option<String>),
+    /// No input reached the device for a while, or input came back: while
+    /// idle, an availability of `Online` goes out as `Away`. Not kept.
+    SetIdle(bool),
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
     SetSoundOff(bool),
@@ -180,14 +204,21 @@ pub enum Action {
     /// does, the device stays open out of a call, the muted microphone is
     /// rated too, and `Update::Meter` comes 25 times a second.
     Meter(bool),
-    /// Binds the talk key, or with `None` unbinds it. A trigger that
-    /// `Trigger::bindable` refuses changes nothing. It ends a capture.
-    SetTalkKey(Option<Trigger>),
-    /// While on, the next key or button the user presses becomes the talk
-    /// key; Escape ends the capture and binds nothing.
-    CaptureTalkKey(bool),
+    /// Starts or ends 试音. It starts only while a meter runs and
+    /// `Audio::mic_test` is not `Blocked`. At `MicTest::Ask`, the front end
+    /// asks the user first.
+    MicTest(bool),
+    /// Binds the hotkey, or with `None` unbinds it, as `Bindings::set`
+    /// does: a trigger another hotkey has moves to this one. It ends a
+    /// capture.
+    SetKey(Hotkey, Option<Trigger>),
+    /// While `Some`, the next key or button the user presses binds this
+    /// hotkey; Escape ends the capture and binds nothing. Where the
+    /// system has not asked the user for access yet (macOS), a capture
+    /// asks.
+    CaptureKey(Option<Hotkey>),
     /// Asks the system to let Howl see keys pressed in other apps, where
-    /// it asks the user (macOS), and only while the key mode is on.
+    /// it asks the user (macOS), and only while a listener runs.
     RequestKeyAccess,
     /// The talk button on screen is down. It talks in the key mode only;
     /// the front end sends `false` also when the button loses the pointer
@@ -544,6 +575,41 @@ pub struct Sample {
 /// The newest `Sample`s a share's stats keep: a minute of them.
 pub const STATS_HISTORY: usize = 60;
 
+/// What happened on a server's link, at `at_ms` by this device's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkMark {
+    /// A ping came back after `rtt_ms`. Since the mark before, the server
+    /// sent this device `due` voice datagrams, and `lost` of them never
+    /// came, before FEC restored any. Only the server's way to this
+    /// device: the server numbers what it sends each listener.
+    Pong {
+        at_ms: u64,
+        rtt_ms: u16,
+        due: u32,
+        lost: u32,
+    },
+    /// The online link dropped: it was down until the next `Pong`.
+    Dropped { at_ms: u64 },
+}
+
+impl LinkMark {
+    pub fn at_ms(self) -> u64 {
+        match self {
+            LinkMark::Pong { at_ms, .. } | LinkMark::Dropped { at_ms } => at_ms,
+        }
+    }
+
+    pub fn rtt_ms(self) -> Option<u16> {
+        match self {
+            LinkMark::Pong { rtt_ms, .. } => Some(rtt_ms),
+            LinkMark::Dropped { .. } => None,
+        }
+    }
+}
+
+/// The newest `LinkMark`s a server keeps: more than an hour of pings.
+pub const LINK_HISTORY: usize = 360;
+
 /// The share this user watches on a server, over the last second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchStats {
@@ -843,12 +909,19 @@ pub struct Settings {
     pub cues: bool,
     /// Whether a new message shows a system notification. On by default.
     pub notify: bool,
+    /// What this user chose to tell others of whether to reach them.
+    /// `Online` by default.
+    pub availability: Availability,
+    /// The line this user shows with it.
+    pub note: Option<String>,
     /// The avatar for every server without one of its own.
     pub avatar: Option<Img>,
     pub transmit: Transmit,
     /// How loud speech must be for the voice gate to open.
     pub threshold: Threshold,
-    pub talk_key: Option<Trigger>,
+    /// The talk key acts in the key mode only; the mute and deafen keys
+    /// act in both modes.
+    pub keys: Bindings,
     /// The largest picture this user's shares send.
     pub share_quality: ShareQuality,
     pub share_fps: ShareFps,
@@ -871,21 +944,22 @@ pub enum Transmit {
     Key,
 }
 
-/// The talk key and button now; not kept.
+/// The hotkeys and the talk button now; not kept.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Talk {
-    /// `None` while the key mode is off and no capture runs, and until the
-    /// listener says.
+    /// `None` while no listener runs, and until it says. One runs in the
+    /// key mode, while a mute or deafen key is bound, and while a capture
+    /// waits.
     pub access: Option<Access>,
-    /// The next key or button pressed becomes the talk key.
-    pub capturing: bool,
+    /// The next key or button pressed binds this hotkey.
+    pub capturing: Option<Hotkey>,
     /// In the key mode, the talk key or the talk button is down and the
     /// microphone sends: the user talks. Muted or between servers, a
     /// press shows nothing.
     pub held: bool,
-    /// The talk key is one this device cannot see, such as Caps Lock on
+    /// The bindings of keys this device cannot see, such as Caps Lock on
     /// macOS.
-    pub unseen: bool,
+    pub unseen: Bindings,
 }
 
 /// What the client's audio device lists, runs on, or failed with.
@@ -907,6 +981,35 @@ pub struct Audio {
     /// The output chosen carries the microphone too, and `inputs` stays
     /// empty: one choice routes the whole call.
     pub output_carries_mic: bool,
+    pub mic_test: MicTest,
+}
+
+/// 试音: the user hears their own voice as a call would send it, through
+/// the meter's microphone. It keeps nothing: it ends with the meter, voice,
+/// a device that fails, the app going to the background, or a move to an
+/// output that may play into the room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MicTest {
+    /// A press starts it.
+    #[default]
+    Off,
+    /// The output's type does not say whether the microphone hears it, so
+    /// the user confirms they wear headphones before a press starts it.
+    Ask,
+    Running,
+    /// It cannot start now, nor run.
+    Blocked(MicTestBlock),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicTestBlock {
+    /// The user is in voice on a server, which has the microphone.
+    InVoice,
+    /// The output plays into the room, where the microphone would hear it
+    /// and feed back.
+    Loudspeaker,
+    /// The device failed, or the user took the microphone from the app.
+    Device,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1002,8 +1105,12 @@ pub struct Room {
     /// The server marks bots and lists its extensions: its session is of
     /// `EXTENSIONS_REV` at least. An older one's bots show as people.
     pub extensions: bool,
-    /// The last ping's round trip, in milliseconds.
-    pub latency: Option<u32>,
+    /// The link since it last came up from off, oldest first. Time with
+    /// no mark, as while this device slept, has no data.
+    pub link: Arc<[LinkMark]>,
+    /// When this session came online, by this device's clock; `None` while
+    /// the link is down.
+    pub online_ms: Option<u64>,
     /// The server's icon, as an admin set it.
     pub icon: Option<Img>,
     /// In the order shown.
@@ -1032,6 +1139,14 @@ pub struct Room {
     /// stays where the server holds them: whom they hear, and where a
     /// message of theirs may go.
     pub going: Option<ChannelId>,
+    /// The channel whose chat the user chose to see with
+    /// `Action::ViewChat`; `None` shows the one `going` names, else their
+    /// own. A message goes to the channel its chat shows.
+    pub viewing: Option<ChannelId>,
+    /// The server knows of voice apart from being online and of
+    /// availability (wire revision 3): `Action::LeaveVoice` and the
+    /// availability work here.
+    pub presence: bool,
     pub rights: Rights,
     /// Someone entered or left this user's channel, or the server denied
     /// this user a request. The core removes it when it expires; a newer
@@ -1243,6 +1358,14 @@ pub struct Member {
     /// As the server gave it: one person's on that server.
     pub color: Color,
     pub avatar: Option<Img>,
+    /// In the voice of their channel, as the server recorded it; for
+    /// this user, their choice, which the server holds once it echoes.
+    /// Out of voice they are online, read and write the chat, and neither
+    /// talk nor hear.
+    pub in_voice: bool,
+    pub availability: Availability,
+    /// The line they show with it.
+    pub note: Option<String>,
 }
 
 /// How loud one person plays for this user, the same on every server.
@@ -1322,6 +1445,9 @@ pub enum Older {
 pub struct Message {
     /// Stays the same from sending to sent.
     pub id: i64,
+    /// The server's number for it, once sent: a chat shown is read up to
+    /// its newest.
+    pub seq: Option<u64>,
     pub author: UserId,
     /// The author's name and color when they sent it.
     pub name: String,
@@ -1410,8 +1536,9 @@ pub type Sent = Result<(), NotSent>;
 /// stays with the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotSent {
-    /// The user is not in that channel, or is on the way to another,
-    /// where the server would put it.
+    /// The server has no such channel. One before wire revision 3 puts a
+    /// message where it holds the user: there the user is not in that
+    /// channel, or is on the way to another.
     NotHere,
     /// No text but white space.
     Empty,

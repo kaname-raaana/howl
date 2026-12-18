@@ -84,6 +84,7 @@ async fn a_user_who_sends_other_requests_instead_of_pings_stays_online() {
         for muted in [true, false] {
             advance(gap).await;
             let state = VoiceState {
+                off: false,
                 muted,
                 deafened: false,
             };
@@ -148,6 +149,7 @@ async fn a_link_that_ends_during_its_login_leaves_no_user_online() {
         // The empty message ends the link before the hub takes the Open, so
         // no one may ever hear of this user.
         let bad = ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: String::new(),
             mentions: Vec::new(),
@@ -217,6 +219,7 @@ async fn a_request_before_the_open_ends_the_link_with_the_reason() {
             ClientMsg::Move(ChannelId(1)),
             ClientMsg::SetState(Default::default()),
             ClientMsg::Say {
+                channel: None,
                 say_id: SayId::generate(),
                 text: "hi".into(),
                 mentions: Vec::new(),

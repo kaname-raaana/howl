@@ -184,7 +184,7 @@ fn heading(row: impl Fn() -> ExtensionRow + Copy + 'static) -> impl IntoElement 
         .items_center()
         .gap(px(l.member_gap))
         .accessibility_elements_hidden(true)
-        .child(avatar(face, l.avatar, || false))
+        .child(avatar(face, l.avatar, || false, || None))
         .child(
             view()
                 .flex_1()

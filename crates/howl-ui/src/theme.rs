@@ -42,6 +42,9 @@ pub struct Font {
     pub tracking: f32,
 }
 
+/// The family of addresses: the system's monospaced design.
+pub const MONO: &str = "monospace";
+
 /// The design's three themes: 清透, 夜间 and 暖纸.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
@@ -321,6 +324,14 @@ pub fn ring(avatar: f32) -> (f32, f32) {
     } else {
         (2.5, 2.5)
     }
+}
+
+/// The status dot at the bottom right of an avatar of `avatar` pt: its
+/// width, and the ring of the surface under the avatar that parts it from
+/// the face. It grows with the avatar, so a card's reads as a tree row's
+/// does, and never falls under a badge's dot.
+pub fn status_dot(avatar: f32) -> (f32, f32) {
+    ((avatar * 0.3).round().max(8.0), ring(avatar).0)
 }
 
 #[cfg(test)]

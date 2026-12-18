@@ -8,7 +8,7 @@ use common::{Counting, Counts, Rng, counting, encode};
 use std::f32::consts::PI;
 use std::time::{Duration, Instant};
 
-use howl_audio::{Canceller, FRAME, Media, Port, SAMPLE_RATE, media};
+use howl_audio::{Canceller, FRAME, Media, Mic, Port, SAMPLE_RATE, media};
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
@@ -152,7 +152,11 @@ fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> R
         let start = Instant::now();
         let ((), captured) = counting(|| canceller.capture(&mut mic[..n]));
         let capture = start.elapsed();
-        media.process(&mic[..n], boundary.epoch(), &mut out[..n]);
+        let mic_at = Mic {
+            epoch: boundary.epoch(),
+            ..Mic::default()
+        };
+        media.process(&mic[..n], mic_at, &mut out[..n], None);
         let start = Instant::now();
         let ((), rendered) = counting(|| canceller.render(&out[..n]));
         took.push(capture + start.elapsed());

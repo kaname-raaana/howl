@@ -16,8 +16,8 @@ use howl_proto::{
     LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES, MAX_MEMBERS,
     MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PublicKey, Purpose, Sealer,
     ServerInfo, ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup,
-    benchmarking_v4, global_v6, host_of, parse_downlink, uplink, valid_mentions, valid_name,
-    valid_say,
+    benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink, valid_mentions,
+    valid_name, valid_say,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -82,12 +82,16 @@ pub struct Dial {
     pub name: String,
     pub avatar: Option<Hash>,
     pub invite: Option<Token>,
+    /// The session opens out of voice.
+    pub off: bool,
 }
 
 pub enum FromLink {
     /// Boxed, so the voice that fills the channel moves no room for one.
     Event(Box<LinkEvent>),
     Voice {
+        /// The server's number for this datagram to this session.
+        seq: u64,
         speaker: VoiceId,
         frame: u32,
         packet: Vec<u8>,
@@ -270,11 +274,12 @@ pub async fn connect(
 async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
     let (mut link, peer, from) = connect(dial).await?;
     let name = dial.name.clone();
-    let (avatar, invite) = (dial.avatar, dial.invite);
+    let (avatar, invite, off) = (dial.avatar, dial.invite, dial.off);
     link.send(&Open::Session {
         name,
         avatar,
         invite,
+        off,
     })
     .await?;
     match link.recv().await? {
@@ -337,7 +342,9 @@ impl Rules {
 
     /// A user, with a name a member list takes too.
     fn allow_user(&self, user: &User) -> bool {
-        self.allow_channel(user.channel) && valid_name(&user.name)
+        self.allow_channel(user.channel)
+            && valid_name(&user.name)
+            && user.note.as_deref().is_none_or(valid_name)
     }
 
     fn allow_channel(&self, channel: ChannelId) -> bool {
@@ -380,6 +387,7 @@ impl Rules {
             ServerMsg::Joined(user) => self.allow_other(user),
             ServerMsg::Left(id) | ServerMsg::Removed(id) => *id != self.me,
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
+            ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
             ServerMsg::History { channel, chats } => {
                 self.allow_channel(*channel) && chats.iter().all(|c| self.allow_chat(*channel, c))
@@ -582,10 +590,13 @@ impl Online {
                 }
                 got = self.udp.recv(&mut buf) => {
                     let Ok(n) = got else { continue };
-                    let Some((plain, _)) = open.open(&buf[..n]) else { continue };
+                    let (Some((plain, _)), Some(seq)) = (open.open(&buf[..n]), datagram_seq(&buf[..n]))
+                    else {
+                        continue;
+                    };
                     if let Some((speaker, frame, packet)) = parse_downlink(&plain) {
                         let packet = packet.to_vec();
-                        tell(FromLink::Voice { speaker, frame, packet });
+                        tell(FromLink::Voice { seq, speaker, frame, packet });
                     }
                 }
                 ready = writable_after(&self.udp, next_keepalive) => {

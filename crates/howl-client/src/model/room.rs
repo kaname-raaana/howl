@@ -1,9 +1,9 @@
 //! The room of an online session, or of one that retries: who is there,
 //! the server's channels and settings, and the notices of their changes.
 
-use std::time::Duration;
-
-use howl_proto::{ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, ServerInfo, ServerMsg, User};
+use howl_proto::{
+    ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, ServerInfo, ServerMsg, User, VoiceState,
+};
 use tokio::time::Instant;
 
 use super::admin::Lists;
@@ -33,7 +33,6 @@ pub(super) struct RoomState {
     /// said: 0 until it says.
     admins: u16,
     pub(super) notice: Option<(Notice, Instant)>,
-    pub(super) latency: Option<Duration>,
     pub(super) shares: Lanes,
 }
 
@@ -74,7 +73,6 @@ impl RoomState {
             members,
             admins: 0,
             notice: None,
-            latency: None,
             shares: Lanes::default(),
         }
     }
@@ -89,8 +87,10 @@ impl RoomState {
         self.rev >= EXTENSIONS_REV
     }
 
-    pub(super) fn set_latency(&mut self, rtt: Duration) {
-        self.latency = Some(rtt);
+    /// The server knows of voice apart from being online, and of
+    /// availability: a session of wire revision 3 on.
+    pub(super) fn presence(&self) -> bool {
+        self.rev >= 3
     }
 
     /// Drops the notice once it expired; whether it did.
@@ -140,12 +140,14 @@ impl RoomState {
     }
 
     /// Applies a change of who is here or of their state, with notice
-    /// `id` for one in this user's channel; whether it showed.
+    /// `id` for one in the call of this user's channel while they are
+    /// `in_voice`, as they chose; whether it showed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn on_msg(
         &mut self,
         key: ServerKey,
         msg: ServerMsg,
+        in_voice: bool,
         lists: &mut Lists,
         voices: &mut Voices,
         id: u64,
@@ -153,6 +155,12 @@ impl RoomState {
         fx: &mut Fx,
     ) -> bool {
         let here = self.here();
+        // Out of voice, a member is in no call: as if they left it. This
+        // user out of it is in none, so no one comes or goes. A bot is in
+        // none either: its coming and going is no news to the people there.
+        let in_call = |user: &User, channel: ChannelId, state: VoiceState| {
+            in_voice && !user.bot && channel == here && !state.off
+        };
         let mut noticed = false;
         let mut ended = None;
         match msg {
@@ -160,8 +168,7 @@ impl RoomState {
                 let speaker = voices.new_speaker(voices.volume(user.id), fx);
                 // Who is present decides the suffixes in the chat too.
                 fx.chat_changed(key);
-                // A bot's coming and going is no news to the people there.
-                if user.channel == here && !user.bot {
+                if in_call(&user, user.channel, user.state) {
                     self.notify(NoticeKind::Entered, &user, id, now);
                     noticed = true;
                 }
@@ -177,7 +184,7 @@ impl RoomState {
                     let gone = self.members.remove(i);
                     ended = Some(gone.speaker);
                     let gone = gone.user;
-                    if gone.channel == here && !gone.bot {
+                    if in_call(&gone, gone.channel, gone.state) {
                         self.notify(NoticeKind::Left, &gone, id, now);
                         noticed = true;
                     }
@@ -191,19 +198,21 @@ impl RoomState {
                 };
                 let (from, user) = (m.user.channel, m.user.clone());
                 m.user.channel = channel;
-                if user.bot {
-                    // As at `Joined`: no notice of a bot.
-                } else if channel == here && from != here {
-                    self.notify(NoticeKind::Entered, &user, id, now);
-                    noticed = true;
-                } else if from == here && channel != here {
-                    self.notify(NoticeKind::Left, &user, id, now);
-                    noticed = true;
-                }
+                let (was, is) = (
+                    in_call(&user, from, user.state),
+                    in_call(&user, channel, user.state),
+                );
+                noticed = self.notify_call(who, was, is, &user, id, now);
             }
             ServerMsg::State { id: who, state } => {
                 if let Some(m) = self.member(who) {
+                    let (was, is) = (
+                        in_call(&m.user, m.user.channel, m.user.state),
+                        in_call(&m.user, m.user.channel, state),
+                    );
                     m.user.state = state;
+                    let user = m.user.clone();
+                    noticed = self.notify_call(who, was, is, &user, id, now);
                 }
             }
             ServerMsg::Renamed { id, name } => {
@@ -240,6 +249,16 @@ impl RoomState {
             ServerMsg::Avatar { id, avatar } => {
                 if let Some(m) = self.member(id) {
                     m.user.avatar = avatar;
+                }
+            }
+            ServerMsg::Availability {
+                id,
+                availability,
+                note,
+            } => {
+                if let Some(m) = self.member(id) {
+                    m.user.availability = availability;
+                    m.user.note = note;
                 }
             }
             ServerMsg::Denied(denied) => {
@@ -321,6 +340,29 @@ impl RoomState {
             Setting::ServerIcon => self.icon == image,
             Setting::ChannelIcon(channel) => self.channel(channel).map(|c| c.icon) == Some(image),
         }
+    }
+
+    /// Tells this user that someone else came into their channel's call,
+    /// or left it; whether it did.
+    fn notify_call(
+        &mut self,
+        who: UserId,
+        was: bool,
+        is: bool,
+        user: &User,
+        id: u64,
+        now: Instant,
+    ) -> bool {
+        let kind = match (was, is) {
+            (false, true) => NoticeKind::Entered,
+            (true, false) => NoticeKind::Left,
+            _ => return false,
+        };
+        if who == self.me {
+            return false;
+        }
+        self.notify(kind, user, id, now);
+        true
     }
 
     pub(super) fn notify(&mut self, kind: NoticeKind, user: &User, id: u64, now: Instant) {

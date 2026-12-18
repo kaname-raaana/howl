@@ -22,7 +22,7 @@ fn admin_copies_invite_manages_members_and_updates_server_settings() {
     ));
     app.answer_dialogs_myself();
     until(&mut app, "admin online with badge", |a| {
-        named(a, "离开").is_some() && named(a, "林舟（你），管理员").is_some()
+        named(a, "离开语音").is_some() && named(a, "林舟（你），管理员").is_some()
     });
 
     // The invite key copies a real tokenized invite link and shows confirmation notice.

@@ -1,10 +1,10 @@
-//! A fake talk key listener: the reports a test sends as the platform's
+//! A fake hotkey listener: the reports a test sends as the platform's
 //! listener would, and what the core told it and the media.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use howl_client::trigger::{Busy, Report, Trigger};
+use howl_client::trigger::{Bindings, Busy, Report};
 use howl_client::{KeySink, TalkKeys};
 use howl_desktop::Config;
 use howl_ui::core::Media;
@@ -42,7 +42,7 @@ impl Fake {
 }
 
 impl TalkKeys for Fake {
-    fn bind(&self, _: Option<Trigger>) {}
+    fn bind(&self, _: Bindings) {}
 
     fn capture(&self, request: Option<u64>) {
         self.0.lock().unwrap().captures.push(request);
@@ -72,6 +72,6 @@ pub fn in_room(os: Os, dir: &Path, fake: &Fake) -> Driver {
         ..super::config(dir.to_owned(), addr, key, Some(invite(addr)))
     };
     let mut app = start_on(os, config);
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app
 }

@@ -54,13 +54,13 @@ pub(super) struct Messages {
     /// The channel whose chat the user chose to see, one the room has;
     /// `None` is this user's own.
     viewing: Option<ChannelId>,
-    /// By channel: the seq of the newest message this user read there, on
-    /// any device.
+    /// By channel: the seq of the newest message this identity read
+    /// there, on any device.
     reads: HashMap<ChannelId, u64>,
     /// By channel: the seq of the newest message there, as the last login
     /// and the messages since told it.
     lasts: HashMap<ChannelId, u64>,
-    /// The messages from others that mention this user, by seq, the
+    /// The messages from others that mention this identity, by seq, the
     /// newest `KEPT_MENTIONS`; their read state is `reads`'.
     mentions: VecDeque<Mentioned>,
     /// A login's `Unread` came since the link last ended for good, so the
@@ -82,6 +82,9 @@ pub(super) struct Sent {
     /// This user's messages that the server answered `NotSaid` or
     /// `SayBusy` once on this link: the next such answer fails them.
     retried: HashSet<SayId>,
+    /// The channels whose newest page `Messages::fill` asked for on this
+    /// link.
+    filled: HashSet<ChannelId>,
     /// The read marks the server holds, by channel, once its `Unread`
     /// told them; marks newer than these go to it.
     sent_reads: Option<HashMap<ChannelId, u64>>,
@@ -97,6 +100,7 @@ impl Sent {
         Self {
             paging: None,
             retried: HashSet::new(),
+            filled: HashSet::new(),
             sent_reads: None,
             unread_news: None,
             read_at: now,
@@ -193,6 +197,11 @@ impl Messages {
         (self.viewing.or(going)).or_else(|| room.map(RoomState::here))
     }
 
+    /// The channel whose chat the user chose to see; `None` follows them.
+    pub(super) fn viewing(&self) -> Option<ChannelId> {
+        self.viewing
+    }
+
     pub(super) fn open_viewed(&mut self, going: Option<ChannelId>, room: Option<&RoomState>) {
         let open = self.viewed(going, room);
         self.chats.open(open);
@@ -207,6 +216,25 @@ impl Messages {
     ) {
         self.viewing = channel.filter(|c| room.is_some_and(|r| r.channel(*c).is_some()));
         self.open_viewed(going, room);
+    }
+
+    /// Asks for the newest page of `channel`, whose chat shows, when the
+    /// login's `Unread` says it has messages and none is held: a channel
+    /// never opened on this device, or one whose lines the catch-up cut as
+    /// they stopped short of its newest. A `History` brings only the
+    /// user's own channel. Once a link, so a page the server answers with
+    /// nothing is not asked for again and again.
+    pub(super) fn fill(&self, key: ServerKey, channel: ChannelId, sent: &mut Sent, fx: &mut Fx) {
+        let told = sent.sent_reads.is_some() && self.lasts.get(&channel).is_some_and(|l| *l > 0);
+        if !told || self.chats.newest(channel).is_some() || sent.paging.is_some() {
+            return;
+        }
+        if sent.filled.insert(channel) {
+            let before = u64::MAX;
+            sent.paging = Some((channel, before));
+            fx.send(key, ClientMsg::Page { channel, before });
+            fx.chat_changed(key);
+        }
     }
 
     pub(super) fn older(&self, channel: ChannelId, sent: Option<&Sent>) -> Older {
@@ -238,11 +266,25 @@ impl Messages {
         true
     }
 
-    pub(super) fn mark_read(&mut self, key: ServerKey, channel: ChannelId, seq: u64, fx: &mut Fx) {
+    /// The device is another identity: `reads` and `mentions` were the old
+    /// one's, and the next login's `Unread` brings the new one's.
+    pub(super) fn forget_identity(&mut self) {
+        self.reads.clear();
+        self.mentions.clear();
+    }
+
+    pub(super) fn mark_read(
+        &mut self,
+        (key, me): (ServerKey, UserId),
+        channel: ChannelId,
+        seq: u64,
+        fx: &mut Fx,
+    ) {
         let seq = seq.min(self.last(channel));
         if self.read(channel) < seq {
             self.reads.insert(channel, seq);
             fx.write(Write::Read {
+                user: me,
                 server: key,
                 channel,
                 seq,
@@ -297,24 +339,31 @@ impl Messages {
         self.add_line(key, channel, line, fx);
     }
 
-    /// Sends a failed message again, in the channel it was written for,
-    /// if the user is there and its file fits `max`, as the room's
-    /// `max_file` gives. Returns whether it went to the outbox; a file
-    /// over `max` stays failed.
+    /// Sends a failed message of `me`'s again, in the channel it was
+    /// written for, if the room has it, on a server before wire revision
+    /// 3 only while the user is there, and if its file fits the room's
+    /// `max_file`. Returns whether it went to the outbox; a file too large
+    /// stays failed, as does a message of another identity, which `me`
+    /// cannot send as its author.
     pub(super) fn resend(
         &mut self,
-        key: ServerKey,
+        (key, me): (ServerKey, UserId),
         id: i64,
-        max: usize,
+        room: &RoomState,
         s: &mut Session,
         fx: &mut Fx,
     ) -> Result<bool, NotSent> {
         let Some((channel, line)) = self.chats.find(id) else {
             return Ok(false);
         };
-        if line.delivery != Delivery::Failed || s.presence.channel() != channel {
+        let there = match room.presence() {
+            true => room.channel(channel).is_some(),
+            false => s.presence.channel() == channel,
+        };
+        if line.delivery != Delivery::Failed || line.author != me || !there {
             return Ok(false);
         }
+        let max = room.max_file;
         if let Some(file) = &line.file {
             file_fits(file.size.into(), max)?;
         }
@@ -361,9 +410,11 @@ impl Messages {
         self.fail(key, sending, fx);
     }
 
-    /// The link ended for good: the next login's catch-up is no news.
+    /// The link ended for good: the next login's catch-up is no news, and
+    /// the chat follows the user again.
     pub(super) fn end(&mut self) {
         (self.summed, self.followed) = (false, None);
+        self.viewing = None;
     }
 
     /// A login: its server's `channels` are known now.
@@ -376,11 +427,21 @@ impl Messages {
         }
     }
 
-    /// A channel the server lacks was deleted, and its chat with it.
-    pub(super) fn forget_gone(&mut self, room: &RoomState, fx: &mut Fx) {
+    /// A channel the server lacks was deleted, and its chat with it. The
+    /// chat of one the user chose to see goes back to theirs, the list
+    /// and the send target together.
+    pub(super) fn forget_gone(
+        &mut self,
+        key: ServerKey,
+        going: Option<ChannelId>,
+        room: &RoomState,
+        fx: &mut Fx,
+    ) {
         let gone = self.chats.retain(|c| room.channel(c).is_some());
         if self.viewing.is_some_and(|c| room.channel(c).is_none()) {
             self.viewing = None;
+            self.open_viewed(going, Some(room));
+            fx.chat_changed(key);
         }
         self.reads.retain(|c, _| room.channel(*c).is_some());
         self.lasts.retain(|c, _| room.channel(*c).is_some());
@@ -418,7 +479,7 @@ impl Messages {
     /// gap after them, so they go, and pages bring them back.
     fn unread(
         &mut self,
-        key: ServerKey,
+        (key, me): (ServerKey, UserId),
         channels: Vec<ChannelRead>,
         mentions: Vec<Posted>,
         s: &mut Sent,
@@ -435,6 +496,7 @@ impl Messages {
             if self.reads.get(&r.channel).is_none_or(|s| *s < r.read) {
                 self.reads.insert(r.channel, r.read);
                 fx.write(Write::Read {
+                    user: me,
                     server: key,
                     channel: r.channel,
                     seq: r.read,
@@ -512,6 +574,7 @@ impl Messages {
                 sent.insert(channel, said.seq);
             }
             fx.write(Write::Read {
+                user: me,
                 server: key,
                 channel,
                 seq: said.seq,
@@ -657,7 +720,7 @@ impl Entry {
                 fx.chat_changed(key);
             }
             ServerMsg::Unread { channels, mentions } => {
-                messages.unread(key, channels, mentions, &mut s.messages, fx);
+                messages.unread((key, me), channels, mentions, &mut s.messages, fx);
             }
             ServerMsg::Page {
                 channel,

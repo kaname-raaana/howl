@@ -7,14 +7,15 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use howl_audio::trigger::{Button, Key, Trigger};
+use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
 use howl_proto::{ChannelId, ChatFile, Mention, Picture, SayId};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
 
 use crate::chat::Line;
 use crate::view::{
-    Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate, ShareFps,
-    ShareQuality, Threshold, Token, Transmit, UserId, Volume,
+    Availability, Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate,
+    ShareFps, ShareQuality, Threshold, Token, Transmit, UserId, Volume,
 };
 
 pub const STORE_FILE: &str = "howl.db";
@@ -50,19 +51,36 @@ impl std::error::Error for NewerStore {}
 const VERSION: i32 = 3;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
-/// The newest message this user has read in each channel of each server.
+/// The newest message each identity of this device has read in each
+/// channel of each server. An import changes the identity, and a mark
+/// of another identity is never this one's.
 const READ: &str = "CREATE TABLE read (
+    user BLOB NOT NULL,
     server BLOB NOT NULL,
     channel INTEGER NOT NULL,
     seq INTEGER NOT NULL,
-    PRIMARY KEY (server, channel)
+    PRIMARY KEY (user, server, channel)
 ) STRICT, WITHOUT ROWID;";
 
-/// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next. A migrated
-/// store's columns match a new one's, defaults included.
-const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [
-    "ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;",
-    "ALTER TABLE message ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;",
+/// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next, in batches of
+/// statements. A migrated store's columns match a new one's, defaults
+/// included. `?1` in a statement is the identity that opens the store:
+/// read marks named no identity before schema 3, and a build without
+/// import used one.
+const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
+    &["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"],
+    &[
+        "ALTER TABLE setting ADD COLUMN availability INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE setting ADD COLUMN note TEXT;
+         ALTER TABLE setting ADD COLUMN mute_key INTEGER;
+         ALTER TABLE setting ADD COLUMN deafen_key INTEGER;
+         ALTER TABLE server ADD COLUMN voice INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE message ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE read RENAME TO read_2;",
+        READ,
+        "INSERT INTO read SELECT ?1, server, channel, seq FROM read_2;
+         DROP TABLE read_2;",
+    ],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -101,6 +119,10 @@ pub struct Saved {
     pub avatar: Option<Hash>,
     /// The user's color there, as the server gave it at the last join.
     pub color: Option<Color>,
+    /// Whether the user is in the server's voice. Once they leave it, a
+    /// start and a reconnect keep them out, until they join it again or
+    /// connect again by hand.
+    pub voice: bool,
 }
 
 impl Saved {
@@ -115,6 +137,7 @@ impl Saved {
             invite: None,
             avatar: None,
             color: None,
+            voice: true,
         }
     }
 }
@@ -143,10 +166,13 @@ pub struct Prefs {
     pub transmit: Transmit,
     /// Per device, as every setting is: a microphone's level differs.
     pub threshold: Threshold,
-    /// Always one `Trigger::bindable` takes.
-    pub talk_key: Option<Trigger>,
+    pub keys: Bindings,
     pub cues: bool,
     pub notify: bool,
+    /// Per device: each device of this user's sends its own.
+    pub availability: Availability,
+    /// Holds `valid_name`.
+    pub note: Option<String>,
     /// The largest picture this user's shares send.
     pub share_quality: ShareQuality,
     pub share_fps: ShareFps,
@@ -172,9 +198,11 @@ impl Default for Prefs {
             avatar: None,
             transmit: Transmit::Voice,
             threshold: Threshold::Auto,
-            talk_key: None,
+            keys: Bindings::default(),
             cues: true,
             notify: true,
+            availability: Availability::Online,
+            note: None,
             share_quality: ShareQuality::default(),
             share_fps: ShareFps::default(),
             share_bitrate: ShareBitrate::default(),
@@ -193,7 +221,8 @@ pub struct Kept {
     pub lines: Vec<(ServerKey, ChannelId, Line)>,
     /// Above every id ever given to a line.
     pub next_line: i64,
-    /// The newest message read in each channel of each server.
+    /// The newest message the identity that loads read in each channel
+    /// of each server.
     pub reads: Vec<(ServerKey, ChannelId, u64)>,
 }
 
@@ -220,8 +249,9 @@ pub enum Write {
         line: Line,
     },
     RemoveLine(i64),
-    /// This user read the channel up to the message `seq`.
+    /// The identity `user` read the channel up to the message `seq`.
     Read {
+        user: UserId,
         server: ServerKey,
         channel: ChannelId,
         seq: u64,
@@ -231,8 +261,10 @@ pub enum Write {
 impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
     /// an empty one. A store from `OLDEST` on moves up to this schema and
-    /// keeps what it holds. Any other file is refused and left as it was.
-    pub fn open(path: &Path) -> io::Result<Self> {
+    /// keeps what it holds, after a copy as `copy_before_migration` says;
+    /// its read marks become `me`'s. Any other file is refused and left as
+    /// it was.
+    pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
         let version: i32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -264,11 +296,8 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(io::Error::other)?;
         if !create && version < VERSION {
-            let steps = MIGRATIONS[(version - OLDEST) as usize..].concat();
-            db.execute_batch(&format!(
-                "BEGIN; {steps} PRAGMA user_version = {VERSION}; COMMIT;"
-            ))
-            .map_err(io::Error::other)?;
+            copy_before_migration(&db, path, version)?;
+            migrate(&db, version, me).map_err(io::Error::other)?;
         }
         if create {
             db.execute_batch(&format!(
@@ -284,7 +313,8 @@ impl Store {
                      connect INTEGER NOT NULL,
                      invite BLOB,
                      avatar BLOB,
-                     color INTEGER
+                     color INTEGER,
+                     voice INTEGER NOT NULL DEFAULT 1
                  ) STRICT;
                  CREATE TABLE setting (
                      id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -310,7 +340,11 @@ impl Store {
                      share_fps INTEGER NOT NULL DEFAULT 60,
                      -- Mbit/s, 0 for what the size and frame rate are given.
                      share_bitrate INTEGER NOT NULL DEFAULT 0,
-                     echo_cancel INTEGER NOT NULL DEFAULT 1
+                     echo_cancel INTEGER NOT NULL DEFAULT 1,
+                     availability INTEGER NOT NULL DEFAULT 0,
+                     note TEXT,
+                     mute_key INTEGER,
+                     deafen_key INTEGER
                  ) STRICT;
                  CREATE TABLE volume (
                      user BLOB PRIMARY KEY,
@@ -350,9 +384,11 @@ impl Store {
         Ok(Self { db })
     }
 
-    pub fn load(&self) -> rusqlite::Result<Kept> {
+    /// What the store holds, with the read marks of `me` only.
+    pub fn load(&self, me: UserId) -> rusqlite::Result<Kept> {
         let mut servers = self.db.prepare(
-            "SELECT key, addr, label, name, connect, invite, avatar, color FROM server ORDER BY id",
+            "SELECT key, addr, label, name, connect, invite, avatar, color, voice FROM server
+             ORDER BY id",
         )?;
         let servers = servers
             .query_map([], |row| {
@@ -365,6 +401,7 @@ impl Store {
                     invite: row.get::<_, Option<[u8; 16]>>(5)?.map(Token),
                     avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                     color: row.get::<_, Option<u8>>(7)?.and_then(Color::new),
+                    voice: row.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -374,7 +411,7 @@ impl Store {
                 "SELECT name, mic, active, input_device, output_device, denoise, avatar,
                         transmit, talk_key, cues, notify, share_quality, share_db,
                         share_muted, share_sound, threshold, share_fps, share_bitrate,
-                        echo_cancel
+                        echo_cancel, availability, note, mute_key, deafen_key
                  FROM setting",
                 [],
                 |row| {
@@ -384,6 +421,11 @@ impl Store {
                             .map(|uid| uid.filter(|u| !u.is_empty()))
                     };
                     let on = |i| row.get::<_, i64>(i).map(|v| v != 0);
+                    let mut keys = Bindings::default();
+                    for (hotkey, i) in [(Hotkey::Talk, 8), (Hotkey::Mute, 21), (Hotkey::Deafen, 22)]
+                    {
+                        keys.set(hotkey, row.get::<_, Option<i64>>(i)?.and_then(key_from));
+                    }
                     Ok(Prefs {
                         name: row.get(0)?,
                         mic: mic_from(row.get(1)?),
@@ -395,9 +437,14 @@ impl Store {
                         avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                         transmit: transmit_from(row.get(7)?),
                         threshold: threshold_from(row.get(15)?),
-                        talk_key: row.get::<_, Option<i64>>(8)?.and_then(talk_key_from),
+                        keys,
                         cues: on(9)?,
                         notify: on(10)?,
+                        availability: availability_from(row.get(19)?),
+                        // A note a hand edit broke would close the link.
+                        note: row
+                            .get::<_, Option<String>>(20)?
+                            .filter(|n| howl_proto::valid_name(n)),
                         share_quality: quality_from(row.get(11)?),
                         share_volume: Volume {
                             db: clamp_db(row.get(12)?),
@@ -441,12 +488,14 @@ impl Store {
                 |row| row.get::<_, i64>(0),
             )
             .optional()?;
-        let reads = (self.db.prepare("SELECT server, channel, seq FROM read")?)
-            .query_map([], |row| {
-                let seq = row.get::<_, i64>(2)? as u64;
-                Ok((ServerKey(row.get(0)?), ChannelId(row.get(1)?), seq))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let reads = (self
+            .db
+            .prepare("SELECT server, channel, seq FROM read WHERE user = ?1")?)
+        .query_map([me.0], |row| {
+            let seq = row.get::<_, i64>(2)? as u64;
+            Ok((ServerKey(row.get(0)?), ChannelId(row.get(1)?), seq))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
         Ok(Kept {
             servers,
             prefs,
@@ -502,10 +551,10 @@ impl Store {
         for write in batch {
             match write {
                 Write::Server(s) => tx.execute(
-                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT (key) DO UPDATE SET addr = ?2, label = ?3, name = ?4,
-                         connect = ?5, invite = ?6, avatar = ?7, color = ?8",
+                         connect = ?5, invite = ?6, avatar = ?7, color = ?8, voice = ?9",
                     params![
                         s.key.0,
                         s.addr,
@@ -514,7 +563,8 @@ impl Store {
                         s.connect,
                         s.invite.map(|t| t.0),
                         s.avatar.map(|h| h.0),
-                        s.color.map(Color::index)
+                        s.color.map(Color::index),
+                        s.voice
                     ],
                 )?,
                 Write::RemoveServer(key) => {
@@ -530,9 +580,9 @@ impl Store {
                          (id, name, mic, active, input_device, output_device, denoise, avatar,
                           transmit, talk_key, cues, notify, share_quality, share_db,
                           share_muted, share_sound, threshold, share_fps, share_bitrate,
-                          echo_cancel)
+                          echo_cancel, availability, note, mute_key, deafen_key)
                      VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18, ?19)",
+                         ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                     params![
                         p.name,
                         mic_to(p.mic),
@@ -542,7 +592,7 @@ impl Store {
                         i64::from(p.denoise),
                         p.avatar.map(|h| h.0),
                         transmit_to(p.transmit),
-                        p.talk_key.map(talk_key_to),
+                        p.keys.get(Hotkey::Talk).map(key_to),
                         i64::from(p.cues),
                         i64::from(p.notify),
                         quality_to(p.share_quality),
@@ -553,6 +603,10 @@ impl Store {
                         i64::from(p.share_fps.fps()),
                         i64::from(p.share_bitrate.mbps().unwrap_or(0)),
                         i64::from(p.echo_cancel),
+                        availability_to(p.availability),
+                        p.note,
+                        p.keys.get(Hotkey::Mute).map(key_to),
+                        p.keys.get(Hotkey::Deafen).map(key_to),
                     ],
                 )?,
                 Write::Volume(user, Some(Volume { db, muted })) => tx.execute(
@@ -597,12 +651,14 @@ impl Store {
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
                 Write::Read {
+                    user,
                     server,
                     channel,
                     seq,
                 } => tx.execute(
-                    "INSERT OR REPLACE INTO read (server, channel, seq) VALUES (?1, ?2, ?3)",
-                    params![server.0, channel.0, *seq as i64],
+                    "INSERT OR REPLACE INTO read (user, server, channel, seq)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![user.0, server.0, channel.0, *seq as i64],
                 )?,
             };
         }
@@ -641,6 +697,14 @@ code_enum!(
     2 => Mic::SoundOff { was_muted: false },
     3 => Mic::SoundOff { was_muted: true }
     => Mic::SoundOff { was_muted: true }
+);
+
+code_enum!(
+    availability_to, availability_from, Availability,
+    0 => Availability::Online,
+    1 => Availability::Away,
+    2 => Availability::Busy
+    => Availability::Online
 );
 
 code_enum!(
@@ -700,7 +764,7 @@ fn bitrate_from(mbps: i64) -> ShareBitrate {
 /// A button goes above every key's usage.
 const BUTTON: i64 = 0x100;
 
-fn talk_key_to(key: Trigger) -> i64 {
+fn key_to(key: Trigger) -> i64 {
     match key {
         Trigger::Key(key) => i64::from(key.usage()),
         Trigger::Button(button) => BUTTON + i64::from(button.number()),
@@ -708,15 +772,60 @@ fn talk_key_to(key: Trigger) -> i64 {
 }
 
 /// A stored key no binding could make, such as from a newer client or a
-/// hand edit, is no binding.
-fn talk_key_from(code: i64) -> Option<Trigger> {
-    let key = match code.checked_sub(BUTTON) {
+/// hand edit, is no binding: `Bindings::set` refuses it.
+fn key_from(code: i64) -> Option<Trigger> {
+    Some(match code.checked_sub(BUTTON) {
         Some(number) if number >= 0 => {
             Trigger::Button(Button::from_number(u8::try_from(number).ok()?)?)
         }
         _ => Trigger::Key(Key::from_usage(u16::try_from(code).ok()?)?),
-    };
-    key.bindable().then_some(key)
+    })
+}
+
+/// Brings the store from schema `version` to `VERSION` in one
+/// transaction, `?1` of each statement bound to `me`.
+fn migrate(db: &Connection, version: i32, me: UserId) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for batch in MIGRATIONS[(version - OLDEST) as usize..]
+        .iter()
+        .copied()
+        .flatten()
+    {
+        let mut statements = Batch::new(&tx, batch);
+        while let Some(mut statement) = statements.next()? {
+            match statement.parameter_count() {
+                0 => statement.execute([])?,
+                _ => statement.execute([me.0])?,
+            };
+        }
+    }
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()
+}
+
+/// Copies the store at `path`, of schema `version`, to
+/// `<name>.schema-<version>.bak` beside it, in place of an older copy of
+/// that schema. A migration may lose what a later release finds it
+/// needed, and a build that reads only the old schema refuses the new
+/// one; the copy keeps the old data, and its name says which build reads
+/// it. A copy that fails refuses the migration.
+fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".schema-{version}.bak"));
+    let to = path.with_file_name(name);
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty());
+    let part = tempfile::Builder::new()
+        .prefix("howl-store-")
+        .suffix(".partial")
+        .tempfile_in(dir.unwrap_or(Path::new(".")))?
+        .into_temp_path();
+    let target = part.to_str().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "the store's path is not UTF-8")
+    })?;
+    db.execute("VACUUM INTO ?1", [target])
+        .map_err(|e| io::Error::other(format!("cannot copy {}: {e}", path.display())))?;
+    part.persist(&to)
+        .map_err(|e| io::Error::other(format!("cannot write {}: {}", to.display(), e.error)))
 }
 
 /// A line from columns 2 to 18, as `Store::load` selects them.
@@ -825,6 +934,28 @@ fn is_transient(err: &rusqlite::Error) -> bool {
 mod tests {
     use super::*;
 
+    const ME: UserId = UserId([1; 32]);
+
+    /// The read table before schema 3, which named no identity, with one
+    /// mark: Lobby of server 1 read up to 7.
+    const READ_2: &str = "DROP TABLE read;
+         CREATE TABLE read (
+             server BLOB NOT NULL,
+             channel INTEGER NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (server, channel)
+         ) STRICT, WITHOUT ROWID;
+         INSERT INTO read VALUES (zeroblob(32), 1, 7);";
+
+    /// Each column of `table`: its name, type, NOT NULL and default.
+    fn columns(db: &Connection, table: &str) -> Vec<(String, String, bool, Option<String>)> {
+        let mut info = db.prepare("SELECT * FROM pragma_table_info(?1)").unwrap();
+        let rows = info.query_map([table], |row| {
+            Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
     fn saved(key: u8) -> Saved {
         Saved {
             key: ServerKey([key; 32]),
@@ -835,6 +966,7 @@ mod tests {
             invite: None,
             avatar: None,
             color: None,
+            voice: true,
         }
     }
 
@@ -852,6 +984,7 @@ mod tests {
             invite: Some(Token([3; 16])),
             avatar: Some(Hash([4; 32])),
             color: Color::new(9),
+            voice: false,
             ..saved(1)
         };
         let prefs = Prefs {
@@ -865,9 +998,17 @@ mod tests {
             avatar: Some(Hash([5; 32])),
             transmit: Transmit::Key,
             threshold: Threshold::Level(-42),
-            talk_key: Some(Trigger::Button(Button::Back)),
+            keys: {
+                let mut keys = Bindings::default();
+                keys.set(Hotkey::Talk, Some(Trigger::Button(Button::Back)));
+                keys.set(Hotkey::Mute, Key::from_usage(0x68).map(Trigger::Key));
+                keys.set(Hotkey::Deafen, Key::from_usage(0xE6).map(Trigger::Key));
+                keys
+            },
             cues: false,
             notify: false,
+            availability: Availability::Busy,
+            note: Some("写代码".into()),
             share_quality: ShareQuality::Original,
             share_fps: ShareFps::F120,
             share_bitrate: ShareBitrate::M16,
@@ -937,8 +1078,8 @@ mod tests {
                 line: filed.clone(),
             },
         ];
-        Store::open(&path).unwrap().write(&writes).unwrap();
-        let kept = Store::open(&path).unwrap().load().unwrap();
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         let lobby = |line| (server.key, ChannelId(1), line);
         assert_eq!(kept.lines, [lobby(line), lobby(filed)]);
         assert_eq!(kept.servers, [server, saved(2)]);
@@ -946,10 +1087,12 @@ mod tests {
         assert_eq!(kept.next_line, 3);
     }
 
-    /// A schema 1 store, from before echo cancellation was a setting and
-    /// before the bot mark, keeps its servers, settings and lines, turns
-    /// echo cancellation on, marks no line a bot's, and ends with a new
-    /// store's columns.
+    /// A schema 1 store, from before echo cancellation, availability,
+    /// leaving voice, the mute and deafen keys, read marks by identity and
+    /// the bot mark, keeps its servers, settings and lines, turns echo
+    /// cancellation on, shows this user online with no note and in each
+    /// server's voice, marks no line a bot's, and ends with a new store's
+    /// columns.
     #[test]
     fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
         let dir = tempfile::tempdir().unwrap();
@@ -958,6 +1101,8 @@ mod tests {
             name: "Ann".into(),
             denoise: false,
             echo_cancel: false,
+            availability: Availability::Busy,
+            note: Some("忙".into()),
             ..Prefs::default()
         };
         let line = Line {
@@ -976,8 +1121,12 @@ mod tests {
             bot: false,
             live: false,
         };
+        let out = Saved {
+            voice: false,
+            ..saved(1)
+        };
         let writes = [
-            Write::Server(saved(1)),
+            Write::Server(out),
             Write::Settings(prefs.clone()),
             Write::Line {
                 server: saved(1).key,
@@ -985,33 +1134,32 @@ mod tests {
                 line: line.clone(),
             },
         ];
-        Store::open(&path).unwrap().write(&writes).unwrap();
-        type Columns = Vec<(String, String, bool, Option<String>)>;
-        let columns = |db: &Connection| -> [Columns; 2] {
-            ["setting", "message"].map(|table| {
-                let sql = format!("SELECT * FROM pragma_table_info('{table}')");
-                let mut info = db.prepare(&sql).unwrap();
-                let rows = info.query_map([], |row| {
-                    Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-                });
-                rows.unwrap().map(Result::unwrap).collect()
-            })
-        };
-        let new = columns(&Connection::open(&path).unwrap());
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let tables =
+            |db: &Connection| ["server", "setting", "message", "read"].map(|t| columns(db, t));
+        let new = tables(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
-        file.execute_batch(
+        file.execute_batch(&format!(
             "ALTER TABLE setting DROP COLUMN echo_cancel;
+             ALTER TABLE setting DROP COLUMN availability;
+             ALTER TABLE setting DROP COLUMN note;
+             ALTER TABLE setting DROP COLUMN mute_key;
+             ALTER TABLE setting DROP COLUMN deafen_key;
+             ALTER TABLE server DROP COLUMN voice;
              ALTER TABLE message DROP COLUMN bot;
-             PRAGMA user_version = 1;",
-        )
+             {READ_2}
+             PRAGMA user_version = 1;"
+        ))
         .unwrap();
         drop(file);
 
-        let kept = Store::open(&path).unwrap().load().unwrap();
+        let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         assert_eq!(kept.servers, [saved(1)]);
         assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
         let on = Prefs {
             echo_cancel: true,
+            availability: Availability::Online,
+            note: None,
             ..prefs
         };
         assert_eq!(kept.prefs, on);
@@ -1020,18 +1168,238 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, VERSION);
-        assert_eq!(columns(&file), new);
+        assert_eq!(tables(&file), new);
+    }
+
+    /// A schema 2 store, from before the mute and deafen keys, availability,
+    /// leaving voice and the bot mark, keeps its talk key and binds neither, shows this
+    /// user online and in each server's voice; its read marks become those
+    /// of the identity that opens it. A copy of it as it was stays beside it
+    /// under a name that says its schema; a store already up to date
+    /// makes none.
+    #[test]
+    fn a_schema_2_store_keeps_its_talk_key_and_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let mut keys = Bindings::default();
+        keys.set(Hotkey::Talk, Some(Trigger::Button(Button::Back)));
+        let prefs = Prefs {
+            name: "Ann".into(),
+            keys,
+            ..Prefs::default()
+        };
+        let out = Saved {
+            voice: false,
+            ..saved(1)
+        };
+        let busy = Prefs {
+            availability: Availability::Busy,
+            ..prefs.clone()
+        };
+        let writes = [Write::Server(out), Write::Settings(busy)];
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let file = Connection::open(&path).unwrap();
+        file.execute_batch(&format!(
+            "ALTER TABLE setting DROP COLUMN availability;
+             ALTER TABLE setting DROP COLUMN note;
+             ALTER TABLE setting DROP COLUMN mute_key;
+             ALTER TABLE setting DROP COLUMN deafen_key;
+             ALTER TABLE server DROP COLUMN voice;
+             ALTER TABLE message DROP COLUMN bot;
+             {READ_2}
+             PRAGMA user_version = 2;"
+        ))
+        .unwrap();
+        drop(file);
+
+        let store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        assert_eq!((kept.servers, kept.prefs), (vec![saved(1)], prefs));
+        let lobby = (ServerKey([0; 32]), ChannelId(1), 7);
+        assert_eq!(kept.reads, [lobby]);
+        assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
+        drop(store);
+        let copy = dir.path().join(format!("{STORE_FILE}.schema-2.bak"));
+        let copy = Connection::open(copy).unwrap();
+        let version: i32 = copy
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let talk_key: i64 =
+            (copy.query_row("SELECT talk_key FROM setting", [], |r| r.get(0))).unwrap();
+        assert_eq!((version, talk_key), (2, BUTTON + 4));
+        drop(copy);
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let before = files();
+        drop(Store::open(&path, ME).unwrap());
+        assert_eq!(files(), before, "an up-to-date store makes no copy");
+    }
+
+    /// The schema 2 tables exactly as Howl 0.1.4 creates them, with one row
+    /// in each: server 1 under the key of zeros, the talk key on the back
+    /// button, a volume, a line, and Lobby read up to 7.
+    const SCHEMA_2: &str = "BEGIN;
+         CREATE TABLE server (
+             id INTEGER PRIMARY KEY,
+             key BLOB NOT NULL UNIQUE,
+             addr TEXT NOT NULL,
+             label TEXT NOT NULL,
+             name TEXT,
+             connect INTEGER NOT NULL,
+             invite BLOB,
+             avatar BLOB,
+             color INTEGER
+         ) STRICT;
+         CREATE TABLE setting (
+             id INTEGER PRIMARY KEY CHECK (id = 0),
+             name TEXT NOT NULL,
+             mic INTEGER NOT NULL,
+             active BLOB,
+             input_device TEXT,
+             output_device TEXT,
+             denoise INTEGER NOT NULL,
+             avatar BLOB,
+             transmit INTEGER NOT NULL,
+             talk_key INTEGER,
+             cues INTEGER NOT NULL,
+             notify INTEGER NOT NULL,
+             share_quality INTEGER NOT NULL DEFAULT 1080,
+             share_db INTEGER NOT NULL DEFAULT 0,
+             share_muted INTEGER NOT NULL DEFAULT 0,
+             share_sound INTEGER NOT NULL DEFAULT 1,
+             threshold INTEGER,
+             share_fps INTEGER NOT NULL DEFAULT 60,
+             share_bitrate INTEGER NOT NULL DEFAULT 0,
+             echo_cancel INTEGER NOT NULL DEFAULT 1
+         ) STRICT;
+         CREATE TABLE volume (
+             user BLOB PRIMARY KEY,
+             db INTEGER NOT NULL,
+             muted INTEGER NOT NULL
+         ) STRICT;
+         CREATE TABLE message (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             seq INTEGER,
+             server BLOB NOT NULL,
+             channel INTEGER NOT NULL,
+             author BLOB NOT NULL,
+             name TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             text TEXT NOT NULL,
+             delivery INTEGER NOT NULL,
+             image BLOB,
+             thumb BLOB,
+             width INTEGER,
+             height INTEGER,
+             file BLOB,
+             file_name TEXT,
+             file_size INTEGER,
+             color INTEGER NOT NULL DEFAULT 0,
+             mentions BLOB,
+             say_id BLOB NOT NULL
+         ) STRICT;
+         CREATE TABLE read (
+             server BLOB NOT NULL,
+             channel INTEGER NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (server, channel)
+         ) STRICT, WITHOUT ROWID;
+         INSERT INTO server VALUES (1, zeroblob(32), 'a:1', '', NULL, 1, NULL, NULL, NULL);
+         INSERT INTO setting (id, name, mic, denoise, transmit, talk_key, cues, notify)
+             VALUES (0, 'Ann', 0, 1, 0, 260, 1, 1);
+         INSERT INTO volume VALUES (zeroblob(32), -6, 0);
+         INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id)
+             VALUES (7, zeroblob(32), 1, zeroblob(32), 'Bob', 1, 'hi', 0, zeroblob(6));
+         INSERT INTO read VALUES (zeroblob(32), 1, 7);
+         PRAGMA user_version = 2;
+         COMMIT;";
+
+    /// A store that Howl 0.1.4 wrote moves to schema 3 in one step with
+    /// one copy: every table ends as a new store's, each row stays, the
+    /// user is online and in the server's voice with only the talk key
+    /// bound, the line is no bot's, and the read mark becomes the opening
+    /// identity's.
+    #[test]
+    fn a_store_from_0_1_4_moves_to_schema_3_with_one_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(SCHEMA_2)
+            .unwrap();
+
+        let store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        let tables = ["server", "setting", "volume", "message", "read"];
+        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
+        for table in tables {
+            assert_eq!(
+                columns(&store.db, table),
+                columns(&fresh.db, table),
+                "{table}"
+            );
+        }
+        let server = Saved {
+            connect: true,
+            ..Saved::new(ServerKey([0; 32]), "a:1".into())
+        };
+        assert_eq!(kept.servers, [server]);
+        let mut keys = Bindings::default();
+        keys.set(Hotkey::Talk, key_from(BUTTON + 4));
+        let prefs = Prefs {
+            name: "Ann".into(),
+            keys,
+            ..Prefs::default()
+        };
+        assert_eq!(kept.prefs, prefs);
+        assert_eq!(kept.volumes.len(), 1);
+        assert_eq!(kept.lines.len(), 1);
+        assert!(
+            !kept.lines[0].2.bot,
+            "a line from before the bot mark is no bot's"
+        );
+        assert_eq!(kept.reads, [(ServerKey([0; 32]), ChannelId(1), 7)]);
+        assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
+        let version: i32 = (store.db)
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        drop(store);
+
+        let copies: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".bak"))
+            .collect();
+        assert_eq!(copies, [format!("{STORE_FILE}.schema-2.bak")]);
+    }
+
+    /// A read mark is its identity's: another identity loads none of it,
+    /// so an import never shows or sends the old identity's marks.
+    #[test]
+    fn a_read_mark_of_another_identity_does_not_load() {
+        let other = UserId([2; 32]);
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
+        let read = |user, seq| Write::Read {
+            user,
+            server: ServerKey([1; 32]),
+            channel: ChannelId(1),
+            seq,
+        };
+        store.write(&[read(ME, 100), read(other, 20)]).unwrap();
+        let reads = |user| store.load(user).unwrap().reads;
+        assert_eq!(reads(other), [(ServerKey([1; 32]), ChannelId(1), 20)]);
+        assert_eq!(reads(ME), [(ServerKey([1; 32]), ChannelId(1), 100)]);
     }
 
     /// A threshold out of range, such as from a hand edit, loads within it.
     #[test]
     fn a_threshold_out_of_range_loads_within_it() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let load = |db: Option<i64>| {
             let set = "UPDATE setting SET threshold = ?1";
             store.db.execute(set, [db]).unwrap();
-            store.load().unwrap().prefs.threshold
+            store.load(ME).unwrap().prefs.threshold
         };
         assert_eq!(load(None), Threshold::Auto);
         assert_eq!(load(Some(-30)), Threshold::Level(-30));
@@ -1042,12 +1410,12 @@ mod tests {
     /// A share quality no choice has loads as the default.
     #[test]
     fn a_share_quality_no_choice_has_loads_as_the_default() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let load = |lines: i64| {
             let set = "UPDATE setting SET share_quality = ?1";
             store.db.execute(set, [lines]).unwrap();
-            store.load().unwrap().prefs.share_quality
+            store.load(ME).unwrap().prefs.share_quality
         };
         assert_eq!(load(0), ShareQuality::Original);
         assert_eq!(load(720), ShareQuality::P720);
@@ -1059,12 +1427,12 @@ mod tests {
     /// So are a frame rate and a bitrate no choice has.
     #[test]
     fn a_share_frame_rate_or_bitrate_no_choice_has_loads_as_the_default() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let load = |fps: i64, mbps: i64| {
             let set = "UPDATE setting SET share_fps = ?1, share_bitrate = ?2";
             store.db.execute(set, [fps, mbps]).unwrap();
-            let prefs = store.load().unwrap().prefs;
+            let prefs = store.load(ME).unwrap().prefs;
             (prefs.share_fps, prefs.share_bitrate)
         };
         assert_eq!(load(30, 4), (ShareFps::F30, ShareBitrate::M4));
@@ -1091,7 +1459,7 @@ mod tests {
         };
         for other in [0, -1, VERSION + 1] {
             file.pragma_update(None, "user_version", other).unwrap();
-            let e = Store::open(&path).err().unwrap();
+            let e = Store::open(&path, ME).err().unwrap();
             assert_eq!(e.kind(), io::ErrorKind::InvalidData);
             assert!(e.to_string().contains(&path.display().to_string()), "{e}");
             assert_eq!(NewerStore::of(&e).is_some(), other > VERSION, "{e}");
@@ -1103,7 +1471,7 @@ mod tests {
     /// gone while its chat stays.
     #[test]
     fn a_batch_that_fails_changes_nothing() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         let line = Line {
             id: 1,
             seq: Some(1),
@@ -1140,14 +1508,14 @@ mod tests {
             .unwrap();
         let batch = [Write::Server(saved(2)), Write::RemoveServer(server)];
         assert!(store.write(&batch).is_err());
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!((kept.servers.len(), kept.lines.len()), (1, 1));
     }
 
     /// Steps written together that fail cost only the step that fails.
     #[test]
     fn a_step_that_fails_loses_no_other() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         (store.db)
             .execute_batch(
                 "CREATE TRIGGER refuse BEFORE INSERT ON volume
@@ -1171,7 +1539,7 @@ mod tests {
             vec![Write::Server(saved(1)), settings("Bob")],
         ]);
         assert!(deferred.is_empty());
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!(
             (kept.prefs.name.as_str(), kept.prefs.mic),
             ("Bob", Mic::Muted)
@@ -1183,7 +1551,7 @@ mod tests {
     /// that sets it takes it.
     #[test]
     fn an_empty_device_id_loads_as_the_system_default() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         let empty = Write::Settings(Prefs {
             name: "Ann".into(),
             input_device: Some(String::new()),
@@ -1191,7 +1559,7 @@ mod tests {
             ..Prefs::default()
         });
         store.write(&[empty]).unwrap();
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!(
             (kept.prefs.input_device, kept.prefs.output_device),
             (None, None)
@@ -1201,7 +1569,7 @@ mod tests {
     /// A volume set back to the default is no longer kept.
     #[test]
     fn a_volume_back_at_the_default_is_forgotten() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         let user = UserId([2; 32]);
         let loud = Volume {
             db: 6,
@@ -1209,12 +1577,12 @@ mod tests {
         };
         store.write(&[Write::Volume(user, Some(loud))]).unwrap();
         store.write(&[Write::Volume(user, None)]).unwrap();
-        assert!(store.load().unwrap().volumes.is_empty());
+        assert!(store.load(ME).unwrap().volumes.is_empty());
     }
 
     #[test]
     fn a_volume_out_of_range_loads_clamped() {
-        let store = Store::open(":memory:".as_ref()).unwrap();
+        let store = Store::open(":memory:".as_ref(), ME).unwrap();
         for (user, db) in [(1u8, 100), (2, -1000)] {
             let row = params![[user; 32], db, false];
             (store.db)
@@ -1222,7 +1590,7 @@ mod tests {
                 .unwrap();
         }
         let mut dbs: Vec<_> = store
-            .load()
+            .load(ME)
             .unwrap()
             .volumes
             .iter()
@@ -1232,28 +1600,44 @@ mod tests {
         assert_eq!(dbs, [MIN_DB, MAX_DB]);
     }
 
-    /// A stored talk key no binding could make loads as none.
+    /// A stored key no binding could make loads as none, and a key that
+    /// a hand edit stored twice binds one hotkey, the last.
     #[test]
-    fn a_talk_key_no_binding_could_make_loads_as_none() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+    fn a_key_no_binding_could_make_loads_as_none() {
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
-        let load = |code: i64| {
-            let set = "UPDATE setting SET talk_key = ?1";
-            store.db.execute(set, [code]).unwrap();
-            store.load().unwrap().prefs.talk_key
-        };
-        assert_eq!(load(0x68), Key::from_usage(0x68).map(Trigger::Key));
-        assert_eq!(load(0x105), Some(Trigger::Button(Button::Forward)));
-        for bad in [0x29, 0x48, 0x03, 0xE8, 0x101, 0x106, -1, i64::MAX] {
-            assert_eq!(load(bad), None, "{bad:#x}");
+        let columns = [
+            (Hotkey::Talk, "talk_key"),
+            (Hotkey::Mute, "mute_key"),
+            (Hotkey::Deafen, "deafen_key"),
+        ];
+        for (hotkey, column) in columns {
+            let load = |code: i64| {
+                let set = format!("UPDATE setting SET {column} = ?1");
+                store.db.execute(&set, [code]).unwrap();
+                store.load(ME).unwrap().prefs.keys.get(hotkey)
+            };
+            assert_eq!(load(0x68), Key::from_usage(0x68).map(Trigger::Key));
+            assert_eq!(load(0x105), Some(Trigger::Button(Button::Forward)));
+            for bad in [0x29, 0x48, 0x03, 0xE8, 0x101, 0x106, -1, i64::MAX] {
+                assert_eq!(load(bad), None, "{column} {bad:#x}");
+            }
         }
+        let twice = "UPDATE setting SET talk_key = 0x68, mute_key = 0x68, deafen_key = NULL";
+        store.db.execute(twice, []).unwrap();
+        let keys = store.load(ME).unwrap().prefs.keys;
+        assert_eq!(
+            keys.hotkey(Trigger::Key(Key::from_usage(0x68).unwrap())),
+            Some(Hotkey::Mute)
+        );
+        assert_eq!(keys.get(Hotkey::Talk), None);
     }
 
     #[test]
     fn transient_lock_defers_remaining_steps_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("howl.db");
-        let mut store = Store::open(&db_path).unwrap();
+        let mut store = Store::open(&db_path, ME).unwrap();
         store.set_busy_timeout(std::time::Duration::ZERO).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
@@ -1271,7 +1655,7 @@ mod tests {
 
         lock.execute_batch("ROLLBACK").unwrap();
         assert!(store.save_or_defer(deferred).is_empty());
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!(kept.prefs.name, "Bob");
         assert_eq!(kept.prefs.mic, Mic::Muted);
     }

@@ -8,6 +8,10 @@ mod first_dial;
 mod first_retry;
 #[path = "link/grace.rs"]
 mod grace;
+#[path = "link/network.rs"]
+mod network;
+#[path = "link/out_of_voice.rs"]
+mod out_of_voice;
 #[path = "link/retry.rs"]
 mod retry;
 #[path = "link/tray.rs"]

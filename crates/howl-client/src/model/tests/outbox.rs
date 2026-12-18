@@ -89,6 +89,7 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
         Out::Send(
             A,
             ClientMsg::Say {
+                channel: Some(LOBBY),
                 say_id: ANY,
                 text,
                 mentions: Vec::new(),
@@ -150,6 +151,7 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
     t.blob(A, link, BlobEvent::Stored(q.thumb));
     let out = t.blob(A, link, BlobEvent::Unstored(p.full));
     let next = ClientMsg::Say {
+        channel: Some(LOBBY),
         say_id: ANY,
         text: String::new(),
         mentions: Vec::new(),
@@ -167,12 +169,13 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
     assert!(t.said(A).iter().all(|l| l.1 == Delivery::Failed));
 }
 
-/// A picture goes only to the channel it was said in: one whose upload
-/// ends after the user moved fails there, to be sent again from there.
+/// On a server before wire revision 3, a picture goes only to the channel
+/// it was said in: one whose upload ends after the user moved fails there,
+/// to be sent again from there.
 #[test]
 fn a_picture_does_not_follow_the_user_to_another_channel() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     let p = picture(1);
     t.show(p);
     t.join(link, 2);
@@ -186,6 +189,7 @@ fn a_picture_does_not_follow_the_user_to_another_channel() {
     t.blob(A, link, BlobEvent::Stored(p.full));
     let out = t.blob(A, link, BlobEvent::Stored(p.thumb));
     let say = ClientMsg::Say {
+        channel: Some(LOBBY),
         say_id: ANY,
         text: String::new(),
         mentions: Vec::new(),

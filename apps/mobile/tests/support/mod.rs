@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 pub use howl_client::harness::Talking;
 use howl_client::harness::{Peer as InnerPeer, Pipe as InnerPipe, bootstrap_invites};
 use howl_client::{
-    Action, AudioDevice, AudioEvent, ChannelId, Choice, Client, Cue, Media, MicLevel, ServerKey,
-    ShareSource, Token, UserId, Video,
+    Action, AudioDevice, AudioEvent, AudioPlayback, ChannelId, Choice, Client, Cue, Media,
+    MicLevel, ServerKey, ShareSource, Token, UserId, Video,
 };
 use howl_server::Keypair;
 use howl_ui::media::Silent;
@@ -298,6 +298,7 @@ pub struct System {
     choices: Arc<Mutex<Vec<Choice>>>,
     cues: Arc<Mutex<Vec<Cue>>>,
     metering: Arc<AtomicBool>,
+    loopback: Arc<AtomicBool>,
 }
 
 #[allow(dead_code)]
@@ -341,6 +342,11 @@ impl System {
         self.metering.load(Ordering::SeqCst)
     }
 
+    /// Whether 试音 plays the microphone back.
+    pub fn loopback(&self) -> bool {
+        self.loopback.load(Ordering::SeqCst)
+    }
+
     /// The route a phone reports once its audio runs.
     pub fn running() -> AudioEvent {
         AudioEvent::Switched {
@@ -348,13 +354,37 @@ impl System {
             output: device("speaker", true),
         }
     }
+
+    /// The route moved to the phone's own loudspeaker.
+    pub fn on_loudspeaker() -> AudioEvent {
+        AudioEvent::Switched {
+            input: device("mic", true),
+            output: AudioDevice {
+                playback: AudioPlayback::Loudspeaker,
+                ..device("speaker", true)
+            },
+        }
+    }
+
+    /// The route moved to a wired headset.
+    pub fn on_headset() -> AudioEvent {
+        AudioEvent::Switched {
+            input: device("headset-mic", true),
+            output: AudioDevice {
+                playback: AudioPlayback::Ear,
+                ..device("headset", true)
+            },
+        }
+    }
 }
 
+/// A device whose type does not say where it plays.
 fn device(uid: &str, default: bool) -> AudioDevice {
     AudioDevice {
         uid: uid.into(),
         name: howl_client::DeviceName::Given(uid.into()),
         default,
+        playback: AudioPlayback::Unknown,
     }
 }
 
@@ -414,6 +444,10 @@ impl Media for Phone {
 
     fn set_metering(&mut self, on: bool) {
         self.system.metering.store(on, Ordering::SeqCst);
+    }
+
+    fn set_loopback(&mut self, on: bool) {
+        self.system.loopback.store(on, Ordering::SeqCst);
     }
 
     /// A voice near the microphone, over the gate, while it is rated.

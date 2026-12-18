@@ -18,7 +18,7 @@ use howl_ui::drafts::Place;
 use howl_ui::images::Face;
 use howl_ui::inbox::NoteTarget;
 use howl_ui::language::Word;
-use howl_ui::live::{self, Live, Shell, core};
+use howl_ui::live::{self, Kept, Live, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
 use howl_ui::scene::{self, Phase};
@@ -61,6 +61,8 @@ pub enum Sheet {
     Invites(ServerKey),
     /// Over the watch page, which takes it along as it goes.
     ShareVolume,
+    /// 网络: the link of the server whose room page opened it.
+    Network(ServerKey),
 }
 
 /// That the clipboard took an invite link: for which server, and which
@@ -116,6 +118,7 @@ impl Side {
 /// A page that 我 opens, a row each on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
+    Status,
     Identity,
     Voice,
     Notifications,
@@ -341,13 +344,13 @@ impl Shell for State {
         }
     }
 
-    /// Its page is on top, with no sheet over it, and this user is in its
-    /// channel. The notes and the read marks go by it, so a chat counts as
-    /// seen only while the phone shows it.
+    /// Its page is on top, with no sheet over it, and it shows its room
+    /// page's channel. The notes and the read marks go by it, so a chat
+    /// counts as seen only while the phone shows it.
     fn chat_shown(self) -> Option<ServerKey> {
         let covered = self.sheet.get().is_some() || self.top() != Page::Chat;
         self.chat_server_key()
-            .filter(|_| !covered && self.in_open_channel())
+            .filter(|_| !covered && self.chat_open())
     }
 
     /// Home counts down to the retry of the server in view, the dock
@@ -358,6 +361,10 @@ impl Shell for State {
 
     fn hand_off(self, path: PathBuf) -> impl Future<Output = bool> + 'static {
         platform::hand_off(path)
+    }
+
+    fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
+        platform::keep_file(path)
     }
 }
 
@@ -552,12 +559,15 @@ impl State {
         });
     }
 
-    /// The server holds this user in the channel of the room page. Until a
-    /// move there lands, the page shows no chat: no message of theirs could
-    /// go there yet.
-    pub fn in_open_channel(&self) -> bool {
-        let open = self.channel_open();
-        open.is_some() && self.live.me().map(|m| m.channel) == open
+    /// The chat of the room page's channel shows: the core shows that
+    /// channel's chat, and a message written there goes there
+    /// (`scene::can_post`). A server before wire revision 3 takes one only
+    /// once this user's move there lands.
+    pub fn chat_open(&self) -> bool {
+        let (Some(open), Some(room)) = (self.channel_open(), self.live.room()) else {
+            return false;
+        };
+        scene::viewed(&room) == Some(open) && scene::can_post(&room, open)
     }
 
     /// Takes the room page and the pages over it away; 通知 or 我 over
@@ -566,21 +576,45 @@ impl State {
         self.reroute(Route::without_room);
     }
 
-    /// Joins `channel` and opens its page; the call comes along. Every tap
-    /// counts, even one back to the channel this user is leaving before
-    /// the move echoed. While no move can go, only this user's own channel
-    /// opens, as the room last seen.
+    /// Opens `channel`'s page. In voice this user joins it and the call
+    /// comes along; out of voice its chat opens over the page and nothing
+    /// moves. Every tap counts, even one back to the channel this user is
+    /// leaving before the move echoed. While no move can go, only this
+    /// user's own channel opens, as the room last seen.
     pub fn open_channel(&self, channel: ChannelId) {
         let Some(server) = untracked(|| self.live.server()) else {
             return;
         };
-        let here = server.room.as_ref().and_then(scene::destination);
+        let room = server.room.as_ref();
+        let here = room.and_then(scene::destination);
         if Phase::of(Some(&server)).can_join_channel() {
             core(|c| c.join(&server, channel));
         } else if here != Some(channel) {
             return;
         }
-        self.show_room(server.key, channel);
+        let over = room
+            .is_some_and(|r| !scene::in_voice(r))
+            .then_some(Over::Chat);
+        let page = RoomPage {
+            server: server.key,
+            channel,
+        };
+        self.reroute(|_| Route::Room(page, over));
+    }
+
+    /// 查看消息 on a channel, in voice: its chat opens over its page, and
+    /// this user stays in the voice where they are. Their messages go to
+    /// that chat while its page shows.
+    pub fn view_messages(&self, channel: ChannelId) {
+        let Some(server) = untracked(|| self.live.server()) else {
+            return;
+        };
+        core(|c| c.view_chat(server.key, Some(channel)));
+        let page = RoomPage {
+            server: server.key,
+            channel,
+        };
+        self.reroute(|_| Route::Room(page, Some(Over::Chat)));
     }
 
     /// Opens the page of `channel` on `server`, where a move asked for
@@ -589,14 +623,28 @@ impl State {
         self.reroute(|_| Route::Room(RoomPage { server, channel }, None));
     }
 
-    /// 离开 on the room page: the call on its server ends and the channel
+    /// 断开连接, or 离开 on a server that knows no voice apart from being
+    /// online: the link to `server` ends with its call, and the channel
     /// tree shows again, where the server says 已离开.
-    pub fn leave(&self) {
-        let page = untracked(|| self.room_page()).map(|p| p.server);
-        if let Some(key) = page.or_else(|| untracked(|| self.live.call()).map(|s| s.key)) {
-            core(|c| c.leave(key));
+    pub fn disconnect(&self, server: ServerKey) {
+        core(|c| c.leave(server));
+        if untracked(|| self.room_page()).is_some_and(|p| p.server == server) {
+            self.close_room();
         }
-        self.close_room();
+    }
+
+    /// 离开语音 on the call bar: this user stays on `server`, out of its
+    /// voice, and the room page stays to read and write its chat.
+    pub fn leave_voice(&self, server: ServerKey) {
+        core(|c| c.leave_voice(server));
+    }
+
+    /// 加入语音 on the room page: back into the voice of its server, in its
+    /// channel, with the call.
+    pub fn join_voice(&self) {
+        if let Some(server) = untracked(|| self.chat_server()) {
+            core(|c| c.join_voice(&server));
+        }
     }
 
     pub fn stop_watching(&self) {
@@ -737,6 +785,7 @@ pub fn start() -> Option<State> {
     }
     effect(move || settle(state));
     follow_my_channel(state);
+    end_peek(state);
     open_asked_chat(state);
     ask_for_mic(state);
     Some(state)
@@ -756,7 +805,7 @@ fn open_asked_chat(state: State) {
             return;
         };
         let there = matches!(state.route.get(), Route::Room(page, None) if page == asked);
-        if there && !state.in_open_channel() {
+        if there && !state.chat_open() {
             return;
         }
         untracked(|| {
@@ -768,13 +817,14 @@ fn open_asked_chat(state: State) {
     });
 }
 
-/// The room page follows this user to `scene::destination`: the channel
-/// a move of theirs goes to, or else the one someone moved them to. The
-/// core keeps a tap's move over an admin's while it is on its way.
+/// The room page follows the channel whose chat shows, `scene::viewed`:
+/// the one a move of this user's goes to, or else the one someone moved
+/// them to, unless they chose another chat to read. The core keeps a
+/// tap's move over an admin's while it is on its way.
 fn follow_my_channel(state: State) {
     let last = Cell::new(None::<ChannelId>);
     effect(move || {
-        let mine = state.live.room().and_then(|r| scene::destination(&r));
+        let mine = state.live.room().and_then(|r| scene::viewed(&r));
         if mine == last.replace(mine) {
             return;
         }
@@ -783,6 +833,24 @@ fn follow_my_channel(state: State) {
                 Route::Room(room, over) => Route::Room(RoomPage { channel, ..room }, over),
                 root => root,
             });
+        }
+    });
+}
+
+/// In voice, a chat read with 查看消息 lasts while its page shows: then
+/// the chat, and the room page with it, follow this user's own channel
+/// again. Out of voice the chat read is what the room page shows, and
+/// stays.
+fn end_peek(state: State) {
+    effect(move || {
+        let chat = state.route.get().pages().contains(&Page::Chat);
+        let Some(server) = state.live.server() else {
+            return;
+        };
+        let peek =
+            (server.room.as_ref()).is_some_and(|r| scene::in_voice(r) && r.viewing.is_some());
+        if peek && !chat {
+            untracked(|| core(|c| c.view_chat(server.key, None)));
         }
     });
 }
@@ -846,7 +914,7 @@ fn settle(state: State) {
     let asked = state.watch_asked.get();
     let route = state.route.get();
     let room_of = route.room().map(|p| p.server);
-    let mine = state.live.room().and_then(|r| scene::destination(&r));
+    let mine = state.live.room().and_then(|r| scene::viewed(&r));
     untracked(|| {
         let elsewhere = room_of.is_some_and(|k| shown.as_ref().is_none_or(|s| s.key != k));
         if room_of.is_some() && (!in_room || elsewhere) {
@@ -911,6 +979,7 @@ fn settle(state: State) {
                 shown.as_ref().is_none_or(|s| s.key != server) || !kept.invites
             }
             Some(Sheet::ShareVolume) => !watching,
+            Some(Sheet::Network(server)) => room_of != Some(server),
             Some(Sheet::Join) => false,
         };
         if stale {
@@ -925,8 +994,9 @@ fn settle(state: State) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use howl_ui::core::Settings;
     use howl_ui::core::{Channel, ChannelId, Status, Update, VoiceQuality};
-    use howl_ui::fixture::{member, room, server};
+    use howl_ui::fixture::{self, member, room, server};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
@@ -1121,19 +1191,21 @@ pub(crate) mod tests {
     }
 
     /// The room page goes by the channel a move goes to, which holds while
-    /// an admin's move comes first; its chat and field wait until the
-    /// server holds this user in its channel.
+    /// an admin's move comes first. A server that knows voice apart from
+    /// being online takes a message there at once, so its chat shows; one
+    /// before that waits until the server holds this user there.
     #[test]
     fn the_room_page_goes_by_the_move_on_its_way_and_its_chat_waits_for_it() {
         in_app(|| {
             let state = State::new();
-            let a = with_channel(mk_server(1, 2, Status::Online), 2, "游戏开黑");
-            let a = with_channel(a, 3, "会议室");
+            let mut a = with_channel(mk_server(1, 2, Status::Online), 2, "游戏开黑");
+            a = with_channel(a, 3, "会议室");
+            a.room.as_mut().unwrap().presence = false;
             state.live.apply(state, Update::Servers(vec![a.clone()]));
             state.live.picked.set(Some(a.key));
-            let followed = || state.live.room().and_then(|r| scene::destination(&r));
+            let followed = || state.live.room().and_then(|r| scene::viewed(&r));
             state.route.set(Route::Room(on(&a, 1), None));
-            assert!(state.in_open_channel());
+            assert!(state.chat_open());
 
             let mut going = a.clone();
             going.room.as_mut().unwrap().going = Some(ChannelId(2));
@@ -1142,10 +1214,14 @@ pub(crate) mod tests {
                 .apply(state, Update::Servers(vec![going.clone()]));
             state.route.set(Route::Room(on(&a, 2), None));
             assert_eq!(followed(), Some(ChannelId(2)));
-            assert!(
-                !state.in_open_channel(),
-                "the server holds the user in 大厅"
-            );
+            assert!(!state.chat_open(), "the server holds the user in 大厅");
+            let mut known = going.clone();
+            known.room.as_mut().unwrap().presence = true;
+            state.live.apply(state, Update::Servers(vec![known]));
+            assert!(state.chat_open(), "a message goes to 游戏开黑 at once");
+            state
+                .live
+                .apply(state, Update::Servers(vec![going.clone()]));
 
             // An admin moves the user to 会议室 while the move to 游戏开黑
             // is on its way: the core keeps the user's choice.
@@ -1163,14 +1239,78 @@ pub(crate) mod tests {
                 .live
                 .apply(state, Update::Servers(vec![going.clone()]));
             assert_eq!(followed(), Some(ChannelId(2)));
-            assert!(!state.in_open_channel());
+            assert!(!state.chat_open());
 
             let mut landed = going;
             landed.room.as_mut().unwrap().going = None;
             set_mine(&mut landed, 2);
             state.live.apply(state, Update::Servers(vec![landed]));
             assert_eq!(followed(), Some(ChannelId(2)));
-            assert!(state.in_open_channel());
+            assert!(state.chat_open());
+        });
+    }
+
+    /// Out of voice a channel opens for its chat, with 加入语音 on its
+    /// page; in voice 查看消息 opens another channel's chat.
+    #[test]
+    fn out_of_voice_a_channel_opens_its_chat_and_in_voice_view_messages_does() {
+        in_app(|| {
+            let state = State::new();
+            let a = with_channel(mk_server(1, 2, Status::Online), 2, "游戏开黑");
+            let mut out = a.clone();
+            out.room.as_mut().unwrap().members[0].in_voice = false;
+            state.live.apply(state, Update::Servers(vec![out.clone()]));
+            state.live.picked.set(Some(a.key));
+            state.open_channel(ChannelId(2));
+            assert_eq!(
+                state.route.get_untracked(),
+                Route::Room(on(&a, 2), Some(Over::Chat)),
+                "its chat over its page"
+            );
+            out.room.as_mut().unwrap().viewing = Some(ChannelId(2));
+            state.live.apply(state, Update::Servers(vec![out]));
+            assert!(state.chat_open());
+            assert!(untracked(|| crate::dock::joins_voice(state)));
+
+            state.live.apply(state, Update::Servers(vec![a.clone()]));
+            state.route.set(Route::Root(None));
+            state.view_messages(ChannelId(2));
+            assert_eq!(
+                state.route.get_untracked(),
+                Route::Room(on(&a, 2), Some(Over::Chat))
+            );
+            assert!(!untracked(|| crate::dock::joins_voice(state)), "in voice");
+        });
+    }
+
+    /// The room page's foot holds one control: out of the voice of the
+    /// page's server, 加入语音 alone, though a call on another server goes
+    /// on; the room the page reserves is its height.
+    #[test]
+    fn a_room_page_out_of_voice_holds_join_voice_alone_beside_a_call_elsewhere() {
+        use crate::dock::{Foot, room, room_foot};
+        in_app(|| {
+            let state = State::new();
+            let a = mk_server(1, 2, Status::Online);
+            let mut out = a.clone();
+            out.room.as_mut().unwrap().members[0].in_voice = false;
+            let b = mk_server(3, 4, Status::Online);
+            state.live.settings.set(Some(Settings {
+                active: Some(b.key),
+                ..fixture::settings()
+            }));
+            state
+                .live
+                .apply(state, Update::Servers(vec![out, b.clone()]));
+            state.live.picked.set(Some(a.key));
+            state.route.set(Route::Room(on(&a, 1), None));
+            assert!(untracked(|| state.live.call()).is_some(), "a call on B");
+            assert_eq!(untracked(|| room_foot(state)), Some(Foot::JoinVoice));
+            let join = untracked(|| room(state, Page::Room));
+            state.live.picked.set(Some(b.key));
+            state.route.set(Route::Room(on(&b, 1), None));
+            assert_eq!(untracked(|| room_foot(state)), Some(Foot::Call));
+            assert_ne!(untracked(|| room(state, Page::Room)), join);
         });
     }
 

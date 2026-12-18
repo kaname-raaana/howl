@@ -187,6 +187,7 @@ impl Member {
             name: name.into(),
             avatar: None,
             invite,
+            off: false,
         };
         link.send(&open).await.map_err(io::Error::other)?;
         loop {
@@ -218,6 +219,7 @@ impl Member {
             mentions,
             image: None,
             file: None,
+            channel: None,
         };
         self.link.send(&say).await
     }

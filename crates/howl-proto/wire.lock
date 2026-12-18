@@ -797,6 +797,10 @@ VoiceState = struct
   deafened: bool
 
 rev 3
+Availability = enum
+  0 Online
+  1 Away
+  2 Busy
 Ban = struct
   target: BanTarget
   name: String
@@ -867,6 +871,7 @@ ClientMsg = enum
     mentions: Vec<Mention>
     image: Option<Picture>
     file: Option<ChatFile>
+    channel: Option<ChannelId>
   4 Rename
     0: String
   5 Members
@@ -956,6 +961,9 @@ ClientMsg = enum
     name: String
   42 RemoveExtension
     0: UserId
+  43 SetAvailability
+    availability: Availability
+    note: Option<String>
 CloseReason = enum
   0 Replaced
   1 BadName
@@ -1084,6 +1092,7 @@ Open = enum
     name: String
     avatar: Option<Hash>
     invite: Option<Token>
+    off: bool
   1 Blobs
   2 Extension
     name: String
@@ -1223,6 +1232,10 @@ ServerMsg = enum
     token: Token
     expires: u64
     addr: Option<String>
+  39 Availability
+    id: UserId
+    availability: Availability
+    note: Option<String>
 ShareEnd = enum
   0 Stopped
   1 Lost
@@ -1264,6 +1277,8 @@ User = struct
   color: Color
   silenced: bool
   bot: bool
+  availability: Availability
+  note: Option<String>
 UserId = struct
   0: [u8; 32]
 VoiceId = struct
@@ -1279,6 +1294,7 @@ VoiceSetup = struct
 VoiceState = struct
   muted: bool
   deafened: bool
+  off: bool
 Wants = struct
   api: u16
   version: String

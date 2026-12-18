@@ -21,6 +21,7 @@ use crate::view::{
 mod admin;
 mod conn;
 mod extensions;
+mod health;
 mod images;
 mod media;
 mod messages;
@@ -32,6 +33,7 @@ mod settings;
 mod shares;
 mod show;
 mod talk;
+mod voice;
 
 const A: ServerKey = ServerKey([0xa; 32]);
 const B: ServerKey = ServerKey([0xb; 32]);
@@ -43,6 +45,8 @@ const H: u64 = HISTORY as u64;
 
 fn user(n: u8, channel: u32) -> User {
     User {
+        availability: Default::default(),
+        note: None,
         id: UserId([n; 32]),
         name: format!("user {n}"),
         color: Color::new(n % Color::COUNT).unwrap(),
@@ -98,6 +102,30 @@ fn welcome(channels: Vec<String>, mut others: Vec<User>) -> LinkEvent {
     }
 }
 
+/// The identity an import makes this device.
+const OTHER: UserId = UserId([7; 32]);
+
+/// The welcome of `T::online` with no one else online, to `me`.
+fn welcome_of(me: UserId) -> LinkEvent {
+    let channels = vec!["Lobby".into(), "Side".into()];
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+        rev,
+    } = welcome(channels, vec![])
+    else {
+        unreachable!()
+    };
+    users.last_mut().unwrap().id = me;
+    LinkEvent::Welcome {
+        users,
+        server,
+        version,
+        rev,
+    }
+}
+
 /// The model as the client's loop drives it, its writes kept in `store`.
 struct T {
     m: Model,
@@ -111,11 +139,16 @@ struct T {
 
 impl T {
     fn new() -> Self {
-        Self::with(Store::open(":memory:".as_ref()).unwrap())
+        Self::with(Store::open(":memory:".as_ref(), ME).unwrap())
     }
 
     fn with(store: Store) -> Self {
-        let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+        Self::with_me(store, ME)
+    }
+
+    /// The model of a device that is `me`, as a start after an import.
+    fn with_me(store: Store, me: UserId) -> Self {
+        let mut m = Model::new(me, store.load(me).unwrap(), Cache::empty("/images".into()));
         // This user's shares take 1, 2 and on.
         m.shares.number_from(ShareId(1));
         let mut t = Self {
@@ -223,10 +256,15 @@ impl T {
     /// Connects `key` with `others` online in two channels and no share
     /// running; returns the link's generation.
     fn online(&mut self, key: ServerKey, others: Vec<User>) -> u64 {
+        self.online_at(key, others, WIRE_REV)
+    }
+
+    /// As `online`, on a session of wire revision `rev`.
+    fn online_at(&mut self, key: ServerKey, others: Vec<User>, rev: u16) -> u64 {
         self.act(Action::Connect(key));
         let link = self.link(key);
         let channels = vec!["Lobby".into(), "Side".into()];
-        let welcome = welcome(channels, others);
+        let welcome = at_rev(welcome(channels, others), rev);
         self.event(key, link, welcome);
         // The server lists the shares that run after each welcome.
         self.msg(key, link, ServerMsg::Shares(Vec::new()));
@@ -299,16 +337,56 @@ impl T {
 }
 
 fn set_state(key: ServerKey, muted: bool, deafened: bool) -> Out {
-    Out::Send(key, ClientMsg::SetState(VoiceState { muted, deafened }))
+    Out::Send(
+        key,
+        ClientMsg::SetState(VoiceState {
+            muted,
+            deafened,
+            off: false,
+        }),
+    )
 }
 
 const C: ServerKey = ServerKey([0xc; 32]);
 
+/// The welcome of a session of wire revision `rev`.
+fn at_rev(welcome: LinkEvent, rev: u16) -> LinkEvent {
+    match welcome {
+        LinkEvent::Welcome {
+            users,
+            server,
+            version,
+            ..
+        } => LinkEvent::Welcome {
+            users,
+            server,
+            version,
+            rev,
+        },
+        other => other,
+    }
+}
+
 impl T {
     fn welcome(&mut self, key: ServerKey, link: u64, channels: &[&str]) -> Vec<Out> {
+        self.welcome_at(key, link, channels, WIRE_REV)
+    }
+
+    /// As `welcome`, of a session of wire revision `rev`.
+    fn welcome_at(&mut self, key: ServerKey, link: u64, channels: &[&str], rev: u16) -> Vec<Out> {
         let channels = channels.iter().map(|c| c.to_string()).collect();
-        let welcome = welcome(channels, vec![]);
+        let welcome = at_rev(welcome(channels, vec![]), rev);
         self.event(key, link, welcome)
+    }
+
+    /// This device becomes `OTHER`, as an import makes it, and `key`'s
+    /// next session welcomes it; returns that link's generation.
+    fn become_other(&mut self, key: ServerKey) -> u64 {
+        self.m.set_me(OTHER);
+        let link = T::dialed(&self.step(), key);
+        self.event(key, link, welcome_of(OTHER));
+        self.msg(key, link, ServerMsg::Shares(Vec::new()));
+        link
     }
 
     fn active(&mut self) -> Option<ServerKey> {
@@ -373,6 +451,7 @@ fn echoes(out: &[Out], seq: u64) -> Vec<howl_proto::Chat> {
                 mentions,
                 image,
                 file,
+                ..
             },
         ) => Some((*say_id, text, mentions, *image, file)),
         _ => None,
@@ -436,7 +515,7 @@ fn read(key: ServerKey, channel: ChannelId, seq: u64) -> Out {
 impl T {
     /// The lines kept for `key`, as the next start reads them.
     fn kept(&mut self, key: ServerKey) -> Vec<(String, Delivery)> {
-        let lines = self.store.load().unwrap().lines.into_iter();
+        let lines = self.store.load(ME).unwrap().lines.into_iter();
         (lines.filter(|(server, ..)| *server == key))
             .map(|(_, _, l)| (l.text, l.delivery))
             .collect()

@@ -189,6 +189,8 @@ fn a_launch_at_login_runs_with_no_window_until_asked() {
         until_step(&mut app, "the window", |a| {
             a.window_ids().unwrap().iter().any(|w| w == "main")
         });
-        until(&mut app, "the call in it", |a| named(a, "离开").is_some());
+        until(&mut app, "the call in it", |a| {
+            named(a, "离开语音").is_some()
+        });
     }
 }

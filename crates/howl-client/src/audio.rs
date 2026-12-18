@@ -163,6 +163,7 @@ impl Voice {
                 media: Box::new(media),
                 tap,
                 boundary: port.boundary(),
+                loopback: port.loopback_stop(),
                 events,
             },
         );
@@ -305,6 +306,11 @@ impl Media for Voice {
         self.speaking.remove(&speaker);
     }
 
+    fn hush(&mut self, speaker: u32) {
+        self.port.hush(speaker);
+        self.speaking.remove(&speaker);
+    }
+
     fn speaking(&mut self, report: &mut dyn FnMut(u32, bool)) {
         self.poll_playback_liveness();
         let active = self.playback_active();
@@ -341,6 +347,10 @@ impl Media for Voice {
 
     fn set_metering(&mut self, on: bool) {
         self.port.set_metering(on);
+    }
+
+    fn set_loopback(&mut self, on: bool) {
+        self.port.set_loopback(on);
     }
 
     /// What the last frames read, while the callbacks run.

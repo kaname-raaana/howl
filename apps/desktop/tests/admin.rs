@@ -6,8 +6,12 @@ mod avatar;
 mod ban;
 #[path = "admin/channel_admin.rs"]
 mod channel_admin;
+#[path = "admin/drag_move.rs"]
+mod drag_move;
 #[path = "admin/extensions.rs"]
 mod extensions;
+#[path = "admin/identity_file.rs"]
+mod identity_file;
 #[path = "admin/invite_refused.rs"]
 mod invite_refused;
 #[path = "admin/invites.rs"]

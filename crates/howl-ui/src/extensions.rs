@@ -195,6 +195,7 @@ impl ExtensionButton {
             description: strings::CONFIRM_REMOVE_EXTENSION_DESC,
             action: strings::REMOVE_EXTENSION,
             also: None,
+            destructive: true,
         })
     }
 }

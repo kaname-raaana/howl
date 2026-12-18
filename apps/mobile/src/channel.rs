@@ -1,7 +1,8 @@
-//! The room page, pushed over the root: always the channel this user is
-//! in. The header names it with the link's signal, and opens its chat;
-//! under it the shares as tiles, one watched at a time, then the people
-//! as cards in two columns; the call bar at the bottom.
+//! The room page, pushed over the root: the channel whose chat shows,
+//! which in voice is the one this user is in. The header names it with
+//! the link's signal, and opens its chat; under it the shares as tiles,
+//! one watched at a time, then the people in its voice as cards in two
+//! columns; at the bottom the call bar, or 加入语音 out of voice.
 
 use howl_ui::core::{ChannelId, UserId};
 use howl_ui::media::Shows;
@@ -69,45 +70,68 @@ pub fn page(state: State) -> impl IntoElement {
                             ),
                     ),
                 )
-                .child(crate::call::bar(state)),
+                .child(crate::call::bar(state))
+                .child(join_voice(state)),
         )
 }
 
-/// The channel's name and the link's signal; the latency is in its
-/// spoken name.
+/// 加入语音 where the call bar stands, out of voice: back into the voice
+/// of the page's channel, with the call.
+fn join_voice(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    when(
+        move || {
+            keyboard_height().0 == 0.0
+                && crate::dock::room_foot(state) == Some(crate::dock::Foot::JoinVoice)
+        },
+        move || {
+            crate::parts::primary(|| strings::JOIN_VOICE)
+                .absolute()
+                .left(px(styled(l.dock_x, l.material_dock_x)))
+                .right(px(styled(l.dock_x, l.material_dock_x)))
+                .bottom(|| px(crate::dock::bottom()))
+                .map(|v| motion::enter(v, l.dock_floor, 0.97))
+                .test_id("join-voice")
+                .on_press(move || state.join_voice())
+        },
+    )
+}
+
+/// The channel's name and the link's signal, which open 网络; the
+/// signal's word, as the latency, is in its spoken name.
 pub fn title(state: State) -> impl IntoElement {
     let l = &PHONE;
     let name = move || channel(state).map(|(_, n)| n).unwrap_or_default();
     let shown = move || state.live.server().map(|s| state.live.shown(s));
     let signal = move || shown().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
-    let latency = move || {
-        let ms = state.live.room().and_then(|r| r.latency);
-        ms.map_or_else(|| strings::MEASURING.get().to_owned(), strings::latency)
-    };
     view()
         .flex_row()
         .items_center()
+        .min_h(px(l.hit))
         .gap(px(l.title_gap))
-        .role(AccessibilityRole::Header)
-        .label(move || strings::spoken(&[&name(), &latency()]))
+        .role(AccessibilityRole::Button)
+        .label(move || strings::spoken(&[&name(), &signal().label()]))
+        .hint(strings::NETWORK_DETAILS)
+        .key_feedback()
         .test_id("room-title")
+        .on_press(move || {
+            if let Some(s) = state.live.server() {
+                state.sheet.set(Some(Sheet::Network(s.key)));
+            }
+        })
         .child(
             label(name, l.nav_title)
                 .font_weight(weight(styled(l.semibold, l.regular)))
                 .truncate()
                 .accessibility_elements_hidden(true),
         )
-        .child(
-            view()
-                .text_color(move || colors().text_secondary)
-                .child(signal_icon(signal, l.icon_row)),
-        )
+        .child(signal_icon(signal, l.icon_row))
 }
 
-/// The chat holds what this user has not seen. Until the move to the
-/// page's channel lands, the news would be the channel left's.
+/// The chat holds what this user has not seen, while it shows the page's
+/// channel: until then the news would be another channel's.
 fn chat_news(state: State) -> bool {
-    state.in_open_channel() && state.unread()
+    state.chat_open() && state.unread()
 }
 
 /// 聊天: opens the chat page, with a dot while it holds what this user has
@@ -320,7 +344,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                     .gap(px(l.tag_gap))
                     .bg(move || colors().fill_on_picture)
                     .accessibility_elements_hidden(true)
-                    .child(avatar(face, l.chip_avatar, || false))
+                    .child(avatar(face, l.chip_avatar, || false, || None))
                     .child(
                         label(name, l.emphasis)
                             .font_weight(weight(l.semibold))
@@ -359,7 +383,7 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                 .child(
                     view()
                         .rounded_full()
-                        .child(avatar(face, l.tile_avatar, || false)),
+                        .child(avatar(face, l.tile_avatar, || false, || None)),
                 )
                 .child(
                     view()
@@ -554,7 +578,13 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
         .gradient_to(|| colors().surface_stage)
         .tile_feedback()
         .role(AccessibilityRole::Button)
-        .label(move || (person().map(|m| spoken_person(&m, me(), mark()))).unwrap_or_default())
+        .label(move || {
+            let said = (person().map(|m| spoken_person(&m, me(), mark()))).unwrap_or_default();
+            match person().as_ref().and_then(scene::status_dot) {
+                Some(dot) => strings::spoken(&[&said, dot.word().get()]),
+                None => said,
+            }
+        })
         .test_id("card")
         .on_press(move || {
             if untracked(me) {
@@ -563,7 +593,12 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                 state.sheet.set(Some(Sheet::Volume(server.key, id)));
             }
         })
-        .child(avatar(move || state.face(id), l.member_avatar, || false))
+        .child(avatar(
+            move || state.face(id),
+            l.member_avatar,
+            || false,
+            move || person().as_ref().and_then(scene::status_dot),
+        ))
         .child(
             view()
                 .absolute()

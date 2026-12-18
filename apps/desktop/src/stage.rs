@@ -1,10 +1,11 @@
 //! The stage, the card's middle: the room of this user's channel on the
-//! server in view. Its header holds the channel's name, the signal while
-//! the call is here, and the chat panel's toggle. Under it the live
-//! pictures, then a card for each person. The call bar floats at its
-//! foot while the call is here; else 加入 takes its place, and the room
-//! is a preview the call has not come to. While this user is not on the
-//! server, the stage holds this user's card instead.
+//! server in view; out of voice, of the channel whose chat shows. Its
+//! header holds the channel's name and the chat panel's toggle. Under it
+//! the live pictures, then a card for each person in the channel's voice.
+//! The call bar floats at its foot while the call is here and this user
+//! in its voice; on another server's call 加入 takes its place, and the
+//! room is a preview the call has not come to. While this user is not on
+//! the server, the stage holds this user's card instead.
 
 mod grid;
 
@@ -14,7 +15,7 @@ use howl_ui::core::Member;
 use howl_ui::live::{Shell, core};
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Mark, Signal};
+use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
@@ -24,15 +25,13 @@ use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, screen, signal_bars, sized_avatar,
-    stage_you_tag,
+    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, screen, sized_avatar, stage_you_tag,
 };
 use crate::state::State;
-use crate::{call, chat, lobby, share, volume};
+use crate::{call, chat, drag, lobby, share, volume};
 
 pub fn stage(state: State) -> impl IntoElement {
     let joins = move || state.live.phase().asks_to_join();
-    let room = move || state.live.room().is_some();
     view()
         .flex_1()
         // The call bar keeps inside it: the chat panel gives way first.
@@ -45,15 +44,16 @@ pub fn stage(state: State) -> impl IntoElement {
                 .otherwise(move || body(state).into_element()),
         )
         .child(when(move || state.call_here(), move || call::bar(state)))
+        .child(when(move || state.joins_here(), move || join(state)))
         .child(when(
-            move || room() && !state.call_here(),
-            move || join(state),
+            move || !state.call_here() && !state.joins_here(),
+            move || call::link_strip(state),
         ))
         .child(chat::toast(state))
 }
 
-/// The header: the channel's name, the signal while the call is here,
-/// and the chat toggle over a room; the window drags by it.
+/// The header: the channel's name, and the chat toggle over a room; the
+/// window drags by it.
 fn header(state: State) -> impl IntoElement {
     let room = move || state.live.room().is_some();
     let title = move || {
@@ -63,12 +63,6 @@ fn header(state: State) -> impl IntoElement {
         } else {
             channel
         }
-    };
-    let signal = move || {
-        state
-            .live
-            .server()
-            .map_or(Signal::Off, |s| Signal::of(&state.live.shown(s)))
     };
     view()
         .h(px(theme::CARD_HEADER))
@@ -88,14 +82,6 @@ fn header(state: State) -> impl IntoElement {
                 .role(AccessibilityRole::Header)
                 .test_id("stage-title"),
         )
-        .child(when(
-            move || state.call_here() && room(),
-            move || {
-                view()
-                    .test_id("signal")
-                    .child(signal_bars(signal, theme::ICON_MD, true))
-            },
-        ))
         .child(view().flex_1())
         // No chat before a room comes, nor a toggle for one.
         .child(when(room, move || chat_toggle(state)))
@@ -156,8 +142,10 @@ fn body(state: State) -> impl IntoElement {
     let foot = move || {
         let controls = if state.call_here() {
             call::bar_height()
-        } else {
+        } else if state.joins_here() {
             join_height() + theme::SPACE_4
+        } else {
+            0.0
         };
         px(controls + theme::CALL_BAR_BOTTOM + theme::SPACE_6)
     };
@@ -180,8 +168,8 @@ fn body(state: State) -> impl IntoElement {
         .child(cards(state, notes))
 }
 
-/// A card for each person in this user's channel, in the channel tree's
-/// order.
+/// A card for each person in the voice of the stage's channel, in the
+/// channel tree's order.
 fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
     let shape = computed(move || {
         (
@@ -193,10 +181,8 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
         )
     });
     let people = computed(move || {
-        state
-            .live
-            .room()
-            .map(|r| scene::stage(&r))
+        (state.live.room())
+            .map(|room| scene::stage(&room))
             .unwrap_or_default()
     });
     let viewport = signal(size(px(0.0), px(0.0)));
@@ -286,13 +272,14 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
 /// the top right. A speaker's card has the accent edge and name. A press
 /// opens their popover; a right click their menu. This user's own opens
 /// nothing, but while they share it holds the preview, which a press puts
-/// big on the stage.
+/// big on the stage. A drag onto a channel in the column moves them there.
 fn card(
     state: State,
     m: ReadSignal<Member>,
     cell: impl Fn() -> grid::Cell + Copy + 'static,
 ) -> impl IntoElement {
     let at = element_ref();
+    let source = element_ref();
     let mark = move || state.mark(&m.get());
     let speaking = move || mark() == Mark::Speaking;
     let mine = move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id));
@@ -367,6 +354,8 @@ fn card(
         .label(label)
         .focusable(actionable)
         .test_id("member-card")
+        .element_ref(&source)
+        .map(|v| drag::draggable(v, state.mover, source, move || m.with(|m| m.id)))
         .on_press(move |event: &PressEvent| {
             if untracked(preview) {
                 state.preview_big.set(true);
@@ -409,6 +398,7 @@ fn card(
                         move || face_of(&m.get()),
                         move || cell().avatar(),
                         speaking,
+                        move || colors().avatar_ground(m.with(|m| m.color)),
                     ))
             },
         ))

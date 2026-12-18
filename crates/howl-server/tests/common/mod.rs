@@ -121,6 +121,7 @@ pub fn open(name: &str, invite: Option<Token>) -> Open {
         name: name.to_owned(),
         avatar: None,
         invite,
+        off: false,
     }
 }
 

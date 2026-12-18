@@ -24,7 +24,7 @@ fn a_bot_shows_its_mark_in_its_channel_and_on_its_messages() {
         key,
         Some(admin),
     ));
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     // Eve's name sorts after Dice's, so only the mark puts Dice last.
     let _eve = Peer::join_with_invite(
         &dirs.path().join("eve"),

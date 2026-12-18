@@ -3,9 +3,9 @@
 //! about.
 
 use howl_client::{
-    Channel, ChannelId, Color, Delivery, Hash, Img, ImgState, Member, Message, MessageImage, Room,
-    Server, ServerKey, Settings, ShareId, ShareKind, ShareQuality, Sharing, Status, Threshold,
-    Transmit, UserId, VoiceQuality, Volume,
+    Availability, Channel, ChannelId, Color, Delivery, Hash, Img, ImgState, Member, Message,
+    MessageImage, Room, Server, ServerKey, Settings, ShareId, ShareKind, ShareQuality, Sharing,
+    Status, Threshold, Transmit, UserId, VoiceQuality, Volume,
 };
 
 use crate::drafts::Place;
@@ -67,6 +67,9 @@ pub fn member(n: u8, channel: u32) -> Member {
         bot: false,
         color: color(n),
         avatar: None,
+        in_voice: true,
+        availability: Availability::Online,
+        note: None,
     }
 }
 
@@ -103,7 +106,8 @@ pub fn room(members: Vec<Member>) -> Room {
         version: howl_client::VERSION,
         extensions: true,
         me: ME,
-        latency: None,
+        link: Default::default(),
+        online_ms: None,
         icon: None,
         channels: channels(&["大厅", "游戏"]),
         mentions: Vec::new(),
@@ -113,6 +117,8 @@ pub fn room(members: Vec<Member>) -> Room {
         open: false,
         members,
         going: None,
+        viewing: None,
+        presence: true,
         rights: howl_client::Rights {
             create_channel: true,
             delete_channel: true,
@@ -161,9 +167,11 @@ pub fn settings() -> Settings {
         avatar: None,
         transmit: Transmit::Voice,
         threshold: Threshold::Auto,
-        talk_key: None,
+        keys: Default::default(),
         cues: true,
         notify: true,
+        availability: Availability::Online,
+        note: None,
         share_quality: ShareQuality::default(),
         share_fps: Default::default(),
         share_bitrate: Default::default(),
@@ -177,6 +185,7 @@ pub fn settings() -> Settings {
 pub fn message(id: i64, author: u8) -> Message {
     Message {
         id,
+        seq: Some(id as u64),
         author: UserId([author; 32]),
         name: format!("m{author}"),
         color: color(author),

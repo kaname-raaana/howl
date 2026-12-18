@@ -25,6 +25,9 @@ macro_rules! words {
 pub const APP_NAME: &str = "Howl";
 /// A number the stats have not measured yet.
 pub const NOT_KNOWN: &str = "—";
+/// The units of the network panel's numbers.
+pub const MS: &str = "ms";
+pub const PERCENT: &str = "%";
 /// The language choices name themselves, in their own language.
 pub const CHINESE: &str = "中文";
 pub const ENGLISH: &str = "English";
@@ -104,6 +107,29 @@ words! {
         "This device will no longer keep it. To join again, you need an invite link or the server address.";
     SETTINGS: "设置", "Settings";
     ONLINE: "在线", "Online";
+    // What a person tells others of whether to reach them. 暂离, not 离开,
+    // which leaves a call.
+    AWAY: "暂离", "Away";
+    BUSY: "请勿打扰", "Do not disturb";
+    /// What 请勿打扰 does on this device.
+    BUSY_NOTE: "不显示消息通知", "No message notifications";
+    /// The availability's row and page.
+    STATUS: "状态", "Status";
+    /// The line a person shows with their availability.
+    STATUS_TEXT: "状态文字", "Status text";
+    /// Opens the field for the status text.
+    SET_STATUS_TEXT: "设置状态文字…", "Set status text…";
+    /// Leaves the voice and stays connected, to read and write the chat.
+    LEAVE_VOICE: "离开语音", "Leave voice";
+    JOIN_VOICE: "加入语音", "Join voice";
+    /// Shows a channel's chat without moving the voice there.
+    VIEW_CHAT: "查看消息", "View messages";
+    /// Ends the link to a server, which stays saved; 加入 comes back.
+    DISCONNECT: "断开连接", "Disconnect";
+    /// Opens this user's name and picture.
+    PROFILE: "个人资料…", "Profile…";
+    /// The people online on the server who are in no voice.
+    NOT_IN_VOICE: "不在语音", "Not in voice";
     MEMBERS: "成员", "Members";
     // The call's state, then the channel.
     CONNECTED: "已连接", "Connected";
@@ -463,6 +489,42 @@ words! {
     THEME_DARK: "夜间", "Dark";
     THEME_WARM: "暖纸", "Warm";
     IDENTITY: "身份", "Identity";
+    // 身份's identity file, which carries this user to another device.
+    IDENTITY_FILE: "身份文件", "Identity file";
+    EXPORT_IDENTITY: "导出身份…", "Export identity…";
+    IMPORT_IDENTITY: "导入身份…", "Import identity…";
+    /// Under the two buttons, and in the form of each.
+    ONE_DEVICE_ONLINE: "同一身份同时只能在一台设备上在线，另一台设备会被登出。",
+        "An identity can be online on one device at a time. The other device is signed out.";
+    /// In the export form: what the file and its passphrase are worth.
+    KEEP_IDENTITY_SAFE: "任何人拿到文件和密码，都能以你的身份登录。",
+        "Anyone with the file and its passphrase can sign in as you.";
+    PASSPHRASE: "密码", "Passphrase";
+    PASSPHRASE_AGAIN: "再次输入密码", "Passphrase again";
+    EXPORT: "导出", "Export";
+    IMPORT: "导入", "Import";
+    /// The file the save dialog offers and the share sheet sends.
+    IDENTITY_FILE_NAME: "Howl 身份.howlid", "Howl identity.howlid";
+    /// Names `MIN_PASSPHRASE`, which a test checks.
+    PASSPHRASE_TOO_SHORT: "密码至少需要 8 个字符", "Use at least 8 characters";
+    PASSPHRASE_MISMATCH: "两次输入的密码不一致", "The passphrases do not match";
+    NOT_IDENTITY_FILE: "这不是 Howl 身份文件", "This is not a Howl identity file";
+    NEWER_IDENTITY_FILE: "此文件来自更新版本的 Howl", "This file is from a newer Howl";
+    WRONG_PASSPHRASE: "密码错误，或文件已损坏", "Wrong passphrase, or the file is damaged";
+    IDENTITY_NOT_SAVED: "无法保存身份文件", "Could not save the identity file";
+    IDENTITY_NOT_REPLACED: "无法替换身份，当前身份未变", "Could not replace the identity. It did not change.";
+    IDENTITY_WORKING: "请稍候…", "Please wait…";
+    IDENTITY_EXPORTED: "已导出身份", "Identity exported";
+    /// Android tells only the app the user chose, not whether it kept the
+    /// file.
+    IDENTITY_SHARED: "已交给所选应用，请在该应用中确认已保存",
+        "Handed to the chosen app. Check that it saved the file.";
+    IDENTITY_IMPORTED: "已导入身份，正在重新连接", "Identity imported. Reconnecting.";
+    IDENTITY_SAME: "这台设备已在使用此身份", "This device already uses this identity";
+    CONFIRM_IMPORT_TITLE: "替换这台设备的身份？", "Replace this device's identity?";
+    CONFIRM_IMPORT_DESC: "这台设备会以导入的身份重新连接各服务器，正在使用该身份的另一台设备会被登出。当前身份若未导出，将无法找回。",
+        "This device reconnects to each server with the imported identity. Another device that uses it is signed out. The current identity is lost unless you exported it.";
+    REPLACE_IDENTITY: "替换身份", "Replace identity";
     INPUT_DEVICE: "输入设备", "Input device";
     OUTPUT_DEVICE: "输出设备", "Output device";
     /// The one choice where the output chosen carries the microphone too.
@@ -543,6 +605,23 @@ words! {
     AVATAR: "头像", "Avatar";
     NOISE_SUPPRESSION: "降噪", "Noise suppression";
     ECHO_CANCELLATION: "回声消除", "Echo cancellation";
+    /// Beside the meter: the user hears their own voice as a call sends it.
+    MIC_TEST: "试音", "Test mic";
+    STOP_MIC_TEST: "停止试音", "Stop test";
+    /// Why 试音 is off: the user is in voice, which has the microphone.
+    MIC_TEST_IN_VOICE: "语音中无法试音", "Not available in voice";
+    /// Why 试音 is off: the speaker would play the voice back to the
+    /// microphone.
+    MIC_TEST_HEADPHONES: "请戴上耳机再试音", "Use headphones to test";
+    /// Why 试音 is off: the audio device failed, or the microphone is not
+    /// allowed.
+    MIC_TEST_NO_DEVICE: "音频设备不可用，无法试音", "Not available without an audio device";
+    /// Asked before 试音 starts on an output whose type does not say
+    /// whether the microphone hears it.
+    CONFIRM_MIC_TEST_TITLE: "请先戴上耳机", "Put on headphones first";
+    CONFIRM_MIC_TEST_DESC: "试音会播放你的声音。用扬声器播放可能产生啸叫。",
+        "The test plays your voice. Speakers can cause feedback.";
+    START_MIC_TEST: "开始试音", "Start test";
     /// The settings that tell the user of what happens: sounds and
     /// notifications.
     NOTIFICATIONS: "通知", "Notifications";
@@ -565,8 +644,8 @@ words! {
     /// The dock's voice line, pressed: the window shows the call's server.
     BACK_TO_CALL: "回到通话", "Back to call";
 
-    // Push to talk: the two modes, the talk key's row, and why it does not
-    // talk.
+    // Push to talk: the two modes, the hotkey rows, and why a key does not
+    // act.
     INPUT_MODE: "输入模式", "Input mode";
     VOICE_ACTIVITY: "语音激活", "Voice activity";
     /// How loud speech must be for 语音激活 to send: a mark on the meter.
@@ -575,9 +654,13 @@ words! {
     THRESHOLD_AUTO: "自动", "Auto";
     PUSH_TO_TALK: "按键说话", "Push to talk";
     TALK_KEY: "说话按键", "Talk key";
-    NO_TALK_KEY: "未设置", "Not set";
-    /// Unbinds the talk key.
-    CLEAR_TALK_KEY: "清除", "Clear";
+    /// Each press mutes or unmutes, in any app.
+    MUTE_KEY: "闭麦快捷键", "Mute shortcut";
+    /// Each press turns the sound off or on, in any app.
+    DEAFEN_KEY: "关闭声音快捷键", "Deafen shortcut";
+    NO_KEY: "未设置", "Not set";
+    /// Unbinds a row's key.
+    CLEAR_KEY: "清除", "Clear";
     /// While a capture waits; Escape binds nothing.
     PRESS_A_KEY: "请按下按键，Esc 取消", "Press a key. Esc cancels.";
     /// While secure input hides every other key.
@@ -698,6 +781,32 @@ words! {
     REMOVE_EXTENSION: "移除扩展", "Remove extension";
     CONFIRM_REMOVE_EXTENSION_DESC: "它的权限将被删除。再次添加需要新的扩展链接。",
         "Its permissions are deleted. To add it again, you need a new extension link.";
+    // The network panel: the voice link of the call's server.
+    NETWORK: "网络", "Network";
+    /// The dock's signal button, which opens the network panel.
+    NETWORK_DETAILS: "网络详情", "Network details";
+    LATENCY: "延迟", "Latency";
+    /// The chart's span choices and their group.
+    TEN_MINUTES: "10 分钟", "10 min";
+    ONE_HOUR: "1 小时", "1 hour";
+    TIME_RANGE: "时间范围", "Time range";
+    /// A band on the chart where the link was down.
+    RECONNECT_GAP: "重连", "Reconnect";
+    /// A point on the chart where the link was down.
+    GAP_POINT: "重连中", "Reconnecting";
+    /// The voice packets that never came, under the latency.
+    PACKET_LOSS: "丢包", "Loss";
+    AVG_LATENCY: "平均延迟", "Avg latency";
+    JITTER: "抖动", "Jitter";
+    RECONNECTS: "重连", "Reconnects";
+    /// The panel's last line: where the server is.
+    LINK_SERVER: "服务器", "Server";
+    LINK_GOOD: "良好", "Good";
+    LINK_POOR: "较差", "Poor";
+    /// The chart's right end.
+    NOW: "现在", "Now";
+    /// Online for less than a minute.
+    JUST_CONNECTED: "刚刚连接", "Just connected";
 }
 
 /// `zh` in Chinese, `en` in English: a formatter's two forms.
@@ -869,6 +978,16 @@ formatters! {
     in_channel(channel: &str => "Lobby") => "你在{channel}", "You are in {channel}";
     update_available(version: impl std::fmt::Display => "0.3.0") => "发现新版本 {version}", "Version {version} is available";
     new_version_badge(version: impl std::fmt::Display => "0.3.0") => "新版本 {version}", "v{version} available";
+    /// The dashed line on the network chart where latency turns poor.
+    poor_above(ms: u32 => 150) => "较差 {ms} ms", "Poor {ms} ms";
+    /// An x label of the network chart.
+    minutes_ago(n: u64 => 5) => "{n} 分钟前", "{n} min ago";
+    /// An x label of the network chart.
+    hours_ago(n: u64 => 1) => "{n} 小时前", "{n} h ago";
+    /// The hover value of an hour's point: the mean of its round trips.
+    mean_round_trip(ms: u32 => 28) => "平均 {ms} ms", "Avg {ms} ms";
+    /// The hover line of a point's loss, `—` when no voice came.
+    loss_of(loss: &str => "1.2%") => "丢包 {loss}", "Loss {loss}";
 }
 
 /// Version string prefixed with `v`.
@@ -1078,6 +1197,60 @@ pub fn permille(permille: u32) -> String {
     format!("{}%", f64::from(permille) / 10.0)
 }
 
+/// A share per thousand as a percent's number, always with one decimal.
+pub fn tenths(permille: u32) -> String {
+    format!("{:.1}", f64::from(permille) / 10.0)
+}
+
+/// What the stats row writes after a count of reconnects.
+pub fn times(n: u32) -> String {
+    by(
+        || "次".to_owned(),
+        || if n == 1 { "time" } else { "times" }.to_owned(),
+    )
+}
+
+/// How long the session has been online: minutes, then hours and
+/// minutes from the first hour.
+pub fn connected_for(ms: u64) -> String {
+    const MINUTE: u64 = 60 * 1000;
+    let minutes = ms / MINUTE;
+    let (h, m) = (minutes / 60, minutes % 60);
+    match (h, m) {
+        (0, 0) => JUST_CONNECTED.get().to_owned(),
+        (0, m) => by(
+            || format!("已连接 {m} 分钟"),
+            || format!("Connected for {m} min"),
+        ),
+        (h, 0) => by(
+            || format!("已连接 {h} 小时"),
+            || format!("Connected for {h} h"),
+        ),
+        (h, m) => by(
+            || format!("已连接 {h} 小时 {m} 分钟"),
+            || format!("Connected for {h} h {m} min"),
+        ),
+    }
+}
+
+/// The network chart for a screen reader: the span's numbers, each
+/// already written, with its unit.
+pub fn link_summary(avg: &str, peak: &str, loss: &str, reconnects: u32) -> String {
+    by(
+        || format!("近期：平均延迟 {avg}，最高 {peak}，平均丢包 {loss}，重连 {reconnects} 次"),
+        || {
+            let times = if reconnects == 1 {
+                "reconnect"
+            } else {
+                "reconnects"
+            };
+            format!(
+                "Recent: average latency {avg}, peak {peak}, average loss {loss}, {reconnects} {times}"
+            )
+        },
+    )
+}
+
 /// A relay bitrate and the largest picture a share through the relay
 /// sends at it.
 pub fn relay_choice(rate: &str, picture: &str) -> String {
@@ -1150,6 +1323,10 @@ mod tests {
             ("auto_getting", auto_getting("720p")),
             ("layer_rate", layer_rate("30 fps", "2 Mbps")),
             ("permille", permille(15)),
+            ("tenths", tenths(50)),
+            ("times", times(2)),
+            ("connected_for", connected_for(62 * 60 * 1000)),
+            ("link_summary", link_summary("28 ms", "80 ms", "0.8%", 1)),
             ("relay_choice", relay_choice("8 Mbps", "1080p")),
             ("side", side(true, "Shift")),
             (
@@ -1206,6 +1383,25 @@ mod tests {
         assert_eq!(zh["speaking"], "Ann 正在说话");
         assert_eq!(zh["who_watches"], "阿岚、Bob 等 3 人");
         assert_eq!(zh["watched_by"], "Bob、Cy 正在观看");
+        assert_eq!(zh["tenths"], "5.0");
+        assert_eq!(zh["connected_for"], "已连接 1 小时 2 分钟");
+        assert_eq!(
+            zh["link_summary"],
+            "近期：平均延迟 28 ms，最高 80 ms，平均丢包 0.8%，重连 1 次"
+        );
+    }
+
+    #[test]
+    fn the_time_online_reads_in_minutes_then_hours() {
+        let minute = 60 * 1000;
+        let read = |ms| connected_for(ms);
+        assert_eq!(read(59_999), "刚刚连接");
+        assert_eq!(read(42 * minute), "已连接 42 分钟");
+        assert_eq!(read(120 * minute), "已连接 2 小时");
+        speak_alone(Lang::En);
+        let en = [read(42 * minute), read(135 * minute)];
+        speak_alone(Lang::Zh);
+        assert_eq!(en, ["Connected for 42 min", "Connected for 2 h 15 min"]);
     }
 
     #[test]

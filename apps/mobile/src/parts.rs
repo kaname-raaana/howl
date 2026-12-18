@@ -696,31 +696,59 @@ pub fn choices<T: Copy + PartialEq + 'static>(
     on: impl Fn() -> Option<T> + Copy + 'static,
     choose: impl Fn(T) + Copy + 'static,
 ) -> Vec<View> {
-    let l = &PHONE;
     all.into_iter()
         .enumerate()
         .map(|(i, c)| {
-            let shown = move || on() == Some(c);
-            item(first && i == 0)
-                .row_feedback()
-                .role(AccessibilityRole::Radio)
-                .label(name(c))
-                .accessibility_state(move || howl_ui::widgets::a11y_checked(shown()))
-                .on_press(move || {
-                    if !untracked(shown) {
-                        haptic(Haptic::Selection);
-                    }
-                    choose(c);
-                })
-                .when(!ios(), move |v| v.child(check(shown)))
-                .child(
-                    label(name(c), l.row_title)
-                        .flex_1()
-                        .accessibility_elements_hidden(true),
-                )
-                .when(ios(), move |v| v.child(check(shown)))
+            choice(
+                first && i == 0,
+                name(c),
+                None,
+                move || on() == Some(c),
+                move || choose(c),
+            )
         })
         .collect()
+}
+
+/// One row of a choice: its `name`, with what it does under it if
+/// `detail`, checked while `shown`.
+pub fn choice(
+    first: bool,
+    name: Word,
+    detail: Option<Word>,
+    shown: impl Fn() -> bool + Copy + 'static,
+    choose: impl Fn() + 'static,
+) -> View {
+    let l = &PHONE;
+    let words = view()
+        .flex_1()
+        .accessibility_elements_hidden(true)
+        .child(label(name, l.row_title));
+    let words = match detail {
+        Some(detail) => words.py(px(l.row_gap)).child(
+            text(detail)
+                .text_size(px(l.footnote))
+                .text_color(|| colors().text_secondary),
+        ),
+        None => words,
+    };
+    item(first)
+        .row_feedback()
+        .role(AccessibilityRole::Radio)
+        .label(move || match detail {
+            Some(detail) => strings::spoken(&[name.get(), detail.get()]),
+            None => name.get().to_owned(),
+        })
+        .accessibility_state(move || howl_ui::widgets::a11y_checked(shown()))
+        .on_press(move || {
+            if !untracked(shown) {
+                haptic(Haptic::Selection);
+            }
+            choose();
+        })
+        .when(!ios(), move |v| v.child(check(shown)))
+        .child(words)
+        .when(ios(), move |v| v.child(check(shown)))
 }
 
 /// An on / off switch: the platform's own control draws it (iOS's

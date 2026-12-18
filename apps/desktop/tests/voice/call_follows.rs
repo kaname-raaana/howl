@@ -1,7 +1,7 @@
 //! In a call on one server while the window shows another, the dock
 //! stays with the call: it says 已连接 and the name that server knows. A
 //! press on its voice line goes back to the call, also while the card
-//! adds a server, where 立即重试 and 离开 act on it.
+//! adds a server, where 立即重试, 离开 and 断开连接 act on it.
 
 use std::time::{Duration, Instant};
 
@@ -98,9 +98,11 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
     until(&mut app, "back in 杭州", |a| {
         a.screen().layout("id:call").unwrap().is_some()
     });
-    // The stage's signal says 杭州's latency.
+    // The dock's signal says 杭州's latency.
     until(&mut app, "杭州's latency", |a| {
-        nodes(a).iter().any(|n| n.name.starts_with("延迟"))
+        nodes(a)
+            .iter()
+            .any(|n| n.name.starts_with("网络详情，延迟"))
     });
 
     // 杭州's link drops: 立即重试 tries 杭州 at once, and never 上海.
@@ -124,7 +126,8 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
     assert!(in_hz(&app));
     app.press("id:voice-line").unwrap();
     app.wait_id("id:call");
-    app.press("role:button[离开]").unwrap();
+    app.press("id:server").unwrap();
+    app.choose_menu_item("断开连接").unwrap();
     until(&mut app, "杭州 off", |a| {
         rail(a, "杭州").as_deref() == Some("未连接")
     });

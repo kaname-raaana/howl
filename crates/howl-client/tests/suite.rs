@@ -10,6 +10,8 @@ mod client;
 mod extensions;
 #[path = "suite/files.rs"]
 mod files;
+#[path = "suite/identity.rs"]
+mod identity;
 #[path = "suite/images.rs"]
 mod images;
 #[path = "suite/media.rs"]

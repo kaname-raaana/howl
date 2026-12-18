@@ -72,6 +72,7 @@ fn dev(uid: &str, name: &str, default: bool) -> AudioDevice {
         uid: uid.into(),
         name: howl_ui::core::DeviceName::Given(name.into()),
         default,
+        playback: howl_ui::core::AudioPlayback::Unknown,
     }
 }
 
@@ -88,7 +89,7 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
         crate::support::config(dir.clone(), addr, key, Some(crate::support::invite(addr))),
         fake.clone(),
     );
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");
 
@@ -139,7 +140,9 @@ fn voice_settings_adapt_to_android_and_ios_and_persist_across_restart() {
         outputs: vec![dev("spk-i", "扬声器", true)],
     }]);
     let mut app2 = start_with(crate::support::first_launch(dir), fake2.clone());
-    until(&mut app2, "restarted room", |a| named(a, "离开").is_some());
+    until(&mut app2, "restarted room", |a| {
+        named(a, "离开语音").is_some()
+    });
     app2.press("id:settings").unwrap();
     app2.wait_for_within("role:tab[语音]", WAIT).unwrap();
     until(&mut app2, "persisted voice settings restored", |a| {
@@ -189,7 +192,7 @@ fn long_device_names_keep_the_lists_apart() {
         ),
         fake,
     );
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");
     until(&mut app, "both lists", |a| {

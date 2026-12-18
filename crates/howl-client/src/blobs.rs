@@ -342,6 +342,7 @@ mod tests {
             name: "Ann".into(),
             avatar: None,
             invite: None,
+            off: false,
         };
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -513,6 +514,7 @@ mod tests {
                 name: "Ann".into(),
                 avatar: None,
                 invite: None,
+                off: false,
             };
             let (asked, mut put) = mpsc::unbounded_channel();
             let (go, budget) = tokio::sync::oneshot::channel::<()>();
@@ -595,6 +597,7 @@ mod tests {
             name: "Ann".into(),
             avatar: None,
             invite: None,
+            off: false,
         };
         let (file_started, mut on_file_started) = tokio::sync::oneshot::channel::<()>();
         let (release_file, wait_release) = tokio::sync::oneshot::channel::<()>();

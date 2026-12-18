@@ -1,6 +1,7 @@
 //! A local server with people in its channels, some talking, one with the
-//! mic off and one with the sound off, a short chat with a file, and a second
-//! server with one person: what the phone app needs to show every state.
+//! mic off, one with the sound off, one 暂离 with a status text and one
+//! 请勿打扰, a short chat with a file, and a second server with one
+//! person: what the phone app needs to show every state.
 //! Once 林舟 is in, 阿岚 mentions them and 小鹿 starts to share a window in
 //! their channel. It prints the invite links of both servers and runs until
 //! stdin closes.
@@ -43,11 +44,18 @@ fn main() {
         .collect();
     peers[1].client.act(Action::SetMuted(true));
     peers[5].client.act(Action::SetSoundOff(true));
+    peers[4]
+        .client
+        .act(Action::SetAvailability(howl_client::Availability::Away));
+    peers[4].client.act(Action::SetNote(Some("午饭".into())));
+    peers[3]
+        .client
+        .act(Action::SetAvailability(howl_client::Availability::Busy));
     std::thread::sleep(Duration::from_secs(1));
     let invites = [&link, &weekend].map(|l| howl_ui::invite::Invite::parse(l).unwrap());
     for (who, text) in [
         (0, "今晚八点半开一局？"),
-        (1, "我可以，先在大厅等"),
+        (1, "我可以，房间 https://b23.tv/AbC9"),
         (0, "好，人齐了就切过去"),
     ] {
         peers[who].say(text);

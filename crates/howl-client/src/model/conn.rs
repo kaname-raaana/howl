@@ -6,7 +6,7 @@ use std::hash::BuildHasher;
 use std::time::Duration;
 
 use howl_proto::{
-    ClientMsg, CloseReason, OutOfWindow, ServerInfo, Token, User, now_ms, valid_name,
+    ClientMsg, CloseReason, OutOfWindow, ServerInfo, Token, User, VoiceState, now_ms, valid_name,
 };
 use tokio::time::Instant;
 
@@ -146,7 +146,7 @@ impl Session {
     fn new(
         link: u64,
         tries: Tries,
-        landed: ChannelId,
+        landed: (ChannelId, VoiceState),
         name: String,
         avatar: Option<Hash>,
         now: Instant,
@@ -155,6 +155,7 @@ impl Session {
             link,
             tries,
             since: now,
+            since_ms: now_ms(),
             presence: presence::Sent::new(landed, name),
             messages: messages::Sent::new(now),
             pending: admin::Pending::default(),
@@ -253,6 +254,7 @@ impl Entry {
         let link = links.take();
         let addr = self.saved.addr.clone();
         let invite = self.saved.invite;
+        let off = !self.saved.voice;
         self.conn = Conn::Dialing {
             link,
             tries,
@@ -267,6 +269,7 @@ impl Entry {
             name,
             avatar,
             invite,
+            off,
         });
     }
 
@@ -307,12 +310,19 @@ impl Entry {
         self.want.by_id(&server.channels);
         // The server took the avatar sent only if it has the blob.
         let (landed, avatar, color, admin) = (mine.channel, mine.avatar, mine.color, mine.admin);
-        let session = Session::new(*link, *tries, landed, name.clone(), avatar, now);
+        let state = mine.state;
+        let session = Session::new(*link, *tries, (landed, state), name.clone(), avatar, now);
         self.conn = Conn::Online(Box::new(session));
+        self.health.online();
         let title = server.name.clone();
         let room = self
             .room
             .insert(RoomState::new(me, version, rev, server, members));
+        // A server that knows no voice apart from being online holds the
+        // user in it.
+        if !room.presence() {
+            self.saved.voice = true;
+        }
         // The login used the token this dial carried. One saved after
         // this dial started is used in the session, and stays until the
         // next login or the promotion.
@@ -325,7 +335,7 @@ impl Entry {
         let asks = self.lists.asks(admin, room.extensions());
         self.messages.welcome(key, &room.channels, fx);
         fx.write(Write::Server(self.saved.clone()));
-        self.messages.forget_gone(room, fx);
+        self.messages.forget_gone(key, None, room, fx);
         fx.chat_changed(key);
         if let Some(token) = later {
             fx.send(key, ClientMsg::Redeem(token));
@@ -363,9 +373,15 @@ impl Entry {
         let key = self.saved.key;
         self.leave(conn, fx);
         self.room = None;
+        // The next session the user starts starts in voice.
+        if !self.saved.voice {
+            self.saved.voice = true;
+            fx.write(Write::Server(self.saved.clone()));
+        }
         self.messages.end();
         self.asked.end(key, fx);
         self.later = None;
+        self.health = Default::default();
         shares.end(key);
     }
 
@@ -404,6 +420,7 @@ impl Entry {
             _ => Tries::default().failed(),
         };
         if self.conn.session().is_some() {
+            self.health.dropped(now_ms());
             self.device_until = Some(now + DEVICE_HOLD);
             let until = now + ASKED_HOLD;
             let asked = Vec::new();
@@ -462,8 +479,12 @@ impl Entry {
         }
     }
 
-    /// Whether the server holds a call: online, or on its way back.
+    /// Whether the server holds a call: online in voice, or on its way
+    /// back.
     pub(super) fn in_call(&self) -> bool {
+        if !self.saved.voice {
+            return false;
+        }
         match self.conn {
             Conn::Online(_) => true,
             Conn::Waiting { .. } | Conn::Dialing { .. } => {

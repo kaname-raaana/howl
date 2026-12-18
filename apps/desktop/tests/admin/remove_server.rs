@@ -42,7 +42,9 @@ fn removing_a_server_shows_the_next_or_the_card_that_adds_one() {
         Some(crate::support::invite(first)),
     ));
     app.answer_dialogs_myself();
-    until(&mut app, "the first room", |a| named(a, "离开").is_some());
+    until(&mut app, "the first room", |a| {
+        named(a, "离开语音").is_some()
+    });
     app.press("id:add").unwrap();
     app.wait_id("role:button[加入]");
     let invite = Invite {
@@ -54,7 +56,7 @@ fn removing_a_server_shows_the_next_or_the_card_that_adds_one() {
     app.type_text("id:address", &invite.link()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the second room", |a| {
-        titled(a, "上海") && named(a, "离开").is_some()
+        titled(a, "上海") && named(a, "离开语音").is_some()
     });
 
     ask_to_remove(&mut app, second);

@@ -366,7 +366,7 @@ pub fn action(line: &str) -> Line {
 
 #[cfg(test)]
 mod tests {
-    use howl_proto::{ChannelInfo, Color, SayId, VoiceId, VoiceState};
+    use howl_proto::{Availability, ChannelInfo, Color, SayId, VoiceId, VoiceState};
 
     use serde_json::json;
 
@@ -392,6 +392,8 @@ mod tests {
             color: Color::of(&[b; 32]),
             silenced: false,
             bot,
+            availability: Availability::Online,
+            note: None,
         }
     }
 

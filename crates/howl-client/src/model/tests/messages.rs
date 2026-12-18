@@ -18,6 +18,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
         [Out::Send(
             A,
             ClientMsg::Say {
+                channel: Some(LOBBY),
                 say_id: ANY,
                 text: "@user 2 hi".into(),
                 mentions: vec![bob],
@@ -65,7 +66,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
 fn a_channel_is_unread_by_the_servers_order_and_its_mark_reaches_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(2, 1)]);
     let bob = UserId([2; 32]);
     t.msg(A, link, unread([10, 0], [10, 0], vec![]));
@@ -95,7 +96,7 @@ fn a_channel_is_unread_by_the_servers_order_and_its_mark_reaches_the_server() {
     assert_eq!(t.pass(READ_GAP), [read(A, LOBBY, 21)]);
     assert_eq!(t.m.deadline(), None);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(2, 1)]);
     assert_eq!(t.pass(Duration::ZERO), [], "none before the server's");
     // Another device read Side; this one's Lobby mark never reached it.
@@ -213,6 +214,81 @@ fn the_chat_shows_and_pages_any_channel_wherever_this_user_is() {
     assert_eq!(t.chat(A).unwrap().channel, LOBBY);
 }
 
+/// A channel opened whose messages the login told of, with none held,
+/// asks for its newest page by itself, as no `History` brings it: on its
+/// first open, and after a reconnect cut what it held. Once a link, so an
+/// empty answer is not asked for again.
+#[test]
+fn a_channel_opened_with_its_messages_missing_asks_for_its_newest_page() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    let page = |before| ClientMsg::Page {
+        channel: SIDE,
+        before,
+    };
+    let asked = |out: &[Out]| (out.iter()).any(|o| *o == Out::Send(A, page(u64::MAX)));
+    t.msg(A, link, unread([0, 9], [0, 3], Vec::new()));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert!(asked(&out), "{out:?}");
+    assert_eq!(t.chat(A).unwrap().older, Older::Loading);
+    let chats: Vec<_> = (7..=9).map(|seq| chat(bob, seq, "side")).collect();
+    let answer = |chats| ServerMsg::Page {
+        channel: SIDE,
+        before: u64::MAX,
+        chats,
+        start: false,
+    };
+    t.msg(A, link, answer(chats.clone()));
+    assert_eq!(t.chat(A).unwrap().messages.len(), 3);
+
+    // The link drops; Side got news meanwhile, so the catch-up cuts it.
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, ServerMsg::Shares(Vec::new()));
+    let out = t.msg(A, link, unread([0, 12], [0, 9], Vec::new()));
+    assert!(asked(&out), "{out:?}");
+    let out = t.msg(A, link, answer(Vec::new()));
+    assert!(!asked(&out), "{out:?}");
+    assert!(!asked(&t.act(Action::ViewChat {
+        server: A,
+        channel: None
+    })));
+    assert!(!asked(&t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE)
+    })));
+}
+
+/// The channel whose chat shows goes: the chat and the send target go
+/// back to this user's channel together, and the apps hear of it, so the
+/// composer never sends to a channel other than the one shown.
+#[test]
+fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    t.m.updates();
+    let mut gone = two_channels();
+    gone.channels.pop();
+    t.msg(A, link, ServerMsg::Server(gone));
+    let chats: Vec<_> = (t.m.updates().into_iter())
+        .filter_map(|u| match u {
+            Update::Chat { server: A, chat } => Some(chat.map(|c| c.channel)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chats.last(), Some(&Some(LOBBY)), "{chats:?}");
+    assert_eq!(t.room(A).viewing, None);
+}
+
 /// Each message has its own `SayId`, and the server's copy names it, so
 /// an echo finds its line whatever the order the echoes come in.
 #[test]
@@ -222,6 +298,7 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
     let (kept, out) = t.say("one");
     let first = echo(&out, 5);
     let say = ClientMsg::Say {
+        channel: Some(LOBBY),
         say_id: ANY,
         text: "one".into(),
         mentions: Vec::new(),
@@ -399,7 +476,7 @@ fn a_page_with_a_failed_message_shows_it_once_as_sent() {
 fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     let (top, at) = (2_000, 1_000);
     let mine = echo(&t.say("mine").1, at);
@@ -431,7 +508,7 @@ fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
     assert_eq!(mine(t.said(A)), [Delivery::Sent]);
     assert_eq!(mine(t.kept(A)), [], "past the window");
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     assert_eq!(mine(t.said(A)), []);
 }
@@ -443,11 +520,11 @@ fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
 fn a_message_sending_as_the_app_stops_shows_once_as_sent_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     let mine = echo(&t.say("mine").1, 1);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     assert_eq!(t.said(A), [s("mine", Delivery::Failed)]);
     let history = ServerMsg::History {
@@ -476,17 +553,17 @@ fn replayed_history_repaints_a_kept_message_in_the_servers_color() {
         let messages = &t.chat(A).unwrap().messages;
         messages.iter().map(|m| m.color).collect()
     };
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     t.msg(A, link, history(Color::default()));
     drop(t);
     let assigned = Color::new(2).unwrap();
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     t.msg(A, link, history(assigned));
     assert_eq!(colors(&mut t), [assigned]);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     assert_eq!(colors(&mut t), [assigned], "kept on disk");
 }
@@ -631,16 +708,18 @@ fn what_came_while_the_link_was_down_is_news() {
 }
 
 /// A failed message goes again in its channel and takes the server's copy.
+/// A server before wire revision 3 puts it where it holds the user, so
+/// there it goes only while the user is in its channel.
 #[test]
 fn a_failed_message_is_resent_in_its_channel_only() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     t.say("again");
     let id = t.chat(A).unwrap().messages[0].id;
     assert_eq!(t.resend(id), [], "offline");
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
-    t.welcome(A, link, &["Lobby", "Side"]);
+    t.welcome_at(A, link, &["Lobby", "Side"], 2);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
@@ -660,6 +739,7 @@ fn a_failed_message_is_resent_in_its_channel_only() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "again".into(),
             mentions: Vec::new(),
@@ -722,12 +802,12 @@ fn a_channel_keeps_its_last_500_messages() {
 fn a_message_still_sending_when_the_client_stopped_shows_as_failed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     t.say("late");
     assert_eq!(t.said(A), [s("late", Delivery::Sending)]);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     assert_eq!(t.said(A), [s("late", Delivery::Failed)]);
 }
@@ -754,13 +834,14 @@ fn trimming_keeps_a_message_still_sending() {
     assert_eq!((said.len(), &said[499]), (500, &s("mine", Delivery::Sent)));
 }
 
-/// A message goes only to the channel it names, and only once the server
-/// has the user there: while a move is on its way, the server would put
-/// it in the channel the user is leaving or the one not yet entered.
+/// On a server before wire revision 3, a message goes only to the channel
+/// it names, and only once the server has the user there: while a move is
+/// on its way, the server would put it in the channel the user is leaving
+/// or the one not yet entered.
 #[test]
 fn a_message_said_while_a_move_is_on_its_way_is_refused() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
@@ -792,7 +873,7 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
 fn a_message_id_is_never_used_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     t.act(Action::Disconnect(A));
     t.online(A, vec![]);
@@ -802,7 +883,7 @@ fn a_message_id_is_never_used_again() {
     let first = t.chat(A).unwrap().messages[0].id;
     t.act(Action::Discard(first));
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     t.say("second");
@@ -862,6 +943,7 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "keep".into(),
             mentions: Vec::new(),
@@ -1063,6 +1145,7 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
     assert!(masked(t.say("still online").1).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "still online".into(),
             mentions: Vec::new(),
@@ -1317,4 +1400,74 @@ fn a_picture_on_an_older_page_the_server_evicted_shows_as_gone() {
     );
     t.blob(A, link, BlobEvent::Missing(picture(1).thumb));
     assert_eq!(t.image(A, 0).thumb.state, ImgState::Gone);
+}
+
+/// Read marks and mentions are the identity's that made them. Another
+/// identity starts with none and takes the server's: the old one's
+/// newer mark never goes as its own, and the old one's mentions go.
+#[test]
+fn another_identity_takes_the_servers_reads_and_mentions_not_the_old_ones() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let to_me = howl_proto::Chat {
+        mentions: vec![Mention {
+            user: ME,
+            start: 0,
+            end: 3,
+        }],
+        ..chat(UserId([2; 32]), 100, "@me hi")
+    };
+    t.msg(A, link, unread([99, 0], [99, 0], vec![]));
+    t.msg(A, link, heard(1, to_me));
+    t.act(Action::Read {
+        server: A,
+        channel: LOBBY,
+        seq: 100,
+    });
+    assert_eq!(t.pass(Duration::ZERO), [read(A, LOBBY, 100)]);
+    assert_eq!(t.room(A).mentions.len(), 1);
+
+    let link = t.become_other(A);
+    t.msg(A, link, unread([100, 0], [20, 0], vec![]));
+    assert_eq!(t.pass(READ_GAP), [], "the old identity's 100");
+    assert_eq!(t.unread(A), [true, false], "OTHER read up to 20");
+    assert_eq!(t.room(A).mentions, [], "the old identity's mention");
+}
+
+/// The store keeps each mark under the identity that made it, so a start
+/// after an import neither shows nor sends the old identity's.
+#[test]
+fn a_start_after_an_import_never_sends_the_old_identitys_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![]);
+    t.msg(A, link, unread([100, 0], [100, 0], vec![]));
+    drop(t);
+    let mut t = T::with_me(Store::open(&path, OTHER).unwrap(), OTHER);
+    t.act(Action::Connect(A));
+    let link = t.link(A);
+    t.event(A, link, welcome_of(OTHER));
+    t.msg(A, link, unread([100, 0], [20, 0], vec![]));
+    assert_eq!(t.unread(A), [true, false], "OTHER read up to 20");
+    assert_eq!(t.pass(READ_GAP), [], "the old identity's 100");
+}
+
+/// A failed message goes again only as its author: another identity
+/// cannot send it, and it stays for the user to discard.
+#[test]
+fn a_failed_message_of_the_old_identity_never_goes_as_the_new_one() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    t.say("as ME");
+    let id = t.chat(A).unwrap().messages[0].id;
+    t.become_other(A);
+    let out = t.resend(id);
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, Out::Send(_, ClientMsg::Say { .. }))),
+        "{out:?}"
+    );
+    assert_eq!(t.said(A), [s("as ME", Delivery::Failed)]);
 }

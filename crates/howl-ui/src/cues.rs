@@ -1,8 +1,9 @@
 //! Which change of the state plays which cue, as Discord marks a call:
 //! this user joins or leaves a channel, someone comes into it or leaves
 //! it, this user mutes or turns the sound off and back, and the link
-//! drops and comes back. Push to talk has none, and neither has a bot
-//! that comes or goes. A call on any server
+//! drops and comes back. Leaving voice is leaving the channel's call, and
+//! coming back is joining it, for this user and for others. Push to talk
+//! has none, and neither has a bot that comes or goes. A call on any server
 //! online counts, as its voice plays. The rule reads the servers as the
 //! apps show them, held through a drop included, so a drop the apps
 //! never show plays nothing, and one shows as its hold ends.
@@ -17,7 +18,7 @@ use crate::scene::{self, Phase};
 /// One server's call, as far as a cue tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
-    /// Online in a channel, with the other people there.
+    /// Online in the voice of a channel, with the other people in it.
     In {
         channel: ChannelId,
         others: HashSet<UserId>,
@@ -31,15 +32,20 @@ impl Call {
         match Phase::of(Some(server)) {
             Phase::Online => {
                 let room = server.room.as_ref()?;
-                let me = scene::me(room)?;
+                let me = scene::me(room).filter(|m| m.in_voice)?;
                 let others = (room.members.iter())
-                    .filter(|m| m.channel == me.channel && m.id != me.id && !m.bot)
+                    .filter(|m| m.channel == me.channel && m.id != me.id && m.in_voice && !m.bot)
                     .map(|m| m.id)
                     .collect();
                 let channel = me.channel;
                 Some(Call::In { channel, others })
             }
-            Phase::Retrying { room: true, .. } => Some(Call::Down),
+            // Only a call this user was in drops: one out of voice was
+            // no call, and its return is none either.
+            Phase::Retrying { room: true, .. } => {
+                let room = server.room.as_ref()?;
+                scene::in_voice(room).then_some(Call::Down)
+            }
             _ => None,
         }
     }
@@ -298,6 +304,38 @@ mod tests {
         );
     }
 
+    /// Leaving voice is leaving the channel's call, and coming back is
+    /// joining it, for this user and for someone else in it. Out of voice,
+    /// no one's coming or going plays.
+    #[test]
+    fn leaving_voice_plays_leave_and_coming_back_plays_join() {
+        let with = |me: bool, bob: bool, others: &[(u8, u32)]| {
+            let mut s = server(A, Status::Online, 1, others);
+            for m in &mut s.room.as_mut().unwrap().members {
+                m.in_voice = if m.id == fixture::ME { me } else { bob };
+            }
+            vec![s]
+        };
+        assert_eq!(
+            heard(vec![
+                with(true, true, &[(2, 1)]),
+                with(true, false, &[(2, 1)]),
+                with(true, true, &[(2, 1)]),
+                with(false, true, &[(2, 1)]),
+                with(false, true, &[(2, 1), (3, 1)]),
+                with(true, true, &[(2, 1), (3, 1)]),
+            ]),
+            [
+                Some(Cue::Join),
+                Some(Cue::Leave),
+                Some(Cue::Join),
+                Some(Cue::Leave),
+                None,
+                Some(Cue::Join)
+            ]
+        );
+    }
+
     #[test]
     fn a_drop_the_apps_show_plays_drop_and_its_end_plays_join() {
         let online = server(A, Status::Online, 2, &[(2, 2)]);
@@ -320,6 +358,26 @@ mod tests {
                 Some(Cue::Drop),
                 Some(Cue::Join)
             ]
+        );
+    }
+
+    /// A link out of voice that drops and comes back plays nothing, while
+    /// another server's call plays on: it was no call.
+    #[test]
+    fn a_drop_out_of_voice_plays_nothing() {
+        let out = |status| {
+            let mut s = server(A, status, 1, &[(2, 1)]);
+            s.room.as_mut().unwrap().members[0].in_voice = false;
+            s
+        };
+        let call = server(B, Status::Online, 1, &[]);
+        assert_eq!(
+            heard(vec![
+                vec![out(Status::Online), call.clone()],
+                vec![out(retrying()), call.clone()],
+                vec![out(Status::Online), call],
+            ]),
+            [Some(Cue::Join), None, None]
         );
     }
 

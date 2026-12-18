@@ -2,8 +2,8 @@
 
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Phase};
-use howl_ui::theme::{PHONE, colors, half, ringed, weight};
-use howl_ui::{images, strings};
+use howl_ui::theme::{PHONE, SPACE_2, colors, half, ringed, weight};
+use howl_ui::{icons, images, strings};
 use nsh_core::prelude::*;
 
 use crate::look::{avatar, glass_capsule, glass_key, ios, label, styled};
@@ -38,16 +38,47 @@ pub fn call_bar() -> f32 {
 }
 
 /// Room the bars take at the bottom of `page`: the dock, or the room
-/// page's call bar. Its content ends above it, so its last row scrolls
-/// clear. It goes by the page, not by the top of the stack, so a page
-/// keeps its layout while another covers it and as it comes back.
+/// page's foot. Its content ends above it, so its last row scrolls clear.
+/// It goes by the page, not by the top of the stack, so a page keeps its
+/// layout while another covers it and as it comes back.
 pub fn room(state: State, page: Page) -> f32 {
     let l = &PHONE;
     match page {
         Page::Root if keyboard_height().0 == 0.0 => bottom() + height() + l.bar_stack_gap,
-        Page::Room if state.live.call().is_some() => bottom() + call_bar() + l.bar_stack_gap,
+        Page::Room => match room_foot(state) {
+            Some(Foot::JoinVoice) => bottom() + l.primary_button + l.bar_stack_gap,
+            Some(Foot::Call) => bottom() + call_bar() + l.bar_stack_gap,
+            None => safe_area().bottom.0,
+        },
         _ => safe_area().bottom.0,
     }
+}
+
+/// The one control at the room page's foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foot {
+    Call,
+    JoinVoice,
+}
+
+/// The room page's foot holds one control, so two never overlap: out of
+/// the voice of the page's server, 加入语音, the page's own step, even
+/// while a call on another server goes on; else the call bar while there
+/// is a call.
+pub fn room_foot(state: State) -> Option<Foot> {
+    if joins_voice(state) {
+        Some(Foot::JoinVoice)
+    } else {
+        state.live.call().map(|_| Foot::Call)
+    }
+}
+
+/// The room page offers 加入语音: its server is online and this user is
+/// out of its voice.
+pub fn joins_voice(state: State) -> bool {
+    state
+        .chat_server()
+        .is_some_and(|s| scene::can_join_voice(&state.live.shown(s)))
 }
 
 /// Where a chat page's composer ends: above the keyboard while it is up,
@@ -116,6 +147,8 @@ pub fn dock(state: State) -> impl IntoElement {
     let face = move || images::my_face(state.live.settings.get().as_ref(), None, &name());
     let line = computed(move || line(state));
     let place = move || line.get().map(|l| l.text().to_owned());
+    let call = move || state.live.call().map(|s| state.live.shown(s));
+    let link = move || call().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     let unread = move || {
         state
             .live
@@ -163,18 +196,30 @@ pub fn dock(state: State) -> impl IntoElement {
             .child(when(
                 move || place().is_some(),
                 move || {
-                    label(move || place().unwrap_or_default(), l.caption)
-                        .map(|t| motion::enter(t, howl_ui::theme::SPACE_2, 1.0))
-                        .tabular_nums()
-                        .text_color(move || match line.get() {
-                            Some(Line::Place(_)) => colors().accent_text,
-                            Some(Line::Problem(_)) => colors().danger,
-                            _ => colors().text_secondary,
-                        })
-                        .truncate()
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .map(|t| motion::enter(t, SPACE_2, 1.0))
                         .pointer_events(PointerEvents::None)
-                        .test_id("dock-place")
                         .accessibility_elements_hidden(true)
+                        .child(icons::signal_glyph(
+                            link,
+                            move || colors().accent_text,
+                            l.icon_small_key,
+                        ))
+                        .child(
+                            label(move || place().unwrap_or_default(), l.caption)
+                                .tabular_nums()
+                                .text_color(move || match line.get() {
+                                    Some(Line::Place(_)) => colors().accent_text,
+                                    Some(Line::Problem(_)) => colors().danger,
+                                    _ => colors().text_secondary,
+                                })
+                                .truncate()
+                                .flex_1()
+                                .test_id("dock-place"),
+                        )
                 },
             ));
             let bell = glass_key("bell", l.dock_bar)
@@ -221,7 +266,12 @@ pub fn dock(state: State) -> impl IntoElement {
                         .test_id("dock-me")
                         .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(me)
-                        .child(avatar(face, face_size(), || false)),
+                        .child(avatar(
+                            face,
+                            face_size(),
+                            || false,
+                            move || state.live.me().as_ref().and_then(scene::status_dot),
+                        )),
                 )
         },
     )

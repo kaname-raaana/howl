@@ -16,6 +16,8 @@ nsh-platform-macos = { version = "0.10.1", default-features = false }
 block2 = "0.6.2"
 # The SF Symbols view: the AppKit parts nsh-platform-macos leaves off.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibilityProtocols", "NSCell", "NSControl", "NSImage", "NSImageView", "NSResponder", "NSView", "NSColor", "NSFontDescriptor"] }
+# The time since the session's last input.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "0.10.1", default-features = false }
@@ -29,7 +31,7 @@ nsh-engine = { version = "0.10.1", default-features = false }
 nsh-testing = { version = "0.10.1", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
 
 [[test]]
 name = "appkit"

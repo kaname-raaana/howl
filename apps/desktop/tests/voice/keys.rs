@@ -1,6 +1,6 @@
 //! The keyboard: Tab goes from the server rail through the channel
 //! column, the stage and its call bar, and the chat to the dock's name,
-//! voice line and bell. Only
+//! voice line, bell and avatar. Only
 //! what acts on a press is a stop: no plain message, nor this user's own
 //! row or card, nor 共享屏幕 on a device that cannot share.
 
@@ -32,7 +32,7 @@ fn tab_goes_from_the_rail_to_the_dock() {
         Some(crate::support::invite(addr)),
     ));
     until(&mut app, "the room", |a| {
-        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+        named(a, "离开语音").is_some() && named(a, "阿岚").is_some()
     });
     // Nothing has the focus yet: the first Tab goes to the rail's 杭州,
     // the second to its +. Tab goes around, so only this first one tells
@@ -42,7 +42,9 @@ fn tab_goes_from_the_rail_to_the_dock() {
     app.press_key("return").unwrap();
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
-    until(&mut app, "the room back", |a| named(a, "离开").is_some());
+    until(&mut app, "the room back", |a| {
+        named(a, "离开语音").is_some()
+    });
     open_chat(&mut app);
     peer.say("早");
     until(&mut app, "the message", |a| {
@@ -57,7 +59,7 @@ fn tab_goes_from_the_rail_to_the_dock() {
     });
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:audio-settings", WAIT).unwrap();
-    // Past 离开: 共享屏幕 on a device that cannot share is no stop, and
+    // Past 离开语音: 共享屏幕 on a device that cannot share is no stop, and
     // says why; then the sound and the mic.
     assert!(named(&app, "此设备不支持屏幕共享").is_some());
     press_from_field(&mut app, -3);
@@ -94,27 +96,37 @@ fn tab_goes_from_the_rail_to_the_dock() {
     press_from_field(&mut app, -14);
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
-    until(&mut app, "the room again", |a| named(a, "离开").is_some());
+    until(&mut app, "the room again", |a| {
+        named(a, "离开语音").is_some()
+    });
     open_chat(&mut app);
 
     // On from the field: past its keys, the dock's name, which opens the
-    // settings, then its voice line, then the bell, then around to the
+    // settings, then its signal, which opens 网络, then its voice line,
+    // then the bell, then the avatar's status menu, then around to the
     // rail: 杭州, then +.
     press_from_field(&mut app, 3);
     app.wait_id("role:tab[语音]");
     app.press_window_close("settings").unwrap();
-    press_from_field(&mut app, 5);
+    press_from_field(&mut app, 4);
+    until(&mut app, "the network", |a| shows(a, "id:network"));
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:network", WAIT).unwrap();
+    press_from_field(&mut app, 6);
     until(&mut app, "the notifications", |a| shows(a, "id:inbox"));
     app.press_key("escape").unwrap();
     app.wait_for_gone("id:inbox", WAIT).unwrap();
     press_from_field(&mut app, 7);
+    assert!(app.menu().is_some(), "the status menu");
+    app.close_menu().unwrap();
+    press_from_field(&mut app, 9);
     app.wait_id("role:button[加入]");
     app.press("role:button[杭州]").unwrap();
     until(&mut app, "the room once more", |a| {
-        named(a, "离开").is_some()
+        named(a, "离开语音").is_some()
     });
     open_chat(&mut app);
-    // 离开 comes after the stage's cards, before ⌃.
+    // 离开语音 comes after the stage's cards, before ⌃.
     press_from_field(&mut app, -2);
-    app.wait_id("role:button[加入]");
+    app.wait_id("id:join-voice");
 }

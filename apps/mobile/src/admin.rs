@@ -22,6 +22,7 @@ pub enum Choice {
     Invites,
     Settings,
     Members,
+    Disconnect,
     Remove,
 }
 
@@ -33,6 +34,7 @@ impl Choice {
             Choice::Invites => "invites",
             Choice::Settings => "settings",
             Choice::Members => "members",
+            Choice::Disconnect => "disconnect",
             Choice::Remove => "remove-server",
         }
     }
@@ -43,6 +45,7 @@ impl Choice {
             Choice::Invites => strings::OPEN_INVITES,
             Choice::Settings => strings::SERVER_SETTINGS,
             Choice::Members => strings::MEMBERS,
+            Choice::Disconnect => strings::DISCONNECT,
             Choice::Remove => strings::REMOVE_SERVER,
         }
     }
@@ -56,6 +59,7 @@ pub fn choices(server: Option<&Server>) -> Vec<Choice> {
         (menu.invites, Choice::Invites),
         (menu.server_settings, Choice::Settings),
         (menu.members, Choice::Members),
+        (menu.disconnect, Choice::Disconnect),
         (menu.remove, Choice::Remove),
     ]
     .into_iter()
@@ -95,6 +99,7 @@ pub fn choose(state: State, id: &str) {
             core(|c| c.list_extensions(server.key));
             state.sheet.set(Some(Sheet::Members(server.key)));
         }
+        Choice::Disconnect => state.disconnect(server.key),
         Choice::Remove => live::remove_server(&server, ask),
     }
 }
@@ -129,14 +134,17 @@ pub fn action_id(action: PersonAction) -> &'static str {
     }
 }
 
-/// A question before a destructive action, as the system's alert; it
-/// resolves to the button the user pressed.
+/// A question before an action, as the system's alert; it resolves to
+/// the button the user pressed.
 pub fn ask(confirm: Confirm) -> impl Future<Output = Answer> + 'static {
     let mut alert = nsh_base::alert_dialog()
         .title(confirm.title)
         .description(confirm.description.get())
-        .cancel(Answer::CANCEL_ID, strings::CANCEL.get())
-        .destructive(Answer::ACTION_ID, confirm.action.get());
+        .cancel(Answer::CANCEL_ID, strings::CANCEL.get());
+    alert = match confirm.destructive {
+        true => alert.destructive(Answer::ACTION_ID, confirm.action.get()),
+        false => alert.action(Answer::ACTION_ID, confirm.action.get()),
+    };
     if let Some(also) = confirm.also {
         alert = alert.destructive(Answer::ALSO_ID, also.get());
     }

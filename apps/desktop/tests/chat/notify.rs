@@ -31,7 +31,7 @@ fn a_message_in_the_back_shows_a_note_that_shows_its_conversation() {
     })
     .unwrap();
     until(&mut app, "the room", |a| {
-        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+        named(a, "离开语音").is_some() && named(a, "阿岚").is_some()
     });
 
     // In front, with the chat shown: nothing asks, nothing shows.
@@ -175,7 +175,7 @@ fn a_note_pressed_with_the_window_closed_opens_the_window() {
     })
     .unwrap();
     until(&mut app, "the room", |a| {
-        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+        named(a, "离开语音").is_some() && named(a, "阿岚").is_some()
     });
     app.press_window_close("main").unwrap();
     assert!(!app.quit(), "the app runs on");

@@ -1,11 +1,12 @@
 //! Howl's icon in the macOS menu bar and the Windows tray: in a call it
 //! shows this user's voice as the call bar does. Its menu: where the call
-//! is, the microphone and the sound as the call bar has them, 离开 during
-//! a call, then the app's own items.
+//! is, the microphone and the sound as the call bar has them, 断开连接 of
+//! the call's server, or out of a call of the server in view while it is
+//! connected, then the app's own items. 离开语音 stays on the call bar.
 
 use nsh_core::prelude::Rgba;
 
-use crate::core::ServerKey;
+use crate::core::{Server, ServerKey, Status};
 use crate::language::Word;
 use crate::live::Live;
 use crate::scene::{self, MicButton, Phase, VoiceStatus};
@@ -22,7 +23,7 @@ pub enum Item {
     Sound {
         off: bool,
     },
-    Leave(ServerKey),
+    Disconnect(ServerKey),
     Open,
     Settings,
     Quit,
@@ -57,7 +58,7 @@ impl Item {
             Item::Mic(mic) => mic.label().get(),
             Item::Sound { off: true } => strings::SOUND_ON.get(),
             Item::Sound { off: false } => strings::SOUND_OFF.get(),
-            Item::Leave(_) => strings::LEAVE.get(),
+            Item::Disconnect(_) => strings::DISCONNECT.get(),
             Item::Open => strings::OPEN_APP.get(),
             Item::Settings => strings::SETTINGS_MENU.get(),
             Item::Quit => strings::QUIT_APP.get(),
@@ -101,7 +102,9 @@ impl Live {
                 off: self.sound_off(),
             },
         ];
-        items.extend(call.map(|s| Item::Leave(s.key)));
+        let linked = |s: &Server| !matches!(s.status, Status::Off | Status::Refused(_));
+        let disconnect = call.or_else(|| self.server().filter(linked));
+        items.extend(disconnect.map(|s| Item::Disconnect(s.key)));
         items.extend([
             Item::Separator,
             Item::Open,
@@ -206,12 +209,22 @@ mod tests {
         let items = untracked(|| live.tray());
         assert_eq!(items[0], Item::Status("游戏 · 杭州".into()));
         assert_eq!(items[1].label(), "取消闭麦");
-        assert_eq!(items[3], Item::Leave(A));
+        assert_eq!(items[3], Item::Disconnect(A));
         in_call(Status::Connecting { attempt: 0 }, true, true);
         assert_eq!(
             labels(&live)[..4],
-            ["正在连接", "取消闭麦", "打开声音", "离开"]
+            ["正在连接", "取消闭麦", "打开声音", "断开连接"]
         );
+        // Out of voice there is no call, and 断开连接 is of the server in
+        // view.
+        let mut out = fixture::room(vec![member(1, 2)]);
+        out.members[0].in_voice = false;
+        live.servers
+            .set(vec![fixture::server(A, Status::Online, Some(out))]);
+        live.picked.set(Some(A));
+        let items = untracked(|| live.tray());
+        assert_eq!(items[0], Item::Status("未在通话".into()));
+        assert_eq!(items[3], Item::Disconnect(A));
     }
 
     #[test]

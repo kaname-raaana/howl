@@ -193,6 +193,8 @@ fn me() -> Keypair {
 /// The link's user as the `Welcome` lists them.
 fn me_user() -> howl_proto::User {
     howl_proto::User {
+        availability: Default::default(),
+        note: None,
         id: UserId(*me().public()),
         name: "Ann".into(),
         color: howl_proto::Color::default(),
@@ -243,6 +245,7 @@ async fn log_in_server(
         name: "Ann".into(),
         avatar: None,
         invite: None,
+        off: false,
     };
     let (tx, events) = mpsc::unbounded_channel();
     let handle = Handle::spawn(dial, ServerKey(*key.public()), 0, tx, Arc::new(()));
@@ -490,6 +493,8 @@ fn a_server_closed_ends_the_link_before_its_socket_is_writable() {
 async fn a_message_that_breaks_the_protocol_ends_the_link() {
     let me = UserId(*me().public());
     let stranger = |channel| howl_proto::User {
+        availability: Default::default(),
+        note: None,
         id: UserId([1; 32]),
         name: "Bob".into(),
         color: howl_proto::Color::default(),
@@ -891,6 +896,7 @@ async fn a_login_that_gets_no_answer_times_out() {
             name: "Ann".into(),
             avatar: None,
             invite: None,
+            off: false,
         };
         let (tx, mut events) = mpsc::unbounded_channel();
         let _handle = Handle::spawn(dial, ServerKey([0; 32]), 0, tx, Arc::new(()));
@@ -918,6 +924,7 @@ async fn a_write_the_server_never_takes_times_out() {
         let text = "x".repeat(howl_proto::MAX_CHAT_CHARS);
         for _ in 0..4_000 {
             handle.send(ClientMsg::Say {
+                channel: None,
                 say_id: SayId::generate(),
                 text: text.clone(),
                 mentions: Vec::new(),

@@ -16,14 +16,17 @@ const LOBBY: ChannelId = ChannelId(1);
 const SIDE: ChannelId = ChannelId(2);
 
 const DEAF: VoiceState = VoiceState {
+    off: false,
     muted: false,
     deafened: true,
 };
 const MUTED: VoiceState = VoiceState {
+    off: false,
     muted: true,
     deafened: false,
 };
 const OPEN: VoiceState = VoiceState {
+    off: false,
     muted: false,
     deafened: false,
 };

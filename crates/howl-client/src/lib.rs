@@ -9,6 +9,7 @@ mod blobs;
 mod cache;
 mod chat;
 mod client;
+mod identity;
 mod link;
 mod model;
 mod platform;
@@ -25,6 +26,7 @@ pub use audio::VoiceControl;
 pub use client::{Chime, Client, IDENTITY_FILE, Media};
 pub use howl_audio::trigger;
 pub use howl_audio::{CallNotice, Choice, set_call_notice};
+pub use identity::{IdentityError, Imported, MIN_PASSPHRASE, Opened, passphrase_fits};
 // Keys as people read and type them, the rules a front end checks
 // before it sends, and the clock of the wire's times, so an app needs no
 // howl-proto.
@@ -72,8 +74,9 @@ pub use video::{
     VideoFrame,
 };
 // The share limit, which `Room::takes_share` applies, and the bounds of
-// a chat message and a chat file, which a front end's words name.
-pub use howl_proto::{MAX_CHAT_CHARS, MAX_FILE, MAX_SHARES};
+// a chat message, a chat file and a name, which a front end's words and
+// fields hold to.
+pub use howl_proto::{MAX_CHAT_CHARS, MAX_FILE, MAX_NAME_CHARS, MAX_SHARES};
 pub use view::*;
 
 // The client is where codec and wire meet: every Opus packet must fit a

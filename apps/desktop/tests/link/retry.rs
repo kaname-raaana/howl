@@ -27,7 +27,7 @@ fn a_dropped_link_keeps_the_room_and_the_call_panel_retries() {
     ));
     open_chat(&mut app);
     let rings = Rings::watch(&mut app);
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     let chat = ["id:message", "role:header[大厅]"].map(|s| place(&app, s));
     let room = ["id:tree >> role:button[大厅]", "id:people", "id:chat"];
     let dim = |a: &nsh_testing::Headless| room.map(|s| opacity(a, s));
@@ -124,9 +124,10 @@ fn a_dropped_link_keeps_the_room_and_the_call_panel_retries() {
         "the room came back with the core's own try, not the press"
     );
 
-    // 离开 ends the retries: the card asks to join again, and the call
-    // bar is gone.
-    app.press("role:button[离开]").unwrap();
+    // 断开连接 in the server menu ends the link: the card asks to join
+    // again, and the call bar is gone.
+    app.press("id:server").unwrap();
+    app.choose_menu_item("断开连接").unwrap();
     app.wait_id("role:button[加入]");
     assert!(named(&app, "立即重试").is_none());
     assert!(app.screen().layout("id:call").unwrap().is_none());

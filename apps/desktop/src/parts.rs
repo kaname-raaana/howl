@@ -1,5 +1,5 @@
 //! The design system's small parts: text styles, icons, avatars, names,
-//! voice marks and the signal icon.
+//! and voice marks.
 
 use howl_ui::core::Member;
 use howl_ui::feeds::Feed;
@@ -7,7 +7,7 @@ use howl_ui::language::Word;
 use howl_ui::live::Live;
 use howl_ui::media::{Shows, screen_view};
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Mark, Signal};
+use howl_ui::scene::{self, Dot, Mark};
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, box_shadow, colors, shadows};
 use howl_ui::{icons, images};
@@ -222,9 +222,23 @@ pub fn icon(
         .into_element()
 }
 
-/// A person's avatar: their picture, else their initial on their color.
+/// No one's face: an empty disc, while the person is not known yet.
+pub fn blank() -> Face {
+    Face {
+        image: None,
+        initial: String::new(),
+        color: colors().fill_key,
+        dot: None,
+    }
+}
+
+/// A person's avatar: their picture, else their initial on their color;
+/// the dot of 暂离 or 请勿打扰.
 pub fn face_of(m: &Member) -> Face {
-    face(images::member_face(m))
+    Face {
+        dot: scene::status_dot(m),
+        ..face(images::member_face(m))
+    }
 }
 
 /// A face as howl-ui gives it, in this app's colors.
@@ -235,16 +249,18 @@ pub fn face(face: images::Face) -> Face {
             .map(|p| p.to_string_lossy().into_owned().into()),
         initial: face.initial,
         color: colors().avatar(face.color),
+        dot: None,
     }
 }
 
 /// What an avatar shows: an image once the core has one, else the
-/// initial on the person's color.
+/// initial on the person's color; a person's status dot.
 #[derive(Clone, PartialEq)]
 pub struct Face {
     pub image: Option<ImageSrc>,
     pub initial: String,
     pub color: Rgba,
+    pub dot: Option<Dot>,
 }
 
 /// The speaking ring (v0.1.2 4.22): an accent line around an avatar
@@ -275,22 +291,27 @@ fn ring(
 }
 
 /// One view for every avatar, so an image drops in without moving
-/// anything. While `speaking`, the speaking ring shows around it.
+/// anything. While `speaking`, the speaking ring shows around it. On the
+/// window's surface, which rings the status dot.
 pub fn avatar(
     face: impl Fn() -> Face + Clone + 'static,
     size: f32,
     speaking: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    sized_avatar(face, move || size, speaking)
+    sized_avatar(face, move || size, speaking, || colors().surface_window)
 }
 
+/// As `avatar`, `size` across, on `ground`, the color under it, which
+/// rings the status dot so it stands off the avatar.
 pub fn sized_avatar(
     face: impl Fn() -> Face + Clone + 'static,
     size: impl Fn() -> f32 + Copy + 'static,
     speaking: impl Fn() -> bool + Copy + 'static,
+    ground: impl Fn() -> Rgba + Copy + 'static,
 ) -> impl IntoElement {
-    let (shown, color) = (face.clone(), face.clone());
+    let (shown, color, marked) = (face.clone(), face.clone(), face.clone());
     let image = move || shown().image;
+    let status = move || marked().dot;
     let disc = view()
         .w(move || px(size()))
         .h(move || px(size()))
@@ -327,6 +348,30 @@ pub fn sized_avatar(
         .flex_none()
         .child(disc)
         .child(ring(size, speaking))
+        .child(dynamic(move || {
+            status().map(|d| status_dot(size, move || d.color(&colors()), ground))
+        }))
+}
+
+/// The status dot on the avatar's edge at its bottom right, `dot`'s size
+/// on the dock's avatar and as large against a larger one.
+fn status_dot(
+    size: impl Fn() -> f32 + Copy + 'static,
+    color: impl Fn() -> Rgba + Copy + 'static,
+    ground: impl Fn() -> Rgba + Copy + 'static,
+) -> View {
+    let side = move || theme::DOT.max(size() * theme::DOT / theme::DOCK_AVATAR);
+    // The dot's middle sits on the circle, at 45° toward the bottom right.
+    let inset =
+        move || theme::half(size()) * (1.0 - std::f32::consts::FRAC_1_SQRT_2) - theme::half(side());
+    dot(color, ground)
+        .style_with(move |s| {
+            s.right(px(inset()))
+                .bottom(px(inset()))
+                .w(px(side()))
+                .h(px(side()))
+        })
+        .test_id("status-dot")
 }
 
 /// What an image's menu says: choose another, and remove the one set.
@@ -575,28 +620,10 @@ pub fn mark_slot(mark: impl Fn() -> Mark + Copy + 'static) -> impl IntoElement {
         }))
 }
 
-/// The signal's bars `size` across.
-pub fn signal_bars(
-    signal: impl Fn() -> Signal + Copy + 'static,
-    size: f32,
-    spoken: bool,
-) -> impl IntoElement {
-    let icon = canvas(move || icons::signal(signal(), size, false))
-        .w(px(size))
-        .h(px(size))
-        .flex_none()
-        .tooltip(tip(move || signal().label()));
-    if !spoken {
-        return icon;
-    }
-    icon.role(AccessibilityRole::Image)
-        .label(move || signal().label())
-}
-
 /// An open ring that turns while something waits (v0.1.2 ProgressView,
 /// small).
 pub fn spinner(size: f32) -> impl IntoElement {
-    canvas(move || icons::signal(Signal::Connecting, size, true))
+    canvas(move || icons::ring(size))
         .w(px(size))
         .h(px(size))
         .flex_none()

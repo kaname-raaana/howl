@@ -7,7 +7,7 @@ use super::*;
 fn a_person_shows_the_color_their_server_gave_them() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(12, 1)]);
     let color = |n| Color::new(n).unwrap();
     let room = t.room(A);
@@ -27,7 +27,7 @@ fn a_person_shows_the_color_their_server_gave_them() {
     assert_eq!(t.server(A).color, Some(color(1)));
     assert_eq!(t.server(B).color, None, "never joined");
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     assert_eq!(t.server(A).color, Some(color(1)), "before the link is up");
 }
 
@@ -130,16 +130,6 @@ fn moving_clears_the_notice() {
     };
     t.msg(A, link, moved);
     assert_eq!(t.room(A).notice, None);
-}
-
-#[test]
-fn the_latency_is_the_last_round_trip_in_ms() {
-    let mut t = T::new();
-    let link = t.online(A, vec![]);
-    for ms in [150, 151] {
-        t.event(A, link, LinkEvent::Rtt(Duration::from_millis(ms)));
-        assert_eq!(t.room(A).latency, Some(ms as u32));
-    }
 }
 
 /// An admin's mute keeps the microphone from the server until an admin
@@ -287,7 +277,7 @@ fn the_server_tells_its_name_and_who_is_admin() {
     let room = t.room(A);
     assert!(room.members.iter().all(|m| m.admin));
     assert_eq!(t.server(A).label, "西湖");
-    let kept = Store::load(&t.store).unwrap().servers;
+    let kept = Store::load(&t.store, ME).unwrap().servers;
     let kept = kept.iter().find(|s| s.key == A).unwrap();
     assert_eq!(kept.title.as_deref(), Some("西湖"));
 }
@@ -376,4 +366,16 @@ fn a_notice_tells_people_of_one_name_apart() {
         (left.kind, left.suffix.as_deref()),
         (NoticeKind::Left, Some("#0202"))
     );
+}
+
+/// Out of voice this user is in no call, so no one entering or leaving
+/// the channel the server holds them in shows a notice.
+#[test]
+fn out_of_voice_no_one_coming_or_going_shows() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.act(Action::LeaveVoice(A));
+    t.msg(A, link, ServerMsg::Joined(user(3, 1)));
+    t.msg(A, link, ServerMsg::Left(UserId([2; 32])));
+    assert_eq!(t.room(A).notice, None);
 }

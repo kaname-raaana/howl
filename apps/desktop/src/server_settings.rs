@@ -353,6 +353,7 @@ fn overview(state: State) -> impl IntoElement {
                 .map(|p| p.to_string_lossy().into_owned().into()),
             initial: scene::initial(&label),
             color: colors().server_mark,
+            dot: None,
         }
     };
     let server_set = move || state.live.room().is_some_and(|r| r.icon.is_some());
@@ -798,6 +799,7 @@ fn member_row(state: State, row: ReadSignal<MemberRow>) -> impl IntoElement {
             image: None,
             initial: scene::initial(&r.name),
             color: colors().avatar(r.color),
+            dot: None,
         }
     };
     let online = move || row.with(|r| r.online);

@@ -21,7 +21,7 @@ fn open(os: Os, config: Config) -> Driver {
 
 /// The app is in the room, as `peer` sees it.
 fn in_room(app: &mut Headless, peer: &Peer) {
-    until(app, "the room", |a| named(a, "离开").is_some());
+    until(app, "the room", |a| named(a, "离开语音").is_some());
     until(app, "the peer sees this user", |_| {
         peer.sees_muted("林舟").is_some()
     });
@@ -61,14 +61,14 @@ fn closing_the_window_keeps_the_call_until_the_app_quits() {
         in_room(&mut app, &peer);
         app.press_window_close("main").unwrap();
         until(&mut app, "the window closed", |a| {
-            named(a, "离开").is_none()
+            named(a, "离开语音").is_none()
         });
         assert!(!open_window(&mut app, "main"), "{os:?}: the window is gone");
         assert!(!app.quit(), "{os:?}: the app runs on");
         // The Dock on macOS, a later launch on Windows.
         app.reopen().unwrap();
         until(&mut app, "the window again, in the call", |a| {
-            named(a, "离开").is_some()
+            named(a, "离开语音").is_some()
         });
         assert!(
             peer.sees_muted("林舟").is_some(),

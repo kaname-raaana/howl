@@ -65,7 +65,7 @@ fn answers(t: &mut T) -> Vec<Update> {
 fn a_bot_shows_its_mark_on_its_member_and_its_messages() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let dice = User {
         bot: true,
         ..user(5, 1)
@@ -96,7 +96,7 @@ fn a_bot_shows_its_mark_on_its_member_and_its_messages() {
     ];
     assert_eq!(marks(&mut t), shown);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, Vec::new());
     assert_eq!(marks(&mut t), shown, "from the store");
 }

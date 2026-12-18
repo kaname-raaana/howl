@@ -84,7 +84,7 @@ fn item(state: State, item: Item) -> MenuItem {
         Item::Sound { off } => MenuItem::new(label).on_select(move || {
             core(|c| c.set_sound_off(!off));
         }),
-        Item::Leave(server) => MenuItem::new(label).on_select(move || {
+        Item::Disconnect(server) => MenuItem::new(label).on_select(move || {
             core(|c| c.leave(server));
         }),
         Item::Open => MenuItem::new(label).on_select(move || state.show_window()),

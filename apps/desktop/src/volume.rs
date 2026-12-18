@@ -25,7 +25,7 @@ use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, action_row, button, switch};
 use crate::look;
-use crate::parts::{Face, Typeset, admin_badge, avatar, face_of, name_line};
+use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
 use crate::state::State;
 
 /// The track's length: 5.8 points a dB, inset from the card's rows by
@@ -102,14 +102,17 @@ fn in_order(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     actions
 }
 
-/// A question before a destructive action, as the system's alert; it
-/// resolves to the button the user pressed.
+/// A question before an action, as the system's alert; it resolves to
+/// the button the user pressed.
 pub fn ask(confirm: Confirm) -> impl Future<Output = Answer> + 'static {
     let mut alert = alert_dialog()
         .title(confirm.title)
         .description(confirm.description.get())
-        .cancel(Answer::CANCEL_ID, strings::CANCEL.get())
-        .destructive(Answer::ACTION_ID, confirm.action.get());
+        .cancel(Answer::CANCEL_ID, strings::CANCEL.get());
+    alert = match confirm.destructive {
+        true => alert.destructive(Answer::ACTION_ID, confirm.action.get()),
+        false => alert.action(Answer::ACTION_ID, confirm.action.get()),
+    };
     if let Some(also) = confirm.also {
         alert = alert.destructive(Answer::ALSO_ID, also.get());
     }
@@ -159,10 +162,11 @@ pub fn popover(state: State) -> impl IntoElement {
                             .px(px(theme::SPACE_8))
                             .pt(px(theme::SPACE_8))
                             .pb(px(theme::SPACE_6))
-                            .child(avatar(
+                            .child(sized_avatar(
                                 move || person().map_or_else(blank, |m| face_of(&m)),
-                                theme::AVATAR_POPOVER,
+                                || theme::AVATAR_POPOVER,
                                 || false,
+                                move || colors().surface_popover,
                             ))
                             .child(view().flex_1().min_w(px(0.0)).child(name_line(
                                 move || person().map(|m| m.name).unwrap_or_default(),
@@ -373,14 +377,6 @@ fn action_icon(action: PersonAction) -> &'static str {
         PersonAction::Kick => "hang-up",
         PersonAction::Remove => "user-x",
         PersonAction::Ban { .. } => "ban",
-    }
-}
-
-fn blank() -> Face {
-    Face {
-        image: None,
-        initial: String::new(),
-        color: colors().fill_key,
     }
 }
 

@@ -38,9 +38,9 @@ It never uses `nsh-platform-*`, `nsh-base`, or `nsh-engine`.
 `howl-bot dev` runs a server on loopback in the same process, with the plugin's scopes granted, so a plugin author needs no server of their own.
 Nothing depends on `howl-bot`.
 
-### Why the Push-to-Talk Trigger Lives in `howl-audio`
+### Why the Hotkey Trigger Lives in `howl-audio`
 
-The trigger is the one global input Howl reads: a key or a mouse button, through a listen-only event tap on macOS and Raw Input on Windows.
+The trigger is the one global input Howl reads: the keys or mouse buttons bound to talk, mute and deafen, through a listen-only event tap on macOS and Raw Input on Windows.
 `howl-audio` already holds the device platform code and its unsafe code, and `howl-client`, which decides when the microphone sends, already depends on it.
 So the trigger adds no Howl crate and no edge between Howl crates.
 

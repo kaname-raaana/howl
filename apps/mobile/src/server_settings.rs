@@ -501,6 +501,7 @@ fn name(state: State, server: ServerKey) -> impl IntoElement {
                 placeholder: strings::SERVER_NAME,
                 test_id: "server-name",
                 error_id: Some("server-name-error"),
+                max: None,
             },
             named,
             move |t| core(|c| c.rename_server(server, t)),
@@ -833,7 +834,7 @@ fn body(
         .border_t(move || px(if at.get() > 0 { l.hairline } else { 0.0 }))
         .border_color(move || colors().line_strong)
         .when(menu, Feedback::row_feedback)
-        .child(avatar(face, l.avatar, || false))
+        .child(avatar(face, l.avatar, || false, || None))
         .child(
             view()
                 .flex_1()

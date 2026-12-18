@@ -23,8 +23,15 @@ define_flows! {
     SERVER_SWITCH = "server_switch",
     /// No server yet: the name and the server, then the first room.
     FIRST_LAUNCH = "first_launch",
-    /// 离开 disconnects; 加入 comes back.
+    /// 断开连接 in the server menu disconnects; 加入 comes back.
     LEAVE = "leave",
+    /// 离开语音 leaves the voice and stays connected: the chat reads and
+    /// takes messages, a channel opened shows its chat, and the user shows
+    /// under 不在语音. 加入语音 brings the voice back in the channel shown.
+    VOICE_OFF = "voice_off",
+    /// 在线, 暂离 or 请勿打扰, and 状态文字: others see the dot and the text,
+    /// and 请勿打扰 shows no message notifications on this device.
+    STATUS = "status",
     /// 按键说话: the mode, then talking while the key or the button is held.
     PUSH_TO_TALK = "push_to_talk",
     /// Join a members-only server with an invite link, and see refusal copy.
@@ -121,8 +128,14 @@ define_flows! {
     /// In 语音激活, 激活阈值's meter follows the microphone, and a drag on
     /// its mark sets the threshold and turns 自动 off.
     VOICE_THRESHOLD = "voice_threshold",
+    /// 试音, beside the meter out of voice: it starts, its label turns to
+    /// 停止试音, and a press or closing the page ends it. On an output
+    /// whose type does not say where it plays, a press asks first. In
+    /// voice, or on the loudspeaker, it is off and says why.
+    MIC_TEST = "mic_test",
     /// The menu of the macOS menu bar icon or the Windows tray icon: where
-    /// the call is, 闭麦, 关闭声音 and 离开 as the call bar does them, 打开
+    /// the call is, 闭麦 and 关闭声音 as the call bar does them, 断开连接 of
+    /// the call's server, or out of voice of the server in view, 打开
     /// Howl, 设置… and 退出 Howl. In a call the icon is a microphone, red
     /// while muted or with the sound off. Desktop only.
     TRAY_MENU = "tray_menu",
@@ -153,4 +166,13 @@ define_flows! {
     /// permissions it asks for with a switch each, 停用 or 启用 it, or
     /// 移除扩展 once confirmed.
     APPROVE_EXTENSION = "approve_extension",
+    /// 身份: 导出身份… seals this user's key with a passphrase typed twice
+    /// into a file the user keeps; 导入身份… opens one with its passphrase
+    /// and, once confirmed, makes this device that user, which signs out
+    /// the other device. The identity in use already changes nothing.
+    IDENTITY_FILE = "identity_file",
+    /// The signal in the dock, or on the phone the room page's title,
+    /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
+    /// the loss, and the span's numbers.
+    NETWORK = "network",
 }
