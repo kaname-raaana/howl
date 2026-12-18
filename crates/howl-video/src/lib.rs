@@ -104,7 +104,7 @@ pub use decode::{Decoder, decodes};
 #[cfg(target_vendor = "apple")]
 pub use display::{Screen, Shown};
 #[cfg(target_vendor = "apple")]
-pub use encode::encodes;
+pub use encode::{encodes, has_encoder};
 #[cfg(all(target_vendor = "apple", feature = "measure"))]
 pub use meter::Meter;
 #[cfg(all(target_os = "macos", feature = "measure"))]
@@ -130,7 +130,7 @@ mod record;
 #[allow(unsafe_code)]
 mod surface;
 #[cfg(target_os = "android")]
-pub use mediacodec::{Decoder, decodes, encodes};
+pub use mediacodec::{Decoder, decodes, encodes, has_encoder};
 #[cfg(target_os = "android")]
 pub use record::{
     Encoder, Hearing, LAYERS, MOST_FPS, allow_camera, cameras, hear, hears, hold, pick,
@@ -200,7 +200,7 @@ pub use loopback::{Hearing, hear, hears};
 #[cfg(target_os = "windows")]
 pub use mf::{Decoder, Picture, decodes};
 #[cfg(target_os = "windows")]
-pub use wgc::{Encoder, LAYERS, MOST_FPS, encodes, sources, still, system_too_old};
+pub use wgc::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, sources, still, system_too_old};
 
 mod none;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
@@ -208,7 +208,7 @@ mod unwatched;
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
 pub use none::sources;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
-pub use none::{Encoder, LAYERS, MOST_FPS, encodes};
+pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder};
 #[cfg(not(any(
     all(target_vendor = "apple", not(target_abi = "sim")),
     target_os = "windows",
