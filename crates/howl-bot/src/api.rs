@@ -7,8 +7,8 @@ use howl_proto::{
     ChannelId, Chat, Denied, ExtEvent, Mention, Scopes, ServerInfo, User, UserId, hex, parse_key,
     valid_mentions, valid_say,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The plugin API this runner speaks.
 pub const API: u16 = 1;
@@ -33,74 +33,185 @@ pub fn scope_names(scopes: Scopes) -> Vec<&'static str> {
         .collect()
 }
 
+/// A line to the plugin. Serialized, `t` comes first, which a person
+/// reading `--trace` looks for.
+#[derive(Debug, Serialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Event {
+    /// The first line each run of the plugin gets, and again after each
+    /// reconnect: the whole state it may keep.
+    Hello {
+        api: u16,
+        me: Me,
+        scopes: Vec<&'static str>,
+        gates: [u8; 0],
+        server: Server,
+        users: Vec<UserLine>,
+    },
+    Joined {
+        user: UserLine,
+    },
+    Left {
+        id: String,
+    },
+    Moved {
+        id: String,
+        channel: u32,
+    },
+    Renamed {
+        id: String,
+        name: String,
+    },
+    Server(Server),
+    Chat {
+        channel: u32,
+        seq: u64,
+        at: u64,
+        from: FromLine,
+        text: String,
+        mentions: Vec<MentionLine>,
+        mentions_me: bool,
+    },
+    Granted {
+        scopes: Vec<&'static str>,
+    },
+    /// `seq` names the message a `say` stored.
+    Done {
+        re: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+    },
+    Denied {
+        re: u64,
+        why: String,
+    },
+}
+
+impl Event {
+    pub fn line(&self) -> String {
+        serde_json::to_string(self).expect("an event serializes")
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Me {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UserLine {
+    id: String,
+    name: String,
+    channel: u32,
+    bot: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Server {
+    name: Option<String>,
+    channels: Vec<ChannelLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChannelLine {
+    id: u32,
+    name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FromLine {
+    id: String,
+    name: String,
+    bot: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MentionLine {
+    user: String,
+    start: u16,
+    end: u16,
+}
+
 fn id(id: &UserId) -> String {
     hex(&id.0)
 }
 
-fn user(u: &User) -> Value {
-    json!({"id": id(&u.id), "name": u.name, "channel": u.channel.0, "bot": u.bot})
+fn user(u: &User) -> UserLine {
+    UserLine {
+        id: id(&u.id),
+        name: u.name.clone(),
+        channel: u.channel.0,
+        bot: u.bot,
+    }
 }
 
-fn server(s: &ServerInfo) -> Value {
-    let channels: Vec<Value> = s
-        .channels
-        .iter()
-        .map(|c| json!({"id": c.id.0, "name": c.name}))
-        .collect();
-    json!({"name": s.name, "channels": channels})
+fn server(s: &ServerInfo) -> Server {
+    let channels = s.channels.iter().map(|c| ChannelLine {
+        id: c.id.0,
+        name: c.name.clone(),
+    });
+    Server {
+        name: s.name.clone(),
+        channels: channels.collect(),
+    }
 }
 
-/// The first line each plugin gets, again after each reconnect: the whole
-/// state it may keep.
-pub fn hello(me: &UserId, name: &str, grant: Scopes, s: &ServerInfo, users: &[User]) -> Value {
-    let users: Vec<Value> = users.iter().map(user).collect();
-    json!({
-        "t": "hello",
-        "api": API,
-        "me": {"id": id(me), "name": name},
-        "scopes": scope_names(grant),
-        "gates": [],
-        "server": server(s),
-        "users": users,
-    })
+pub fn hello(me: &UserId, name: &str, grant: Scopes, s: &ServerInfo, users: &[User]) -> Event {
+    Event::Hello {
+        api: API,
+        me: Me {
+            id: id(me),
+            name: name.into(),
+        },
+        scopes: scope_names(grant),
+        gates: [],
+        server: server(s),
+        users: users.iter().map(user).collect(),
+    }
 }
 
-fn chat(channel: ChannelId, c: &Chat, me: &UserId) -> Value {
-    let mentions: Vec<Value> = c
-        .mentions
-        .iter()
-        .map(|m| json!({"user": id(&m.user), "start": m.start, "end": m.end}))
-        .collect();
-    json!({
-        "t": "chat",
-        "channel": channel.0,
-        "seq": c.seq,
-        "at": c.at,
-        "from": {"id": id(&c.from), "name": c.name, "bot": c.bot},
-        "text": c.text,
-        "mentions": mentions,
-        "mentions_me": c.mentions.iter().any(|m| m.user == *me),
-    })
+fn chat(channel: ChannelId, c: &Chat, me: &UserId) -> Event {
+    let mentions = c.mentions.iter().map(|m| MentionLine {
+        user: id(&m.user),
+        start: m.start,
+        end: m.end,
+    });
+    Event::Chat {
+        channel: channel.0,
+        seq: c.seq,
+        at: c.at,
+        from: FromLine {
+            id: id(&c.from),
+            name: c.name.clone(),
+            bot: c.bot,
+        },
+        text: c.text.clone(),
+        mentions: mentions.collect(),
+        mentions_me: c.mentions.iter().any(|m| m.user == *me),
+    }
 }
 
 /// The line of an event that needs no state of the runner's; `None` for
 /// the ones the runner answers itself (`Welcome`, `Online`, `Done`,
 /// `Denied`, `Pong`, `Closed`).
-pub fn event(event: &ExtEvent, me: &UserId) -> Option<Value> {
+pub fn event(event: &ExtEvent, me: &UserId) -> Option<Event> {
     Some(match event {
-        ExtEvent::Joined(u) => json!({"t": "joined", "user": user(u)}),
-        ExtEvent::Left(u) => json!({"t": "left", "id": id(u)}),
-        ExtEvent::Moved { id: u, channel } => {
-            json!({"t": "moved", "id": id(u), "channel": channel.0})
-        }
-        ExtEvent::Renamed { id: u, name } => json!({"t": "renamed", "id": id(u), "name": name}),
-        ExtEvent::Server(s) => {
-            let mut line = server(s);
-            line["t"] = "server".into();
-            line
-        }
+        ExtEvent::Joined(u) => Event::Joined { user: user(u) },
+        ExtEvent::Left(u) => Event::Left { id: id(u) },
+        ExtEvent::Moved { id: u, channel } => Event::Moved {
+            id: id(u),
+            channel: channel.0,
+        },
+        ExtEvent::Renamed { id: u, name } => Event::Renamed {
+            id: id(u),
+            name: name.clone(),
+        },
+        ExtEvent::Server(s) => Event::Server(server(s)),
         ExtEvent::Chat { channel, chat: c } => chat(*channel, c, me),
-        ExtEvent::Granted(scopes) => json!({"t": "granted", "scopes": scope_names(*scopes)}),
+        ExtEvent::Granted(scopes) => Event::Granted {
+            scopes: scope_names(*scopes),
+        },
         ExtEvent::Welcome { .. }
         | ExtEvent::Online(_)
         | ExtEvent::Done { .. }
@@ -110,16 +221,15 @@ pub fn event(event: &ExtEvent, me: &UserId) -> Option<Value> {
     })
 }
 
-/// `seq` names the message a `say` stored.
-pub fn done(re: u64, seq: Option<u64>) -> Value {
-    match seq {
-        Some(seq) => json!({"t": "done", "re": re, "seq": seq}),
-        None => json!({"t": "done", "re": re}),
-    }
+pub fn done(re: u64, seq: Option<u64>) -> Event {
+    Event::Done { re, seq }
 }
 
-pub fn denied(re: u64, why: &str) -> Value {
-    json!({"t": "denied", "re": re, "why": why})
+pub fn denied(re: u64, why: &str) -> Event {
+    Event::Denied {
+        re,
+        why: why.into(),
+    }
 }
 
 /// `NoScope` reads `no_scope`: the wire name in snake case, so a value a
@@ -258,7 +368,13 @@ pub fn action(line: &str) -> Line {
 mod tests {
     use howl_proto::{ChannelInfo, Color, SayId, VoiceId, VoiceState};
 
+    use serde_json::json;
+
     use super::*;
+
+    fn value(event: Event) -> Value {
+        serde_json::to_value(event).unwrap()
+    }
 
     fn uid(b: u8) -> UserId {
         UserId([b; 32])
@@ -315,8 +431,9 @@ mod tests {
         let users = [a_user(1, "骰子", true), a_user(2, "阿青", false)];
         let grant = Scopes::PRESENCE | Scopes::CHAT_WRITE;
         let line = hello(&uid(1), "骰子", grant, &info(), &users);
+        assert!(line.line().starts_with(r#"{"t":"hello","#));
         assert_eq!(
-            line,
+            value(line),
             json!({
                 "t": "hello", "api": 1,
                 "me": {"id": "01".repeat(32), "name": "骰子"},
@@ -381,25 +498,31 @@ mod tests {
             ),
         ];
         for (event, line) in cases {
-            assert_eq!(super::event(&event, &me), Some(line));
+            assert_eq!(super::event(&event, &me).map(value), Some(line));
         }
         let other = ann_says("hi", Vec::new());
-        assert_eq!(super::event(&other, &me).unwrap()["mentions_me"], false);
+        assert_eq!(
+            value(super::event(&other, &me).unwrap())["mentions_me"],
+            false
+        );
         for answered in [
             ExtEvent::Pong,
             ExtEvent::Done { re: 1, seq: None },
             ExtEvent::Online(Vec::new()),
         ] {
-            assert_eq!(super::event(&answered, &me), None);
+            assert!(super::event(&answered, &me).is_none());
         }
     }
 
     #[test]
     fn answers_carry_the_plugins_re() {
-        assert_eq!(done(4, Some(9)), json!({"t": "done", "re": 4, "seq": 9}));
-        assert_eq!(done(4, None), json!({"t": "done", "re": 4}));
         assert_eq!(
-            denied(5, &why(Denied::NoScope)),
+            value(done(4, Some(9))),
+            json!({"t": "done", "re": 4, "seq": 9})
+        );
+        assert_eq!(value(done(4, None)), json!({"t": "done", "re": 4}));
+        assert_eq!(
+            value(denied(5, &why(Denied::NoScope))),
             json!({"t": "denied", "re": 5, "why": "no_scope"})
         );
         assert_eq!(why(Denied::NoChannel), "no_channel");

@@ -15,7 +15,6 @@ use howl_proto::{
     MOVE_BURST, MOVE_WINDOW, Open, PING_INTERVAL, RATE_BURST, RATE_WINDOW, SayId, Scopes,
     ServerInfo, ServerKey, Token, User, UserId, Wants, hex,
 };
-use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -586,11 +585,11 @@ impl Runner {
         self.push(line);
     }
 
-    /// Queues `line` for the plugin, if it runs, and kills a plugin that
+    /// Queues `event` for the plugin, if it runs, and kills a plugin that
     /// left `QUEUE` lines unread.
-    fn push(&mut self, line: Value) {
+    fn push(&mut self, event: api::Event) {
         let Some(plugin) = &self.plugin else { return };
-        if let Push::Full = plugin.push(line.to_string()) {
+        if let Push::Full = plugin.push(event.line()) {
             eprintln!("howl-bot: the plugin left {QUEUE} lines unread; killed it");
             let ran = plugin.started.elapsed();
             self.plugin = None;
