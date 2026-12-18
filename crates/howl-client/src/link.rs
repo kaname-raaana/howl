@@ -16,8 +16,8 @@ use howl_proto::{
     LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_INVITES, MAX_MEMBERS, MAX_ONLINE,
     MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PublicKey, Purpose, Sealer, ServerInfo,
     ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup,
-    benchmarking_v4, global_v6, host_of, parse_downlink, uplink, valid_mentions, valid_name,
-    valid_say,
+    benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink, valid_mentions,
+    valid_name, valid_say,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -88,6 +88,8 @@ pub enum FromLink {
     /// Boxed, so the voice that fills the channel moves no room for one.
     Event(Box<LinkEvent>),
     Voice {
+        /// The server's number for this datagram to this session.
+        seq: u64,
         speaker: VoiceId,
         frame: u32,
         packet: Vec<u8>,
@@ -575,10 +577,13 @@ impl Online {
                 }
                 got = self.udp.recv(&mut buf) => {
                     let Ok(n) = got else { continue };
-                    let Some((plain, _)) = open.open(&buf[..n]) else { continue };
+                    let (Some((plain, _)), Some(seq)) = (open.open(&buf[..n]), datagram_seq(&buf[..n]))
+                    else {
+                        continue;
+                    };
                     if let Some((speaker, frame, packet)) = parse_downlink(&plain) {
                         let packet = packet.to_vec();
-                        tell(FromLink::Voice { speaker, frame, packet });
+                        tell(FromLink::Voice { seq, speaker, frame, packet });
                     }
                 }
                 ready = writable_after(&self.udp, next_keepalive) => {

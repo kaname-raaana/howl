@@ -61,6 +61,8 @@ pub enum Sheet {
     Invites(ServerKey),
     /// Over the watch page, which takes it along as it goes.
     ShareVolume,
+    /// 网络: the link of the server whose room page opened it.
+    Network(ServerKey),
 }
 
 /// That the clipboard took an invite link: for which server, and which
@@ -973,6 +975,7 @@ fn settle(state: State) {
                 shown.as_ref().is_none_or(|s| s.key != server) || !kept.invites
             }
             Some(Sheet::ShareVolume) => !watching,
+            Some(Sheet::Network(server)) => room_of != Some(server),
             Some(Sheet::Join) => false,
         };
         if stale {

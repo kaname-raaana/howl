@@ -25,7 +25,7 @@ use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, action_row, button, switch};
 use crate::look;
-use crate::parts::{Face, Typeset, admin_badge, face_of, name_line, sized_avatar};
+use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
 use crate::state::State;
 
 /// The track's length: 5.8 points a dB, inset from the card's rows by
@@ -374,15 +374,6 @@ fn action_icon(action: PersonAction) -> &'static str {
         PersonAction::Kick => "hang-up",
         PersonAction::Remove => "user-x",
         PersonAction::Ban { .. } => "ban",
-    }
-}
-
-fn blank() -> Face {
-    Face {
-        image: None,
-        initial: String::new(),
-        color: colors().fill_key,
-        dot: None,
     }
 }
 

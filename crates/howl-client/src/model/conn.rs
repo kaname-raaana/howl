@@ -155,6 +155,7 @@ impl Session {
             link,
             tries,
             since: now,
+            since_ms: now_ms(),
             presence: presence::Sent::new(landed, name),
             messages: messages::Sent::new(now),
             pending: admin::Pending::default(),
@@ -305,6 +306,7 @@ impl Entry {
         let (landed, avatar, color, admin) = (mine.channel, mine.avatar, mine.color, mine.admin);
         let session = Session::new(*link, *tries, landed, name.clone(), avatar, now);
         self.conn = Conn::Online(Box::new(session));
+        self.health.online();
         let title = server.name.clone();
         let room = self
             .room
@@ -369,6 +371,7 @@ impl Entry {
         self.messages.end();
         self.asked.end(key, fx);
         self.later = None;
+        self.health = Default::default();
         shares.end(key);
     }
 
@@ -407,6 +410,7 @@ impl Entry {
             _ => Tries::default().failed(),
         };
         if self.conn.session().is_some() {
+            self.health.dropped(now_ms());
             self.device_until = Some(now + DEVICE_HOLD);
             let until = now + ASKED_HOLD;
             let asked = Vec::new();

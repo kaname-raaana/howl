@@ -417,15 +417,12 @@ pub fn voice_mark(mark: impl Fn() -> Mark + Copy + 'static) -> impl IntoElement 
         ))
 }
 
-/// The signal's bars, with the ring while it first connects.
+/// The signal's bars in the secondary ink.
 pub fn signal_icon(
     signal: impl Fn() -> scene::Signal + Copy + 'static,
     size: f32,
 ) -> impl IntoElement {
-    canvas(move || icons::signal(signal(), size, true))
-        .w(px(size))
-        .h(px(size))
-        .flex_none()
+    icons::signal_glyph(signal, || colors().text_secondary, size)
         // Every control that shows it says the state in its own label.
         .accessibility_elements_hidden(true)
 }

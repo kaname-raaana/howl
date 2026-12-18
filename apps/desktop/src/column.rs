@@ -4,6 +4,8 @@
 //! press on a channel joins it, or out of voice shows its chat; a
 //! right-click opens its menu: 查看消息 in voice, and for an admin 重命名
 //! and 新建频道, which edit the name in place, and 删除频道.
+//! A person in voice dragged onto another channel moves there (`drag`);
+//! the channel that would take them shows an accent outline.
 
 use howl_ui::core::{Channel, ChannelId, Member, Server, ServerKey};
 use howl_ui::invite::FieldProblem;
@@ -20,6 +22,7 @@ use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, button};
+use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
     Typeset, admin_badge, avatar, face_of, icon, icon_picture, live_badge, mark_slot, name_line,
@@ -70,6 +73,8 @@ pub fn column(state: State) -> impl IntoElement {
         let _ = shown.get();
         editing.set(None);
     });
+    let list = element_ref();
+    state.mover.part(drag::Part::List, list);
     view()
         .w(px(theme::COLUMN_WIDTH))
         .flex_none()
@@ -83,37 +88,43 @@ pub fn column(state: State) -> impl IntoElement {
                 .map(|u| update_banner(state, u))
         }))
         .child(
-            scroll().flex_1().min_h(px(0.0)).test_id("tree").child(
-                view()
-                    .px(px(theme::SPACE_4))
-                    .pt(px(theme::SPACE_2))
-                    .pb(px(theme::COLUMN_FOOT))
-                    .gap(px(theme::SPACE_HAIRLINE))
-                    .opacity(move || theme::dimmed(dim()))
-                    .child(
-                        highlight
-                            .marker()
-                            .left(px(theme::SPACE_4))
-                            .right(px(theme::SPACE_4))
-                            .rounded(px(look::radius_row()))
-                            .bg(|| colors().fill_selected)
-                            .test_id("channel-highlight"),
-                    )
-                    .child(each(
-                        channels(state),
-                        |c| c.0,
-                        move |c, _| channel(state, c, editing, highlight),
-                    ))
-                    .child(when(
-                        move || editing.get() == Some(Editing::New),
-                        move || {
-                            name_editor(state, editing, Editing::New, String::new())
-                                .h(px(theme::ROW_CHANNEL))
-                                .px(px(theme::SPACE_4))
-                        },
-                    ))
-                    .child(out_of_voice(state)),
-            ),
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .test_id("tree")
+                .element_ref(&list)
+                .on_scroll(move |_: &ScrollEvent| state.mover.shifted())
+                .child(
+                    view()
+                        .px(px(theme::SPACE_4))
+                        .pt(px(theme::SPACE_2))
+                        .pb(px(theme::COLUMN_FOOT))
+                        .gap(px(theme::SPACE_HAIRLINE))
+                        .opacity(move || theme::dimmed(dim()))
+                        .child(
+                            highlight
+                                .marker()
+                                .left(px(theme::SPACE_4))
+                                .right(px(theme::SPACE_4))
+                                .rounded(px(look::radius_row()))
+                                .bg(|| colors().fill_selected)
+                                .test_id("channel-highlight"),
+                        )
+                        .child(each(
+                            channels(state),
+                            |c| c.0,
+                            move |c, _| channel(state, c, editing, highlight),
+                        ))
+                        .child(when(
+                            move || editing.get() == Some(Editing::New),
+                            move || {
+                                name_editor(state, editing, Editing::New, String::new())
+                                    .h(px(theme::ROW_CHANNEL))
+                                    .px(px(theme::SPACE_4))
+                            },
+                        ))
+                        .child(out_of_voice(state)),
+                ),
         )
         // The dock covers the column's foot; the guide's room sits on it.
         .child(when(
@@ -443,6 +454,15 @@ fn channel(
             .rounded(px(look::radius_row()))
             .map(move |v| highlight.row(v, id))
             .row_feedback()
+            .style_with(move |s| {
+                if state.mover.target() == Some(id) {
+                    s.outline(px(theme::BORDER_STRONG))
+                        .outline_offset(px(-theme::BORDER_STRONG))
+                        .outline_color(|| colors().accent)
+                } else {
+                    s
+                }
+            })
             .disabled(move || !can_join())
             .role(AccessibilityRole::Button)
             .label(name)
@@ -506,7 +526,10 @@ fn channel(
             )
             .child(when(unread, unread_dot))
     };
+    let block = element_ref();
+    state.mover.part(drag::Part::Channel(id), block);
     view()
+        .element_ref(&block)
         .child(
             when(renaming, move || {
                 name_editor(state, editing, Editing::Name(id), untracked(name))
@@ -562,7 +585,8 @@ fn out_of_voice(state: State) -> impl IntoElement {
 /// this user's, then the 直播 tag and the mic or sound mark. A press or a right click
 /// opens their popover beside the row; this user's own row opens nothing.
 /// On a server that knows a status, the avatar shows its dot, and the
-/// hover the status and its text.
+/// hover the status and its text. A drag takes them to another channel,
+/// as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     let status = move || {
@@ -676,6 +700,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .tooltip(dynamic(move || status().map(tip)).into_element())
                 .focusable(move || !mine())
                 .element_ref(&at)
+                .map(|v| drag::draggable(v, state.mover, at, move || m.with(|m| m.id)))
                 .on_press(move || {
                     if let Some(node) = at.node() {
                         state.open_volume(&m.get(), OverlayAnchor::Node(node));

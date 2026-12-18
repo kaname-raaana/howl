@@ -1,8 +1,6 @@
 //! The room of an online session, or of one that retries: who is there,
 //! the server's channels and settings, and the notices of their changes.
 
-use std::time::Duration;
-
 use howl_proto::{ChannelInfo, MAX_CHANNELS, ServerInfo, ServerMsg, User, VoiceState};
 use tokio::time::Instant;
 
@@ -33,7 +31,6 @@ pub(super) struct RoomState {
     /// said: 0 until it says.
     admins: u16,
     pub(super) notice: Option<(Notice, Instant)>,
-    pub(super) latency: Option<Duration>,
     pub(super) shares: Lanes,
 }
 
@@ -74,7 +71,6 @@ impl RoomState {
             members,
             admins: 0,
             notice: None,
-            latency: None,
             shares: Lanes::default(),
         }
     }
@@ -87,10 +83,6 @@ impl RoomState {
     /// availability: a session of wire revision 3 on.
     pub(super) fn presence(&self) -> bool {
         self.rev >= 3
-    }
-
-    pub(super) fn set_latency(&mut self, rtt: Duration) {
-        self.latency = Some(rtt);
     }
 
     /// Drops the notice once it expired; whether it did.

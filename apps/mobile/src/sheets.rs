@@ -88,6 +88,7 @@ fn content(state: State, host: SheetHost) -> AnyElement {
             None,
         )
         .into_element(),
+        Sheet::Network(server) => crate::network::sheet(state, server, host).into_element(),
         Sheet::ShareVolume => present(
             host,
             || strings::SHARE_VOLUME.get().to_owned(),

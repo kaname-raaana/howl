@@ -2,8 +2,8 @@
 
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Phase};
-use howl_ui::theme::{PHONE, colors, half, ringed, weight};
-use howl_ui::{images, strings};
+use howl_ui::theme::{PHONE, SPACE_2, colors, half, ringed, weight};
+use howl_ui::{icons, images, strings};
 use nsh_core::prelude::*;
 
 use crate::look::{avatar, glass_capsule, glass_key, ios, label, styled};
@@ -125,6 +125,8 @@ pub fn dock(state: State) -> impl IntoElement {
     let face = move || images::my_face(state.live.settings.get().as_ref(), None, &name());
     let line = computed(move || line(state));
     let place = move || line.get().map(|l| l.text().to_owned());
+    let call = move || state.live.call().map(|s| state.live.shown(s));
+    let link = move || call().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
     let unread = move || {
         state
             .live
@@ -172,18 +174,30 @@ pub fn dock(state: State) -> impl IntoElement {
             .child(when(
                 move || place().is_some(),
                 move || {
-                    label(move || place().unwrap_or_default(), l.caption)
-                        .map(|t| motion::enter(t, howl_ui::theme::SPACE_2, 1.0))
-                        .tabular_nums()
-                        .text_color(move || match line.get() {
-                            Some(Line::Place(_)) => colors().accent_text,
-                            Some(Line::Problem(_)) => colors().danger,
-                            _ => colors().text_secondary,
-                        })
-                        .truncate()
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .map(|t| motion::enter(t, SPACE_2, 1.0))
                         .pointer_events(PointerEvents::None)
-                        .test_id("dock-place")
                         .accessibility_elements_hidden(true)
+                        .child(icons::signal_glyph(
+                            link,
+                            move || colors().accent_text,
+                            l.icon_small_key,
+                        ))
+                        .child(
+                            label(move || place().unwrap_or_default(), l.caption)
+                                .tabular_nums()
+                                .text_color(move || match line.get() {
+                                    Some(Line::Place(_)) => colors().accent_text,
+                                    Some(Line::Problem(_)) => colors().danger,
+                                    _ => colors().text_secondary,
+                                })
+                                .truncate()
+                                .flex_1()
+                                .test_id("dock-place"),
+                        )
                 },
             ));
             let bell = glass_key("bell", l.dock_bar)

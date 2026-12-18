@@ -24,7 +24,8 @@ use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, Checked};
 
 use crate::controls::{
-    Button, Field, banner, button, section_header, segmented, separator, setting_row, switch,
+    Button, Field, Segments, banner, button, section_header, segmented, separator, setting_row,
+    switch,
 };
 use crate::parts::{AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen};
 use crate::state::{Page, State};
@@ -283,6 +284,7 @@ fn general(state: State) -> impl IntoElement {
             setting_row(
                 strings::LANGUAGE,
                 segmented(
+                    Segments::Row,
                     strings::LANGUAGE,
                     Language::ALL,
                     strings::language_name,
@@ -444,6 +446,7 @@ fn voice(state: State) -> impl IntoElement {
             setting_row(
                 strings::INPUT_MODE,
                 segmented(
+                    Segments::Row,
                     strings::INPUT_MODE,
                     TRANSMITS,
                     scene::transmit_label,

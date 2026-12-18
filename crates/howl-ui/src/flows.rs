@@ -148,4 +148,8 @@ define_flows! {
     /// 检查更新 in settings and the new-version banner: checks signed release
     /// metadata, downloads with SHA-256 verification, and starts install.
     CHECK_UPDATE = "check_update",
+    /// The signal in the dock, or on the phone the room page's title,
+    /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
+    /// the loss, and the span's numbers.
+    NETWORK = "network",
 }

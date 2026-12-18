@@ -1,5 +1,5 @@
 //! The design system's small parts: text styles, icons, avatars, names,
-//! voice marks and the signal icon.
+//! and voice marks.
 
 use howl_ui::core::Member;
 use howl_ui::feeds::Feed;
@@ -7,7 +7,7 @@ use howl_ui::language::Word;
 use howl_ui::live::Live;
 use howl_ui::media::{Shows, screen_view};
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Dot, Mark, Signal};
+use howl_ui::scene::{self, Dot, Mark};
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, box_shadow, colors, shadows};
 use howl_ui::{icons, images};
@@ -220,6 +220,16 @@ pub fn icon(
         .text_color(color)
         .accessibility_elements_hidden(true)
         .into_element()
+}
+
+/// No one's face: an empty disc, while the person is not known yet.
+pub fn blank() -> Face {
+    Face {
+        image: None,
+        initial: String::new(),
+        color: colors().fill_key,
+        dot: None,
+    }
 }
 
 /// A person's avatar: their picture, else their initial on their color;
@@ -598,28 +608,10 @@ pub fn mark_slot(mark: impl Fn() -> Mark + Copy + 'static) -> impl IntoElement {
         }))
 }
 
-/// The signal's bars `size` across.
-pub fn signal_bars(
-    signal: impl Fn() -> Signal + Copy + 'static,
-    size: f32,
-    spoken: bool,
-) -> impl IntoElement {
-    let icon = canvas(move || icons::signal(signal(), size, false))
-        .w(px(size))
-        .h(px(size))
-        .flex_none()
-        .tooltip(tip(move || signal().label()));
-    if !spoken {
-        return icon;
-    }
-    icon.role(AccessibilityRole::Image)
-        .label(move || signal().label())
-}
-
 /// An open ring that turns while something waits (v0.1.2 ProgressView,
 /// small).
 pub fn spinner(size: f32) -> impl IntoElement {
-    canvas(move || icons::signal(Signal::Connecting, size, true))
+    canvas(move || icons::ring(size))
         .w(px(size))
         .h(px(size))
         .flex_none()

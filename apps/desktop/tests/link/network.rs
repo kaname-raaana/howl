@@ -1,0 +1,116 @@
+//! The dock's signal says the call's link: its latency while good or
+//! poor, 正在重连 while it is down. A press opens 网络 over the dock: the
+//! latency now and its grade, the chart with a tip under the pointer,
+//! the span's numbers and the address; 1 小时 switches the span, and
+//! Escape closes it.
+
+use std::time::Duration;
+
+use crate::support::drive::{Node, named, nodes, start, until};
+use crate::support::path::Path;
+use crate::support::{config, invite, server};
+use nsh_core::Checked;
+use nsh_testing::Headless;
+
+/// The dock's signal button.
+fn signal(app: &Headless) -> Option<Node> {
+    nodes(app)
+        .into_iter()
+        .find(|n| n.name.starts_with("网络详情，"))
+}
+
+/// The latency the signal says.
+fn latency(app: &Headless) -> Option<u32> {
+    let name = signal(app)?.name;
+    name.strip_prefix("网络详情，延迟 ")?
+        .strip_suffix(" ms")?
+        .parse()
+        .ok()
+}
+
+fn shows(app: &Headless, selector: &str) -> bool {
+    app.screen().layout(selector).unwrap().is_some()
+}
+
+/// Drives `flows::NETWORK`.
+#[test]
+fn the_signal_says_the_link_and_opens_its_panel() {
+    crate::support::drives(&[howl_ui::flows::NETWORK]);
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key) = server();
+    let path = Path::to(addr);
+    let mut app = start(config(
+        dirs.path().join("me"),
+        path.addr,
+        key,
+        Some(invite(addr)),
+    ));
+
+    // Good: the first ping's round trip, well under 150 ms.
+    until(&mut app, "a good link", |a| {
+        latency(a).is_some_and(|ms| ms <= 150)
+    });
+    assert_eq!(signal(&app).unwrap().expanded, Some(false));
+
+    // The panel: the latency now, 良好, the numbers and the address.
+    app.press("id:signal").unwrap();
+    app.wait_id("id:network");
+    assert_eq!(signal(&app).unwrap().expanded, Some(true));
+    let now = latency(&app).unwrap().to_string();
+    assert!(shows(&app, &format!("id:network-now >> text:{now}")));
+    assert!(shows(&app, "id:network-grade >> text:良好"));
+    assert!(named(&app, &format!("平均延迟，{now}ms")).is_some());
+    assert!(named(&app, "重连，0次").is_some());
+    assert!(shows(&app, &format!("id:network >> text:{}", path.addr)));
+    let chart = (nodes(&app).into_iter())
+        .find(|n| n.name.starts_with("近期："))
+        .expect("the chart's summary");
+    assert!(chart.name.contains(&format!("平均延迟 {now} ms")));
+
+    // Under the pointer, the tip: the value first, its loss, its time.
+    assert!(!shows(&app, "id:network-tip"));
+    app.hover("id:network-chart").unwrap();
+    app.wait_id("id:network-tip");
+    // The chart's middle is before the first ping: nothing known there.
+    assert!(shows(&app, "id:network-tip >> text:—"));
+    assert!(shows(&app, "id:network-tip >> text:丢包 —"));
+
+    // 10 分钟 first; 1 小时 switches the span.
+    let span = |a: &Headless, name: &str| named(a, name).and_then(|n| n.checked);
+    assert_eq!(span(&app, "10 分钟"), Some(Checked::True));
+    app.press("role:radio[1 小时]").unwrap();
+    until(&mut app, "the hour", |a| {
+        span(a, "1 小时") == Some(Checked::True) && span(a, "10 分钟") == Some(Checked::False)
+    });
+
+    // Escape closes it, and the bell opens its own popover alone.
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:network", Duration::from_secs(10))
+        .unwrap();
+    app.press("id:signal").unwrap();
+    app.wait_id("id:network");
+    app.press("id:bell").unwrap();
+    app.wait_id("id:inbox");
+    app.wait_for_gone("id:network", Duration::from_secs(10))
+        .unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:inbox", Duration::from_secs(10))
+        .unwrap();
+
+    // Down: the signal says 正在重连.
+    path.cut();
+    until(&mut app, "the link down", |a| {
+        signal(a).is_some_and(|n| n.name == "网络详情，正在重连")
+    });
+
+    // Back on a slow path: poor, and the panel says 较差 and the drop.
+    path.delay(Duration::from_millis(250));
+    path.mend();
+    until(&mut app, "a poor link", |a| {
+        latency(a).is_some_and(|ms| ms > 150)
+    });
+    app.press("id:signal").unwrap();
+    app.wait_id("id:network");
+    assert!(shows(&app, "id:network-grade >> text:较差"));
+    assert!(named(&app, "重连，1次").is_some());
+}

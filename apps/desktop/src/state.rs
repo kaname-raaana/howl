@@ -15,7 +15,15 @@ use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
+use crate::drag::Mover;
 use crate::parts::{Face, face};
+
+/// What the dock opens above itself; one at a time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DockPopover {
+    Inbox,
+    Network,
+}
 
 /// A page of the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,8 +43,8 @@ pub struct State {
     /// it across launches. It shows only over a room: `Shell::chat_shown`.
     pub chat_open: Signal<bool>,
     pub picture_source: Signal<Option<Bounds<Points>>>,
-    /// The notifications popover over the dock is open.
-    pub inbox_open: Signal<bool>,
+    /// The popover open over the dock: the notifications or the network.
+    pub dock_popover: Signal<Option<DockPopover>>,
     /// The share a notification's 观看 asked for, until this user can
     /// watch it there or it ends.
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
@@ -82,6 +90,8 @@ pub struct State {
     /// 设置状态文字… asked for the status text's field: 身份 focuses it.
     pub note_asked: Signal<bool>,
     pub updater: Updater,
+    /// A person dragged onto a channel.
+    pub mover: Mover,
 }
 
 impl Shell for State {
@@ -173,7 +183,7 @@ impl State {
             live,
             guide: Guide::new(&dir, live),
             chat_open,
-            inbox_open: signal(false),
+            dock_popover: signal(None),
             watch_asked: signal(None),
             volume: signal(None),
             joining: signal(None),
@@ -197,6 +207,7 @@ impl State {
             note_asked: signal(false),
             picture_source: signal(None),
             updater: Updater::new(dir),
+            mover: Mover::new(live),
         }
     }
 

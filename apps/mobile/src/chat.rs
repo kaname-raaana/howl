@@ -716,7 +716,8 @@ mod tests {
             room: Some(Room {
                 version: howl_client::VERSION,
                 me: UserId([1; 32]),
-                latency: None,
+                link: Default::default(),
+                online_ms: None,
                 icon: None,
                 channels: vec![Channel {
                     id: howl_ui::core::ChannelId(1),

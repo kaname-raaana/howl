@@ -36,9 +36,7 @@ fn a_step_reports_only_the_blocks_that_changed() {
     t.msg(A, link, heard(1, chat(UserId([2; 32]), 2, "again")));
     assert_eq!(kinds(&mut t), ["chat"]);
     t.event(A, link, LinkEvent::Rtt(Duration::from_millis(20)));
-    assert_eq!(kinds(&mut t), ["servers"]);
-    t.event(A, link, LinkEvent::Rtt(Duration::from_millis(20)));
-    assert_eq!(kinds(&mut t), Vec::<&str>::new());
+    assert_eq!(kinds(&mut t), ["servers"], "each ping adds to the link");
     t.act(Action::Disconnect(B));
     assert_eq!(kinds(&mut t), Vec::<&str>::new());
     t.act(Action::Join {

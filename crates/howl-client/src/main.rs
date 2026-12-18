@@ -1017,7 +1017,8 @@ mod tests {
         Room {
             version: howl_client::VERSION,
             me: UserId([9; 32]),
-            latency: None,
+            link: Default::default(),
+            online_ms: None,
             icon: None,
             channels: vec![howl_client::Channel {
                 id: ChannelId(1),

@@ -42,6 +42,9 @@ pub struct Font {
     pub tracking: f32,
 }
 
+/// The family of addresses: the system's monospaced design.
+pub const MONO: &str = "monospace";
+
 /// The design's three themes: 清透, 夜间 and 暖纸.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
