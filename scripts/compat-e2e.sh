@@ -8,7 +8,7 @@
 # commit, e.g. `scripts/compat-e2e.sh v0.1.0 HEAD`. Both refs must have
 # crates/howl-proto/src/rev.rs: refs before 0.1.0 have no frozen
 # handshake, and no build of the window talks to them. It needs git,
-# cargo and rg, and builds two refs in debug: minutes on a cold cache.
+# cargo, jq and rg, and builds two refs in debug: minutes on a cold cache.
 #
 # Runs, each on its own fresh server on 127.0.0.1:
 #   1. old-server: the old ref's howl-server; one new and one old howl-client.
@@ -22,7 +22,9 @@
 # status naming the refusal (ClientTooOld or ServerTooOld).
 #
 # Each ref is checked out with `git worktree` into a temp directory and built
-# (debug) into $COMPAT_E2E_DIR/target-<sha>, kept for later runs.
+# (debug) with CARGO_TARGET_DIR=$COMPAT_E2E_DIR/target-<sha>, kept for later
+# runs. A cargo that ignores CARGO_TARGET_DIR keeps its own build cache; the
+# binaries' paths come from cargo either way.
 # $COMPAT_E2E_DIR defaults to $TMPDIR/howl-compat-e2e; the logs go to its out/.
 # CARGO_BUILD_JOBS defaults to 4.
 set -euo pipefail
@@ -48,9 +50,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Sets <prefix>_bin and <prefix>_rev for <ref>.
+# Runs `cargo build <args>` in the current directory and prints the path of
+# the executable <name> it built.
+build_bin() {
+    local name=$1
+    shift
+    cargo build --quiet --locked "$@" --message-format=json-render-diagnostics |
+        jq -er --arg name "$name" \
+            'select(.reason == "compiler-artifact" and .target.name == $name and .executable != null) | .executable'
+}
+
+# Sets <prefix>_server, <prefix>_client, <prefix>_rev and <prefix>_min for <ref>.
 build() {
-    local prefix=$1 ref=$2 sha src target
+    local prefix=$1 ref=$2 sha src target server client
     sha=$(git -C "$root" rev-parse --verify "$ref^{commit}")
     src=$run_dir/$prefix
     target=$base/target-$sha
@@ -61,9 +73,10 @@ build() {
         exit 2
     fi
     echo "compat-e2e: building $ref ($sha)" >&2
-    (cd "$src" && CARGO_TARGET_DIR=$target cargo build --quiet --locked -p howl-server &&
-        CARGO_TARGET_DIR=$target cargo build --quiet --locked -p howl-client --features cli)
-    printf -v "${prefix}_bin" '%s' "$target/debug"
+    server=$(cd "$src" && CARGO_TARGET_DIR=$target build_bin howl-server -p howl-server)
+    client=$(cd "$src" && CARGO_TARGET_DIR=$target build_bin howl-client -p howl-client --features cli)
+    printf -v "${prefix}_server" '%s' "$server"
+    printf -v "${prefix}_client" '%s' "$client"
     printf -v "${prefix}_rev" '%s' "$(sed -n 's/^pub const WIRE_REV: u16 = \([0-9]*\);/\1/p' "$src/crates/howl-proto/src/rev.rs")"
     printf -v "${prefix}_min" '%s' "$(sed -n 's/^pub const MIN_PEER_REV: u16 = \([0-9]*\);/\1/p' "$src/crates/howl-proto/src/rev.rs")"
 }
@@ -84,17 +97,17 @@ fail() {
     status=1
 }
 
-# <name> <server bin dir> <first client bin dir> <second client bin dir> <expect: chat|refused>
+# <name> <server> <first client> <second client> <expect: chat|refused>, each an executable
 scenario() {
     local name=$1 server=$2 first=$3 second=$4 expect=$5 dir=$out/$1 invite
     mkdir -p "$dir"
     echo "compat-e2e: $name" >&2
-    "$server/howl-server" --listen 127.0.0.1:0 --db "$dir/server.db" --key "$dir/server.key" \
+    "$server" --listen 127.0.0.1:0 --db "$dir/server.db" --key "$dir/server.key" \
         >"$dir/server.out" 2>"$dir/server.err" &
     pids+=($!)
     invite=$(await "$dir/server.out" 'howl://[^ ]+') || { fail "$name" "no admin invite"; return; }
     mkfifo "$dir/a.in" "$dir/b.in"
-    "$first/howl-client" --silent --invite "$invite" --name first --config "$dir/a" \
+    "$first" --silent --invite "$invite" --name first --config "$dir/a" \
         <"$dir/a.in" >"$dir/a.out" 2>"$dir/a.err" &
     pids+=($!)
     exec 7>"$dir/a.in"
@@ -106,7 +119,7 @@ scenario() {
     await "$dir/a.out" '^Online' >/dev/null || { fail "$name" "the first client is not online"; exec 7>&-; return; }
     echo "/invite" >&7
     invite=$(await "$dir/a.out" 'howl://[^ ]+') || { fail "$name" "no invite"; exec 7>&-; return; }
-    "$second/howl-client" --silent --invite "$invite" --name second --config "$dir/b" \
+    "$second" --silent --invite "$invite" --name second --config "$dir/b" \
         <"$dir/b.in" >"$dir/b.out" 2>"$dir/b.err" &
     pids+=($!)
     exec 8>"$dir/b.in"
@@ -121,12 +134,12 @@ scenario() {
 build old "$old_ref"
 build new "$new_ref"
 if ((old_rev >= new_min)); then
-    scenario old-server "$old_bin" "$new_bin" "$old_bin" chat
-    scenario new-server "$new_bin" "$old_bin" "$new_bin" chat
+    scenario old-server "$old_server" "$new_client" "$old_client" chat
+    scenario new-server "$new_server" "$old_client" "$new_client" chat
 else
     echo "compat-e2e: $old_ref speaks revision $old_rev, below the floor $new_min of $new_ref" >&2
-    scenario old-server "$old_bin" "$new_bin" "$new_bin" refused
-    scenario new-server "$new_bin" "$old_bin" "$old_bin" refused
+    scenario old-server "$old_server" "$new_client" "$new_client" refused
+    scenario new-server "$new_server" "$old_client" "$old_client" refused
 fi
 for p in ${pids[@]+"${pids[@]}"}; do
     kill "$p" 2>/dev/null || true

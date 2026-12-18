@@ -52,6 +52,8 @@ own=$root/target/own
 work=$root/target/package
 # Release builds only: a C build script that ignores a change of CFLAGS
 # (libopus') would keep objects other builds made without the maps below.
+# A cargo with one shared build directory ignores this; then scan_package
+# stops a package that still names this machine's paths.
 # nsh builds the phone app's crate here too, not in apps/mobile/target.
 build_dir=$root/target/release-build
 # nsh builds the phone app in a workspace it writes here, with a lock of
@@ -386,15 +388,27 @@ mac_icon() {
         --output-partial-info-plist "$work/mac-icon/Info.plist" >/dev/null
 }
 
+# Runs `cargo <args>` and prints the path of the executable <name> it
+# built. Only cargo knows it: a cargo that keeps one build directory for all
+# checkouts ignores CARGO_TARGET_DIR and puts binaries in ./target.
+cargo_bin() {
+    local name=$1
+    shift
+    cargo "$@" --message-format=json-render-diagnostics |
+        jq -er --arg name "$name" \
+            'select(.reason == "compiler-artifact" and .target.name == $name and .executable != null) | .executable'
+}
+
 package_mac() {
-    MACOSX_DEPLOYMENT_TARGET=$mac_min cargo build --locked --release -p howl-desktop
+    local bin
+    bin=$(MACOSX_DEPLOYMENT_TARGET=$mac_min cargo_bin howl-desktop build --locked --release -p howl-desktop)
     local stage=$work/mac app=$work/mac/Howl.app out=$dist
     if $team; then
         out=$own
     fi
     rm -rf "$stage"
     mkdir -p "$app/Contents/MacOS" "$out"
-    cp "$build_dir/release/howl-desktop" "$app/Contents/MacOS/Howl"
+    cp "$bin" "$app/Contents/MacOS/Howl"
     check_minos "$app/Contents/MacOS/Howl"
     mac_icon "$app"
     cat >"$app/Contents/Info.plist" <<EOF
@@ -445,13 +459,13 @@ EOF
 }
 
 package_windows() {
-    local target=x86_64-pc-windows-gnu
-    cargo build --locked --release -p howl-desktop --target "$target"
+    local target=x86_64-pc-windows-gnu bin
+    bin=$(cargo_bin howl-desktop build --locked --release -p howl-desktop --target "$target")
     local name=Howl-$version-windows-x64
     local stage=$work/windows/$name
     rm -rf "$work/windows"
     mkdir -p "$stage"
-    cp "$build_dir/$target/release/howl-desktop.exe" "$stage/Howl.exe"
+    cp "$bin" "$stage/Howl.exe"
     cp LICENSE "$stage/"
     # The GNU toolchain can link its own runtime as DLLs, which users' PCs
     # do not have.
@@ -562,8 +576,7 @@ package_server() {
     rm -rf "$work/server"
     for arch in x86_64 aarch64; do
         target=$arch-unknown-linux-gnu
-        cargo zigbuild --locked --release -p howl-server --target "$target.2.28"
-        bin=$build_dir/$target/release/howl-server
+        bin=$(cargo_bin howl-server zigbuild --locked --release -p howl-server --target "$target.2.28")
         glibc=$(strings "$bin" | sed -n 's/.*GLIBC_\([0-9.]*\).*/\1/p' | sort -uV | tail -1)
         if [ "$(printf '%s\n2.28\n' "$glibc" | sort -V | tail -1)" != 2.28 ]; then
             echo "howl-server for $arch needs glibc $glibc, newer than 2.28" >&2
