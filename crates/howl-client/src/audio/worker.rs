@@ -7,8 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use howl_audio::{
-    Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, Media as AudioMedia,
-    Mic, devices,
+    Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, LoopbackStop,
+    Media as AudioMedia, Mic, devices,
 };
 
 use crate::view::AudioEvent;
@@ -219,6 +219,7 @@ pub(super) struct WorkerInit {
     pub(super) media: Box<AudioMedia>,
     pub(super) tap: Option<ProcessTap>,
     pub(super) boundary: Boundary,
+    pub(super) loopback: LoopbackStop,
     pub(super) events: mpsc::Sender<Tagged>,
 }
 
@@ -256,6 +257,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
         media,
         tap,
         boundary,
+        loopback,
         events,
     } = init;
     let (back, returned) = mpsc::channel();
@@ -338,8 +340,12 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                     state: Some((media, tap)),
                     ret: back.clone(),
                 };
-                let (to, tag) = (events.clone(), Arc::clone(&tag));
+                let (to, tag, loopback) = (events.clone(), Arc::clone(&tag), loopback.clone());
                 let on_event: EventCb = Box::new(move |event| {
+                    // 试音 waits for the core to see where it would play.
+                    if matches!(event, DeviceEvent::Switched { .. } | DeviceEvent::Failed(_)) {
+                        loopback.stop();
+                    }
                     let _ = to.send((tag.load(Relaxed), event));
                 });
                 let callback: AudioCb =

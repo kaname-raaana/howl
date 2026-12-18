@@ -578,11 +578,20 @@ words! {
     /// Beside the meter: the user hears their own voice as a call sends it.
     MIC_TEST: "试音", "Test mic";
     STOP_MIC_TEST: "停止试音", "Stop test";
-    /// Why 试音 is off: a call has the microphone.
-    MIC_TEST_IN_CALL: "通话中无法试音", "Not available during a call";
+    /// Why 试音 is off: the user is in voice, which has the microphone.
+    MIC_TEST_IN_VOICE: "语音中无法试音", "Not available in voice";
     /// Why 试音 is off: the speaker would play the voice back to the
     /// microphone.
     MIC_TEST_HEADPHONES: "请戴上耳机再试音", "Use headphones to test";
+    /// Why 试音 is off: the audio device failed, or the microphone is not
+    /// allowed.
+    MIC_TEST_NO_DEVICE: "音频设备不可用，无法试音", "Not available without an audio device";
+    /// Asked before 试音 starts on an output whose type does not say
+    /// whether the microphone hears it.
+    CONFIRM_MIC_TEST_TITLE: "请先戴上耳机", "Put on headphones first";
+    CONFIRM_MIC_TEST_DESC: "试音会播放你的声音。用扬声器播放可能产生啸叫。",
+        "The test plays your voice. Speakers can cause feedback.";
+    START_MIC_TEST: "开始试音", "Start test";
     /// The settings that tell the user of what happens: sounds and
     /// notifications.
     NOTIFICATIONS: "通知", "Notifications";

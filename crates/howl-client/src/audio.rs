@@ -163,6 +163,7 @@ impl Voice {
                 media: Box::new(media),
                 tap,
                 boundary: port.boundary(),
+                loopback: port.loopback_stop(),
                 events,
             },
         );

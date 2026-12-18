@@ -3361,8 +3361,9 @@ fn identity_file(os: Os) {
     drop(peer);
 }
 
-/// 试音 beside the meter: off in a call, with why under the group; out
-/// of a call a tap plays the microphone back, labelled 停止试音. The
+/// 试音 beside the meter: off in voice, with why under the group; out of
+/// voice a tap plays the microphone back, labelled 停止试音, after a
+/// question where the output's type does not say where it plays. The
 /// loudspeaker, the app going to the background and the page going each
 /// end it.
 fn mic_test(os: Os) {
@@ -3375,14 +3376,23 @@ fn mic_test(os: Os) {
         |a: &Headless, why| named(a, "试音").is_some_and(|n| n.disabled) && named(a, why).is_some();
     let on = |a: &Headless| named(a, "试音").is_some_and(|n| !n.disabled);
     open_setting(&mut app, "me-voice");
-    until(&mut app, "off in a call", |a| off(a, "通话中无法试音"));
+    until(&mut app, "off in voice", |a| off(a, "语音中无法试音"));
     open_my_channel(&mut app);
     app.tap("role:button[离开]");
     until(&mut app, "the call bar gone", |a| a.count("id:call") == 0);
 
+    app.answer_dialogs_myself();
     open_setting(&mut app, "me-voice");
-    until(&mut app, "on out of a call", on);
+    until(&mut app, "on out of voice", on);
     app.tap("role:button[试音]");
+    until(&mut app, "the question", |a| a.pending_dialog().is_some());
+    assert_eq!(
+        app.pending_dialog().unwrap().title.as_deref(),
+        Some("请先戴上耳机"),
+        "{os:?}"
+    );
+    app.answer_dialog(DialogAnswer::Press("开始试音".into()))
+        .unwrap();
     until(&mut app, "the test runs", |a| {
         system.loopback() && named(a, "停止试音").is_some()
     });
@@ -3390,17 +3400,23 @@ fn mic_test(os: Os) {
     until(&mut app, "the loudspeaker ends it", |a| {
         !system.loopback() && off(a, "请戴上耳机再试音")
     });
-    system.say(System::running());
+    system.say(System::on_headset());
     until(&mut app, "on again", on);
     app.tap("role:button[试音]");
-    until(&mut app, "the test runs again", |_| system.loopback());
+    until(&mut app, "the test runs again, unasked", |a| {
+        system.loopback() && a.pending_dialog().is_none()
+    });
     let away = |e: &mut Environment| e.lifecycle = Lifecycle::Background;
     app.set_environment("background", away).unwrap();
     until(&mut app, "the back ends it", |_| !system.loopback());
     app.set_environment("active", |e| e.lifecycle = Lifecycle::Active)
         .unwrap();
+    // The device opens again on the phone's route, which asks again.
     until(&mut app, "on in front", on);
     app.tap("role:button[试音]");
+    until(&mut app, "the question again", |a| a.pending_dialog().is_some());
+    app.answer_dialog(DialogAnswer::Press("开始试音".into()))
+        .unwrap();
     until(&mut app, "the test runs once more", |_| system.loopback());
     to_channels(&mut app);
     until(&mut app, "the page going ends it", |_| {
@@ -6636,7 +6652,7 @@ fn the_open_audio_panel_fits_inside_the_call_bar() {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default: true,
-            loudspeaker: false,
+            playback: howl_ui::core::AudioPlayback::Unknown,
         };
         for (inputs, outputs, rows) in [
             (vec![port("mic")], vec![port("speaker")], 2),
@@ -7165,7 +7181,7 @@ fn a_device_menu_follows_the_system() {
         uid: uid.into(),
         name: howl_client::DeviceName::Given(name.into()),
         default,
-        loudspeaker: false,
+        playback: howl_ui::core::AudioPlayback::Unknown,
     };
     system.say(AudioEvent::Devices {
         inputs: Vec::new(),

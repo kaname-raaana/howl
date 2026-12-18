@@ -691,6 +691,20 @@ impl TalkSwitch {
     }
 }
 
+/// 试音's stop, shared as `Mute` is, so the thread that hears of a new
+/// output stops the user's voice there before anyone decides whether it
+/// may play on.
+#[derive(Clone)]
+pub struct LoopbackStop(Arc<Shared>);
+
+impl LoopbackStop {
+    /// From the next callback on; only `Port::set_loopback` starts it
+    /// again.
+    pub fn stop(&self) {
+        self.0.loopback.store(false, Relaxed);
+    }
+}
+
 /// One call's capture boundary, which every layer reads, so nothing
 /// captured before it goes out after it: `Media` drops its half frame and
 /// resets the encoder, denoiser and VAD, `Port::collect` drops older packets,
@@ -996,6 +1010,11 @@ impl Port {
     /// The call's talk switch, which starts at `None`.
     pub fn talk(&self) -> TalkSwitch {
         TalkSwitch(self.shared.clone())
+    }
+
+    /// 试音's stop, for the thread that hears of the device.
+    pub fn loopback_stop(&self) -> LoopbackStop {
+        LoopbackStop(self.shared.clone())
     }
 }
 

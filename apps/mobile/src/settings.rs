@@ -1066,10 +1066,7 @@ fn threshold(state: State) -> impl IntoElement {
                             .test_id("mic-test")
                             .disabled(test_off)
                             .opacity(move || if test_off() { l.disabled } else { 1.0 })
-                            .on_press(move || {
-                                let on = !untracked(test).running;
-                                core(|c| c.set_mic_test(on));
-                            }),
+                            .on_press(move || state.live.press_mic_test(crate::admin::ask)),
                     ),
             ),
     );

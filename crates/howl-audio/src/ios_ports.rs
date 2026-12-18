@@ -3,7 +3,7 @@
 //! output to the speaker, leave the speaker out of the default route, and
 //! prefer an input, which drags the output of the same device along.
 
-use crate::{Choice, Device, DeviceKind, DeviceName};
+use crate::{Choice, Device, DeviceKind, DeviceName, Playback};
 
 /// The built-in outputs, which have no port until the route uses them.
 pub(crate) const SPEAKER: &str = "speaker";
@@ -53,6 +53,16 @@ impl Port {
         DeviceName::Kind(kind)
     }
 
+    /// Where an output of this kind plays. Bluetooth and USB may be
+    /// headsets or speakers, and AirPlay, HDMI and line out are `Other`.
+    fn playback(&self) -> Playback {
+        match self.kind {
+            Kind::Speaker | Kind::Car => Playback::Loudspeaker,
+            Kind::Receiver | Kind::Wired => Playback::Ear,
+            Kind::Mic | Kind::Bluetooth | Kind::Usb | Kind::Other => Playback::Unknown,
+        }
+    }
+
     /// Whether this input belongs to a device that also plays.
     fn plays(&self) -> bool {
         matches!(
@@ -74,11 +84,11 @@ impl Port {
     }
 }
 
-/// The uid and the name an output in the list has: a fixed uid for the
-/// built-in ones, the input's uid for a device that also records, so it
-/// keeps one uid whether or not the route uses it, else the port's own.
-fn item(output: &Port, inputs: &[Port]) -> (String, DeviceName) {
-    match output.kind {
+/// An output in the list: a fixed uid for the built-in ones, the input's
+/// uid for a device that also records, so it keeps one uid whether or not
+/// the route uses it, else the port's own.
+fn item(output: &Port, inputs: &[Port], default: bool) -> Device {
+    let (uid, name) = match output.kind {
         Kind::Speaker => (SPEAKER.into(), output.label()),
         Kind::Receiver => (RECEIVER.into(), output.label()),
         _ => match inputs
@@ -88,6 +98,12 @@ fn item(output: &Port, inputs: &[Port]) -> (String, DeviceName) {
             Some(input) => (input.uid.clone(), input.label()),
             None => (output.uid.clone(), output.label()),
         },
+    };
+    Device {
+        uid,
+        name,
+        default,
+        playback: output.playback(),
     }
 }
 
@@ -107,24 +123,23 @@ pub(crate) fn outputs(inputs: &[Port], routed: &[Port], receiver: bool) -> Vec<D
     };
     let mut ports = Vec::new();
     if receiver && !wired {
-        ports.push(item(&builtin(Kind::Receiver), inputs));
+        ports.push(item(&builtin(Kind::Receiver), inputs, false));
     }
-    ports.push(item(&builtin(Kind::Speaker), inputs));
+    ports.push(item(&builtin(Kind::Speaker), inputs, false));
     let external = inputs.iter().filter(|input| input.plays());
-    ports.extend(external.map(|input| (input.uid.clone(), input.label())));
-    ports.extend(routed.iter().map(|output| item(output, inputs)));
-    let default = routed.first().map(|output| item(output, inputs).0);
+    ports.extend(external.map(|input| Device {
+        uid: input.uid.clone(),
+        name: input.label(),
+        default: false,
+        playback: input.playback(),
+    }));
+    ports.extend(routed.iter().map(|output| item(output, inputs, false)));
+    let default = routed.first().map(|output| item(output, inputs, true).uid);
     let mut devices: Vec<Device> = Vec::with_capacity(ports.len());
-    for (uid, name) in ports {
-        if devices.iter().all(|device| device.uid != uid) {
-            let default = default.as_ref() == Some(&uid);
-            let loudspeaker = name == DeviceName::Kind(DeviceKind::Speaker);
-            devices.push(Device {
-                uid,
-                name,
-                default,
-                loudspeaker,
-            });
+    for mut port in ports {
+        if devices.iter().all(|device| device.uid != port.uid) {
+            port.default = default.as_ref() == Some(&port.uid);
+            devices.push(port);
         }
     }
     devices
@@ -132,13 +147,7 @@ pub(crate) fn outputs(inputs: &[Port], routed: &[Port], receiver: bool) -> Vec<D
 
 /// The Device the route's first output is in `outputs`.
 pub(crate) fn routed_output(output: &Port, inputs: &[Port]) -> Device {
-    let (uid, name) = item(output, inputs);
-    Device {
-        uid,
-        loudspeaker: name == DeviceName::Kind(DeviceKind::Speaker),
-        name,
-        default: true,
-    }
+    item(output, inputs, true)
 }
 
 /// What the session does for a Choice.
@@ -235,6 +244,41 @@ mod tests {
         let routed = outputs(&[mic()], &[receiver], true);
         assert_eq!(uids(&routed)[0], (RECEIVER, kind(Receiver), true));
         assert_eq!(mic().label(), kind(Microphone));
+    }
+
+    /// The speaker and a car play into the room, the receiver and wired
+    /// headphones at the ear; Bluetooth may be either.
+    #[test]
+    fn where_an_output_plays_follows_its_port_kind() {
+        let speaker = port(Kind::Speaker, "Speaker", "Speaker");
+        let car = port(Kind::Car, "Car", "CarPlay");
+        let phones = port(Kind::Wired, "Wired Headphones", "Headphones");
+        let plays = |inputs: &[Port], routed: &[Port]| -> Vec<_> {
+            (outputs(inputs, routed, true).into_iter())
+                .map(|d| (d.uid, d.playback))
+                .collect()
+        };
+        let own = |uid: &str, p| (uid.to_owned(), p);
+        assert_eq!(
+            plays(&[mic(), hfp()], &[speaker]),
+            [
+                own(RECEIVER, Playback::Ear),
+                own(SPEAKER, Playback::Loudspeaker),
+                own("AA:BB-tsco", Playback::Unknown),
+            ]
+        );
+        assert_eq!(
+            plays(&[mic()], &[car.clone(), phones.clone()])[1..],
+            [
+                own("Car", Playback::Loudspeaker),
+                own("Wired Headphones", Playback::Ear),
+            ]
+        );
+        assert_eq!(
+            routed_output(&car, &[mic()]).playback,
+            Playback::Loudspeaker
+        );
+        assert_eq!(routed_output(&phones, &[mic()]).playback, Playback::Ear);
     }
 
     #[test]
