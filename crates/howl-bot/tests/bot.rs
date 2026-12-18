@@ -160,7 +160,7 @@ async fn the_dice_answers_a_mention_and_nothing_else() {
 }
 
 #[tokio::test]
-async fn a_link_registers_the_bot_and_a_later_run_needs_none() {
+async fn a_link_registers_the_bot_a_later_run_needs_none_and_removal_ends_it() {
     let dir = tempfile::tempdir().unwrap();
     let server = spawn(
         "127.0.0.1:0".parse().unwrap(),
@@ -213,7 +213,9 @@ async fn a_link_registers_the_bot_and_a_later_run_needs_none() {
     admin.say(ask, mention(ask, "骰子", bot)).await.unwrap();
     let text = until(&mut admin, "the roll", bot_says(bot)).await;
     assert!(text.starts_with("@管理员 🎲 "), "{text}");
-    second.abort();
+    admin.send(&ClientMsg::RemoveExtension(bot)).await.unwrap();
+    let Err(why) = within("the runner ends", second).await.unwrap();
+    assert!(why.contains("removed"), "{why}");
 }
 
 #[tokio::test]
