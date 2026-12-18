@@ -227,7 +227,16 @@ pub fn tabs<T: Copy + PartialEq + 'static, const N: usize>(
         .children(items.map(|(p, at)| when(move || allowed(p), move || draw(p).element_ref(&at))))
 }
 
+/// How large a segmented control is: a settings row's, or the compact
+/// one in a card of the network panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Segments {
+    Row,
+    Card,
+}
+
 pub fn segmented<T: Copy + PartialEq + 'static>(
+    size: Segments,
     label: Word,
     all: impl IntoIterator<Item = T>,
     name: impl Fn(T) -> Word + Copy + 'static,
@@ -235,20 +244,54 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     choose: impl Fn(T) + Copy + 'static,
 ) -> View {
     let items: Vec<_> = all.into_iter().map(|t| (t, element_ref())).collect();
-    let radius = if fluent() {
+    let card = size == Segments::Card;
+    let (height, inset, pad, font) = if card {
+        (
+            theme::NET_SEGMENT,
+            theme::half(theme::NET_SEGMENT - theme::NET_SEGMENT_ITEM),
+            theme::SPACE_5,
+            theme::FONT_NET_HEADING,
+        )
+    } else {
+        (
+            theme::HIT_MIN,
+            theme::SPACE_1,
+            theme::SPACE_7,
+            theme::FONT_CONTROL,
+        )
+    };
+    let radius = if fluent() && !card {
         theme::RADIUS_FLUENT_KEY
     } else {
-        theme::HIT_MIN / 2.0
+        theme::half(height)
+    };
+    let highlight = tab_highlight(&items, on)
+        .test_id("segment-highlight")
+        .top(px(inset))
+        .bottom(px(inset))
+        .rounded(px(radius - inset));
+    let highlight = if card {
+        highlight.bg(|| colors().fill_track)
+    } else {
+        highlight
+            .bg(|| colors().fill_thumb)
+            .style_with(|s| s.shadow(box_shadow(shadows().shadow_e1)))
     };
     view()
         .flex_row()
         .flex_none()
         .items_center()
         .gap(px(theme::SPACE_1))
-        .h(px(theme::HIT_MIN))
-        .p(px(theme::SPACE_1))
+        .h(px(height))
+        .p(px(inset))
         .rounded(px(radius))
-        .bg(move || colors().fill_key)
+        .bg(move || {
+            if card {
+                colors().line
+            } else {
+                colors().fill_key
+            }
+        })
         .role(AccessibilityRole::Radiogroup)
         .label(label)
         .accessibility_value(move || {
@@ -257,23 +300,15 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                 ..AccessibilityValue::default()
             })
         })
-        .child(
-            tab_highlight(&items, on)
-                .test_id("segment-highlight")
-                .top(px(theme::SPACE_1))
-                .bottom(px(theme::SPACE_1))
-                .rounded(px(radius - theme::SPACE_1))
-                .bg(|| colors().fill_thumb)
-                .style_with(|s| s.shadow(box_shadow(shadows().shadow_e1))),
-        )
+        .child(highlight)
         .children(items.into_iter().map(move |(t, at)| {
             let shown = move || on() == t;
             view()
                 .element_ref(&at)
                 .h_full()
-                .px(px(theme::SPACE_7))
+                .px(px(pad))
                 .justify_center()
-                .rounded(px(radius - theme::SPACE_1))
+                .rounded(px(radius - inset))
                 .key_feedback()
                 .role(AccessibilityRole::Radio)
                 .label(name(t))
@@ -281,9 +316,9 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                 .on_press(move || choose(t))
                 .child(
                     text(name(t))
-                        .font(theme::FONT_CONTROL)
+                        .font(font)
                         .style_with(move |s| {
-                            if shown() {
+                            if shown() && !card {
                                 s.font_weight(theme::weight(theme::WEIGHT_STRONG))
                             } else {
                                 s

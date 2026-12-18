@@ -13,6 +13,7 @@ mod kept;
 mod layer;
 mod lobby;
 mod look;
+mod network;
 mod parts;
 mod picker;
 mod rail;

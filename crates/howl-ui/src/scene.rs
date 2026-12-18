@@ -818,7 +818,7 @@ pub fn denied(server: &Server) -> Option<Denied> {
 }
 
 /// The round trip up to which the signal is good.
-const GOOD_LATENCY_MS: u32 = 150;
+pub const GOOD_LATENCY_MS: u32 = 150;
 
 /// The server's signal: latency belongs to the server, not a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -841,9 +841,9 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.latency) {
-                Some(ms) if ms <= GOOD_LATENCY_MS => Signal::Good(ms),
-                Some(ms) => Signal::Poor(ms),
+            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()?.rtt_ms()) {
+                Some(ms) if u32::from(ms) <= GOOD_LATENCY_MS => Signal::Good(ms.into()),
+                Some(ms) => Signal::Poor(ms.into()),
                 None => Signal::Measuring,
             },
             Status::Connecting { attempt: 0 } => Signal::Connecting,
@@ -863,14 +863,6 @@ impl Signal {
         }
     }
 
-    /// No working link: the bars show a cross.
-    pub fn is_down(self) -> bool {
-        matches!(
-            self,
-            Signal::Reconnecting | Signal::Refused(_) | Signal::Off
-        )
-    }
-
     pub fn label(self) -> String {
         match self {
             Signal::Measuring => strings::MEASURING,
@@ -882,6 +874,16 @@ impl Signal {
         }
         .get()
         .to_owned()
+    }
+
+    /// The network panel's word for the link: 良好 or 较差 while it has a
+    /// round trip, else what `label` says.
+    pub fn grade(self) -> String {
+        match self {
+            Signal::Good(_) => strings::LINK_GOOD.get().to_owned(),
+            Signal::Poor(_) => strings::LINK_POOR.get().to_owned(),
+            other => other.label(),
+        }
     }
 }
 
@@ -1278,6 +1280,11 @@ fn day_in(at_ms: u64, zone: jiff::tz::TimeZone) -> String {
 /// `HH:mm` in this device's time zone.
 pub fn clock(at_ms: u64) -> String {
     local(at_ms).map_or_else(String::new, |at| at.strftime("%H:%M").to_string())
+}
+
+/// `HH:mm:ss` in this device's time zone.
+pub fn clock_seconds(at_ms: u64) -> String {
+    local(at_ms).map_or_else(String::new, |at| at.strftime("%H:%M:%S").to_string())
 }
 
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -1926,14 +1933,30 @@ mod tests {
     fn the_signal_names_each_connection_state_and_the_latency() {
         let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
         assert_eq!(Signal::of(&s).label(), "延迟测量中");
-        s.room.as_mut().unwrap().latency = Some(0);
+        let dropped = howl_client::LinkMark::Dropped { at_ms: 0 };
+        let pinged = |s: &mut Server, rtt_ms: Option<u16>| {
+            let mark = rtt_ms.map_or(dropped, |rtt_ms| howl_client::LinkMark::Pong {
+                at_ms: 1,
+                rtt_ms,
+                due: 0,
+                lost: 0,
+            });
+            s.room.as_mut().unwrap().link = [dropped, mark].into();
+        };
+        pinged(&mut s, Some(0));
         assert_eq!(Signal::of(&s).label(), "延迟 0 ms");
-        s.room.as_mut().unwrap().latency = Some(32);
+        pinged(&mut s, Some(32));
         assert_eq!(Signal::of(&s).label(), "延迟 32 ms");
-        s.room.as_mut().unwrap().latency = Some(150);
+        pinged(&mut s, Some(150));
         assert_eq!(Signal::of(&s), Signal::Good(150));
-        s.room.as_mut().unwrap().latency = Some(151);
+        pinged(&mut s, Some(151));
         assert_eq!(Signal::of(&s), Signal::Poor(151));
+        pinged(&mut s, None);
+        assert_eq!(
+            Signal::of(&s),
+            Signal::Measuring,
+            "back before its first ping"
+        );
         s.status = retrying(1, 500);
         assert_eq!(Signal::of(&s).label(), "正在重连");
         s.room = None;
@@ -1948,7 +1971,8 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "服务器已满");
         s.status = Status::Off;
         assert_eq!(Signal::of(&s).label(), "未连接");
-        assert!(Signal::Off.is_down() && !Signal::Measuring.is_down());
+        let grades = [Signal::Good(5), Signal::Poor(300), Signal::Reconnecting].map(Signal::grade);
+        assert_eq!(grades, ["良好", "较差", "正在重连"]);
         let bars = [Signal::Measuring, Signal::Good(5), Signal::Poor(300)].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);

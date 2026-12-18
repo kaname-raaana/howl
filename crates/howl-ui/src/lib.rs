@@ -4,7 +4,8 @@
 //! the apps hold it, the chat drafts, the design tokens, the design's rules
 //! over the core's state and its images, the cues and the notifications it
 //! makes, the screen sharing rules, the words in Chinese and English and the
-//! language the user picks, the icons, the invite link,
+//! language the user picks, the icons, the network panel's chart, the
+//! invite link,
 //! and the voice and video media entry.
 
 pub mod core;
@@ -23,6 +24,7 @@ pub mod images;
 pub mod inbox;
 pub mod invite;
 pub mod language;
+pub mod link_chart;
 pub mod live;
 pub mod media;
 pub mod motion;
@@ -35,5 +37,6 @@ pub mod strings;
 pub mod task;
 pub mod theme;
 pub mod tray;
+pub mod trend;
 pub mod update;
 pub mod widgets;
