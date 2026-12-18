@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "name": "骰子",
+  "version": "0.1.0",
+  "run": ["python3", "dice.py"],
+  "scopes": ["presence", "chat.mentions", "chat.write"],
+  "gates": []
+}
