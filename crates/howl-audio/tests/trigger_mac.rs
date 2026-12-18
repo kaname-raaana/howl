@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use howl_audio::trigger::{Access, Button, Key, Listener, Report, Trigger};
+use howl_audio::trigger::{Access, Bindings, Button, Hotkey, Key, Listener, Report, Trigger};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
     CGPreflightPostEventAccess,
@@ -111,18 +111,29 @@ fn listener() -> Option<(MutexGuard<'static, ()>, Listener, Receiver<Report>)> {
     Some((turn, listener, reports))
 }
 
+/// The talk key alone.
+fn talk(trigger: Trigger) -> Bindings {
+    let mut bound = Bindings::default();
+    bound.set(Hotkey::Talk, Some(trigger));
+    bound
+}
+
 #[test]
 #[ignore = "posts key events to the app in front"]
 fn key_repeat_reports_one_press() {
     let Some((_turn, listener, reports)) = listener() else {
         return;
     };
-    listener.bind(Some(key(F18)));
+    listener.bind(talk(key(F18)));
     post_key(F18, true, false);
     post_key(F18, true, true);
     post_key(F18, true, true);
     post_key(F18, false, false);
-    expect(&reports, &[Report::Down, Report::Up], SECURE);
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        SECURE,
+    );
 }
 
 #[test]
@@ -131,12 +142,16 @@ fn a_side_button_reports() {
     let Some((_turn, listener, reports)) = listener() else {
         return;
     };
-    listener.bind(Some(Trigger::Button(Button::Back)));
+    listener.bind(talk(Trigger::Button(Button::Back)));
     post_button(Button::Back, true);
     post_button(Button::Forward, true);
     post_button(Button::Forward, false);
     post_button(Button::Back, false);
-    expect(&reports, &[Report::Down, Report::Up], "mouse button 4");
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        "mouse button 4",
+    );
 }
 
 #[test]
@@ -145,10 +160,14 @@ fn a_modifier_alone_reports() {
     let Some((_turn, listener, reports)) = listener() else {
         return;
     };
-    listener.bind(Some(key(RIGHT_OPTION)));
+    listener.bind(talk(key(RIGHT_OPTION)));
     post_flags(RIGHT_OPTION, RIGHT_OPTION_DOWN);
     post_flags(RIGHT_OPTION, 0);
-    expect(&reports, &[Report::Down, Report::Up], "Right Option alone");
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        "Right Option alone",
+    );
 }
 
 #[test]
@@ -177,11 +196,14 @@ fn dropping_releases_a_held_button() {
     let Some((_turn, listener, reports)) = listener() else {
         return;
     };
-    listener.bind(Some(Trigger::Button(Button::Forward)));
+    listener.bind(talk(Trigger::Button(Button::Forward)));
     post_button(Button::Forward, true);
-    expect(&reports, &[Report::Down], "a held button");
+    expect(&reports, &[Report::Down(Hotkey::Talk)], "a held button");
     drop(listener);
     post_button(Button::Forward, false);
-    assert_eq!(reports.try_iter().collect::<Vec<_>>(), [Report::Up]);
+    assert_eq!(
+        reports.try_iter().collect::<Vec<_>>(),
+        [Report::Up(Hotkey::Talk)]
+    );
     assert!(reports.recv_timeout(QUIET).is_err(), "the sink is gone");
 }

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
+pub use howl_client::trigger::Hotkey;
 use howl_client::{
     Action, AdminChange, Client, Codec, IdentityError, Imported, Opened, valid_name,
 };
@@ -328,12 +329,15 @@ impl Core {
         pub fn set_mic_test(on: bool) => Action::MicTest(on);
         /// 语音激活 or 按键说话. A new mode starts with nothing held.
         pub fn set_transmit(transmit: Transmit) => Action::SetTransmit(transmit);
-        /// The next key or mouse button pressed, in any app, becomes the talk
-        /// key; Escape binds nothing. The press reaches the app it went to.
-        pub fn bind_talk_key() => Action::CaptureTalkKey(true);
-        pub fn cancel_binding() => Action::CaptureTalkKey(false);
-        /// Unbinds the talk key: the key mode then waits for a new one.
-        pub fn clear_talk_key() => Action::SetTalkKey(None);
+        /// The next key or mouse button pressed, in any app, binds the
+        /// hotkey, and leaves another hotkey that had it; Escape binds
+        /// nothing. The press reaches the app it went to. Where the system
+        /// has not asked the user for access yet (macOS), it asks now.
+        pub fn bind_key(hotkey: Hotkey) => Action::CaptureKey(Some(hotkey));
+        pub fn cancel_binding() => Action::CaptureKey(None);
+        /// Unbinds the hotkey. Without a talk key, the key mode waits for
+        /// a new one.
+        pub fn clear_key(hotkey: Hotkey) => Action::SetKey(hotkey, None);
         /// Asks the system to let Howl see keys pressed in other apps. On
         /// macOS the system asks the user once; call it only on their press.
         pub fn request_key_access() => Action::RequestKeyAccess;

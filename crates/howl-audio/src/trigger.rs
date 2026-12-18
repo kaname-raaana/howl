@@ -1,8 +1,9 @@
-//! The push-to-talk trigger, the one global input Howl reads. A listener
-//! watches the keyboard and the mouse on its own thread, also while another
-//! app such as a game has focus, and reports when the one bound key or
-//! button goes down and comes up. It only listens: every key and button
-//! still reaches the app in front.
+//! The hotkeys, the one global input Howl reads: the talk key, and the keys
+//! that mute and deafen. A listener watches the keyboard and the mouse on
+//! its own thread, also while another app such as a game has focus, and
+//! reports when a bound key or button goes down and comes up, by the
+//! hotkey it is bound to. It only listens: every key and button still
+//! reaches the app in front.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::AcqRel, Ordering::Release};
@@ -103,6 +104,71 @@ impl Trigger {
     }
 }
 
+/// What a binding does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hotkey {
+    /// Talks while held.
+    Talk,
+    /// Each press mutes or unmutes.
+    Mute,
+    /// Each press turns the sound off or on.
+    Deafen,
+}
+
+impl Hotkey {
+    pub const ALL: [Self; 3] = [Self::Talk, Self::Mute, Self::Deafen];
+}
+
+/// The trigger of each hotkey. Each is one `Trigger::bindable` takes, and
+/// no two hotkeys share one: a press does one thing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bindings([Option<Trigger>; Hotkey::ALL.len()]);
+
+impl Bindings {
+    pub fn get(&self, hotkey: Hotkey) -> Option<Trigger> {
+        self.0[hotkey as usize]
+    }
+
+    /// Binds `hotkey` to `trigger`, or with `None` unbinds it; whether
+    /// anything changed. A trigger `Trigger::bindable` refuses changes
+    /// nothing. A trigger that another hotkey has moves to this one: the
+    /// user just chose it for this hotkey, and a refusal would make them
+    /// clear the other one first.
+    pub fn set(&mut self, hotkey: Hotkey, trigger: Option<Trigger>) -> bool {
+        if trigger.is_some_and(|t| !t.bindable()) || self.get(hotkey) == trigger {
+            return false;
+        }
+        for other in &mut self.0 {
+            if trigger.is_some() && *other == trigger {
+                *other = None;
+            }
+        }
+        self.0[hotkey as usize] = trigger;
+        true
+    }
+
+    /// The hotkey that `trigger` is bound to.
+    pub fn hotkey(&self, trigger: Trigger) -> Option<Hotkey> {
+        Hotkey::ALL
+            .into_iter()
+            .find(|&h| self.get(h) == Some(trigger))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+
+    /// Only the bindings that `keep` takes.
+    pub fn filter(mut self, keep: impl Fn(Hotkey, Trigger) -> bool) -> Self {
+        for hotkey in Hotkey::ALL {
+            if self.get(hotkey).is_some_and(|t| !keep(hotkey, t)) {
+                self.0[hotkey as usize] = None;
+            }
+        }
+        self
+    }
+}
+
 /// Whether the listener sees input now, and if not, why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -128,15 +194,16 @@ pub enum Access {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Report {
-    /// The bound trigger went down. A `Down` always gets its `Up` before
-    /// the next `Down`, and before the listener is gone.
-    Down,
-    /// The bound trigger came up, or the listener can no longer tell, as
-    /// when the binding changes or the listener stops listening.
-    Up,
+    /// The trigger bound to this hotkey went down. A `Down` always gets
+    /// its `Up` before the hotkey's next `Down`, and before the listener
+    /// is gone.
+    Down(Hotkey),
+    /// That trigger came up, or the listener can no longer tell, as when
+    /// the hotkey's binding changes or the listener stops listening.
+    Up(Hotkey),
     /// Capture `request` saw this trigger go down, and capture is over.
-    /// The press that it took starts no talk, even if the trigger is bound
-    /// at once.
+    /// The press that it took acts as no hotkey, even if the trigger is
+    /// bound at once.
     Captured { request: u64, trigger: Trigger },
     /// At the start, and on every change.
     Access(Access),
@@ -149,12 +216,12 @@ const UP_LOOKS: u8 = 2;
 /// The rules that every platform's input runs through.
 #[derive(Default)]
 struct Rules {
-    bound: Option<Trigger>,
+    bound: Bindings,
     /// Every trigger seen going down and not yet coming up, bound or not,
     /// with the looks in a row at which it read up.
     pressed: HashMap<Trigger, u8>,
-    /// A `Down` went out and its `Up` did not.
-    held: bool,
+    /// Each hotkey whose `Down` went out and whose `Up` did not.
+    held: Vec<Hotkey>,
     /// The capture request waiting for a press.
     capturing: Option<u64>,
 }
@@ -164,7 +231,7 @@ impl Rules {
     /// the platform flags it, or the trigger is pressed already. A release
     /// whose press came before the listener saw it reports nothing too. A
     /// press that capture took or that began before the binding never
-    /// talks.
+    /// acts.
     fn input(&mut self, trigger: Trigger, down: bool, repeat: bool) -> Option<Report> {
         let changed = if down {
             !repeat && self.pressed.insert(trigger, 0).is_none()
@@ -177,11 +244,17 @@ impl Rules {
         if down && let Some(request) = self.capturing.take() {
             return Some(Report::Captured { request, trigger });
         }
-        if self.bound != Some(trigger) || self.held == down {
+        let hotkey = self.bound.hotkey(trigger)?;
+        if self.held.contains(&hotkey) == down {
             return None;
         }
-        self.held = down;
-        Some(if down { Report::Down } else { Report::Up })
+        if down {
+            self.held.push(hotkey);
+            Some(Report::Down(hotkey))
+        } else {
+            self.held.retain(|&h| h != hotkey);
+            Some(Report::Up(hotkey))
+        }
     }
 
     /// Whether the platform should look at the real state of what is
@@ -195,7 +268,7 @@ impl Rules {
     /// is up now. One that reads up at `UP_LOOKS` looks in a row came up
     /// unseen. A trigger whose events stopped while it stays down, such as
     /// a button on a mouse gone to sleep, stays pressed.
-    fn look(&mut self, up: impl Fn(Trigger) -> bool) -> Option<Report> {
+    fn look(&mut self, up: impl Fn(Trigger) -> bool) -> Vec<Report> {
         let mut gone = Vec::new();
         for (trigger, looks) in &mut self.pressed {
             *looks = if up(*trigger) { *looks + 1 } else { 0 };
@@ -203,30 +276,32 @@ impl Rules {
                 gone.push(*trigger);
             }
         }
-        let mut report = None;
-        for trigger in gone {
-            report = report.or(self.input(trigger, false, false));
-        }
-        report
+        (gone.into_iter())
+            .filter_map(|trigger| self.input(trigger, false, false))
+            .collect()
     }
 
-    /// Binding the trigger already bound keeps a press in progress.
-    fn bind(&mut self, trigger: Option<Trigger>) -> Option<Report> {
-        if self.bound == trigger {
-            return None;
-        }
-        self.bound = trigger;
-        self.release()
+    /// A held hotkey whose trigger changes comes up; one whose trigger
+    /// stays keeps its press. A trigger held as it moves to another
+    /// hotkey acts as that one only from its next press.
+    fn bind(&mut self, bound: Bindings) -> Vec<Report> {
+        let old = std::mem::replace(&mut self.bound, bound);
+        let (gone, kept) = (self.held.iter()).partition(|&&h| old.get(h) != bound.get(h));
+        self.held = kept;
+        gone.into_iter().map(Report::Up).collect()
     }
 
     fn capture(&mut self, request: Option<u64>) {
         self.capturing = request;
     }
 
-    /// Ends a talk in progress. What is pressed stays pressed, so a key
-    /// still held when input comes back cannot talk by its repeats.
-    fn release(&mut self) -> Option<Report> {
-        std::mem::take(&mut self.held).then_some(Report::Up)
+    /// Ends every hotkey held. What is pressed stays pressed, so a key
+    /// still held when input comes back cannot act by its repeats.
+    fn release(&mut self) -> Vec<Report> {
+        std::mem::take(&mut self.held)
+            .into_iter()
+            .map(Report::Up)
+            .collect()
     }
 }
 
@@ -253,12 +328,12 @@ impl Shared {
         }))
     }
 
-    fn apply<T>(&self, rule: impl FnOnce(&mut Rules) -> (Option<Report>, T)) -> T {
+    fn apply<T>(&self, rule: impl FnOnce(&mut Rules) -> (Vec<Report>, T)) -> T {
         let mut state = lock(&self.0);
         let State { rules, sink, .. } = &mut *state;
-        let (report, out) = rule(rules);
-        if let (Some(report), Some(sink)) = (report, sink) {
-            sink(report);
+        let (reports, out) = rule(rules);
+        if let Some(sink) = sink {
+            reports.into_iter().for_each(sink);
         }
         out
     }
@@ -277,9 +352,8 @@ impl Shared {
     /// and the end can report a `Down` that never gets its `Up`.
     fn close(&self) {
         let mut state = lock(&self.0);
-        let sink = state.sink.take();
-        if let (Some(report), Some(mut sink)) = (state.rules.release(), sink) {
-            sink(report);
+        if let Some(sink) = state.sink.take() {
+            state.rules.release().into_iter().for_each(sink);
         }
     }
 }
@@ -288,7 +362,7 @@ impl Shared {
 #[allow(dead_code)]
 impl Shared {
     fn input(&self, trigger: Trigger, down: bool, repeat: bool) {
-        self.apply(|rules| (rules.input(trigger, down, repeat), ()));
+        self.apply(|rules| (rules.input(trigger, down, repeat).into_iter().collect(), ()));
     }
 
     /// Looks at the real state of what is pressed; whether to look again.
@@ -297,10 +371,10 @@ impl Shared {
     }
 
     fn watching(&self) -> bool {
-        self.apply(|rules| (None, rules.watching()))
+        self.apply(|rules| (Vec::new(), rules.watching()))
     }
 
-    /// The platform stopped listening: a talk in progress ends.
+    /// The platform stopped listening: every hotkey held comes up.
     fn stopped(&self) {
         self.apply(|rules| (rules.release(), ()));
     }
@@ -364,17 +438,18 @@ impl Listener {
         })
     }
 
-    /// Reports `Down` and `Up` for this trigger only. A held trigger
-    /// reports `Up` when the binding changes.
-    pub fn bind(&self, trigger: Option<Trigger>) {
-        self.shared.apply(|rules| (rules.bind(trigger), ()));
+    /// Reports `Down` and `Up` for these bindings only. A held hotkey
+    /// reports `Up` when its binding changes.
+    pub fn bind(&self, bound: Bindings) {
+        self.shared.apply(|rules| (rules.bind(bound), ()));
     }
 
     /// While `Some`, the next trigger to go down is reported as
     /// `Captured` with this request, instead of acting as a binding. The
     /// request tells a report from one of an earlier capture.
     pub fn capture(&self, request: Option<u64>) {
-        self.shared.apply(|rules| (None, rules.capture(request)));
+        self.shared
+            .apply(|rules| (Vec::new(), rules.capture(request)));
     }
 
     /// Asks the user for access if they have not answered yet. It returns
@@ -385,7 +460,7 @@ impl Listener {
 }
 
 impl Drop for Listener {
-    /// A held trigger reports `Up`, and nothing comes after.
+    /// Each held hotkey reports `Up`, and nothing comes after.
     fn drop(&mut self) {
         self.shared.close();
     }
@@ -397,6 +472,7 @@ mod tests {
     use std::sync::atomic::Ordering::Acquire;
     use std::thread;
 
+    use super::Hotkey::{Deafen, Mute, Talk};
     use super::*;
 
     const F13: Trigger = Trigger::Key(Key(0x68));
@@ -415,12 +491,28 @@ mod tests {
         std::mem::take(&mut *seen.lock().unwrap())
     }
 
+    fn bindings(table: &[(Hotkey, Trigger)]) -> Bindings {
+        let mut bound = Bindings::default();
+        for &(hotkey, trigger) in table {
+            bound.set(hotkey, Some(trigger));
+        }
+        bound
+    }
+
+    fn bind_all(shared: &Shared, table: &[(Hotkey, Trigger)]) {
+        shared.apply(|r| (r.bind(bindings(table)), ()));
+    }
+
+    /// Binds the talk key alone.
     fn bind(shared: &Shared, trigger: Option<Trigger>) {
-        shared.apply(|r| (r.bind(trigger), ()));
+        bind_all(
+            shared,
+            &trigger.map(|t| (Talk, t)).into_iter().collect::<Vec<_>>(),
+        );
     }
 
     fn capture(shared: &Shared, on: bool) {
-        shared.apply(|r| (None, r.capture(on.then_some(7))));
+        shared.apply(|r| (Vec::new(), r.capture(on.then_some(7))));
     }
 
     fn captured(trigger: Trigger) -> Report {
@@ -455,7 +547,7 @@ mod tests {
             s.input(F13, true, true);
         }
         lift(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down, Report::Up]);
+        assert_eq!(taken(&seen), [Report::Down(Talk), Report::Up(Talk)]);
     }
 
     #[test]
@@ -465,7 +557,7 @@ mod tests {
         press(&s, F13);
         lift(&s, F13);
         lift(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down, Report::Up]);
+        assert_eq!(taken(&seen), [Report::Down(Talk), Report::Up(Talk)]);
     }
 
     #[test]
@@ -476,7 +568,7 @@ mod tests {
         lift(&s, F13);
         assert_eq!(taken(&seen), []);
         press(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down]);
+        assert_eq!(taken(&seen), [Report::Down(Talk)]);
     }
 
     #[test]
@@ -504,7 +596,7 @@ mod tests {
         press(&s, A);
         lift(&s, A);
         lift(&s, LEFT_SHIFT);
-        assert_eq!(taken(&seen), [Report::Down, Report::Up]);
+        assert_eq!(taken(&seen), [Report::Down(Talk), Report::Up(Talk)]);
     }
 
     #[test]
@@ -521,8 +613,8 @@ mod tests {
     #[test]
     fn a_capture_reports_its_own_request() {
         let (s, seen) = shared();
-        s.apply(|r| (None, r.capture(Some(1))));
-        s.apply(|r| (None, r.capture(Some(2))));
+        s.apply(|r| (Vec::new(), r.capture(Some(1))));
+        s.apply(|r| (Vec::new(), r.capture(Some(2))));
         press(&s, BACK);
         let request = 2;
         let trigger = BACK;
@@ -536,7 +628,7 @@ mod tests {
         capture(&s, false);
         press(&s, BACK);
         press(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down]);
+        assert_eq!(taken(&seen), [Report::Down(Talk)]);
     }
 
     #[test]
@@ -550,7 +642,10 @@ mod tests {
         lift(&s, F13);
         press(&s, F13);
         lift(&s, F13);
-        assert_eq!(taken(&seen), [captured(F13), Report::Down, Report::Up]);
+        assert_eq!(
+            taken(&seen),
+            [captured(F13), Report::Down(Talk), Report::Up(Talk)]
+        );
     }
 
     #[test]
@@ -563,7 +658,7 @@ mod tests {
         press(&s, F13);
         lift(&s, F13);
         press(&s, F13);
-        assert_eq!(taken(&seen), [captured(F13), Report::Down]);
+        assert_eq!(taken(&seen), [captured(F13), Report::Down(Talk)]);
     }
 
     #[test]
@@ -573,7 +668,10 @@ mod tests {
         capture(&s, true);
         press(&s, BACK);
         lift(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down, captured(BACK), Report::Up]);
+        assert_eq!(
+            taken(&seen),
+            [Report::Down(Talk), captured(BACK), Report::Up(Talk)]
+        );
     }
 
     #[test]
@@ -581,13 +679,17 @@ mod tests {
         let (s, seen) = bound(F13);
         press(&s, F13);
         bind(&s, Some(F13));
-        assert_eq!(taken(&seen), [Report::Down], "the same binding keeps it");
+        assert_eq!(
+            taken(&seen),
+            [Report::Down(Talk)],
+            "the same binding keeps it"
+        );
         bind(&s, Some(BACK));
         lift(&s, F13);
-        assert_eq!(taken(&seen), [Report::Up]);
+        assert_eq!(taken(&seen), [Report::Up(Talk)]);
         press(&s, BACK);
         bind(&s, None);
-        assert_eq!(taken(&seen), [Report::Down, Report::Up]);
+        assert_eq!(taken(&seen), [Report::Down(Talk), Report::Up(Talk)]);
     }
 
     #[test]
@@ -596,14 +698,14 @@ mod tests {
         press(&s, F13);
         s.stopped();
         s.stopped();
-        assert_eq!(taken(&seen), [Report::Down, Report::Up]);
+        assert_eq!(taken(&seen), [Report::Down(Talk), Report::Up(Talk)]);
         // Windows repeats a held key as presses without a flag.
         press(&s, F13);
         s.input(F13, true, true);
         lift(&s, F13);
         assert_eq!(taken(&seen), []);
         press(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down]);
+        assert_eq!(taken(&seen), [Report::Down(Talk)]);
     }
 
     #[test]
@@ -627,12 +729,12 @@ mod tests {
         assert!(s.look(|_| true), "one look may be early");
         assert!(s.look(|_| false));
         assert!(s.look(|_| true));
-        assert_eq!(taken(&seen), [Report::Down]);
+        assert_eq!(taken(&seen), [Report::Down(Talk)]);
         assert!(!s.look(|_| true));
-        assert_eq!(taken(&seen), [Report::Up]);
+        assert_eq!(taken(&seen), [Report::Up(Talk)]);
         lift(&s, F13);
         press(&s, F13);
-        assert_eq!(taken(&seen), [Report::Down], "the next press talks");
+        assert_eq!(taken(&seen), [Report::Down(Talk)], "the next press talks");
     }
 
     #[test]
@@ -643,10 +745,10 @@ mod tests {
         for _ in 0..10 {
             assert!(s.look(|t| t != BACK));
         }
-        assert_eq!(taken(&seen), [Report::Down]);
+        assert_eq!(taken(&seen), [Report::Down(Talk)]);
         lift(&s, BACK);
         assert!(!s.watching(), "A read up and went");
-        assert_eq!(taken(&seen), [Report::Up]);
+        assert_eq!(taken(&seen), [Report::Up(Talk)]);
     }
 
     #[test]
@@ -671,7 +773,11 @@ mod tests {
         s.access(Access::Denied);
         assert_eq!(
             taken(&seen),
-            [Report::Access(Access::Ready), Report::Down, Report::Up]
+            [
+                Report::Access(Access::Ready),
+                Report::Down(Talk),
+                Report::Up(Talk)
+            ]
         );
     }
 
@@ -700,7 +806,7 @@ mod tests {
             done.store(true, Release);
             platform.join().unwrap();
             let reports = taken(&seen);
-            assert_eq!(reports.last(), Some(&Report::Up), "{reports:?}");
+            assert_eq!(reports.last(), Some(&Report::Up(Talk)), "{reports:?}");
         }
     }
 
@@ -730,6 +836,80 @@ mod tests {
         assert!(matches!(Live::claim(), Err(Busy)));
         drop(first);
         assert!(Live::claim().is_ok());
+    }
+
+    #[test]
+    fn each_hotkey_reports_its_own_presses() {
+        let (s, seen) = shared();
+        bind_all(&s, &[(Talk, F13), (Mute, BACK), (Deafen, LEFT_SHIFT)]);
+        press(&s, F13);
+        press(&s, BACK);
+        lift(&s, F13);
+        press(&s, LEFT_SHIFT);
+        press(&s, A);
+        lift(&s, LEFT_SHIFT);
+        lift(&s, BACK);
+        assert_eq!(
+            taken(&seen),
+            [
+                Report::Down(Talk),
+                Report::Down(Mute),
+                Report::Up(Talk),
+                Report::Down(Deafen),
+                Report::Up(Deafen),
+                Report::Up(Mute),
+            ]
+        );
+    }
+
+    /// A trigger chosen for a second hotkey leaves the first: one press
+    /// never does two things. A key no binding takes changes nothing.
+    #[test]
+    fn a_trigger_moves_to_the_hotkey_that_takes_it_last() {
+        let mut bound = bindings(&[(Talk, F13), (Mute, BACK)]);
+        assert!(bound.set(Deafen, Some(F13)));
+        assert_eq!(
+            Hotkey::ALL.map(|h| bound.get(h)),
+            [None, Some(BACK), Some(F13)]
+        );
+        assert_eq!(bound.hotkey(F13), Some(Deafen));
+        assert!(!bound.set(Deafen, Some(F13)), "already so");
+        assert!(!bound.set(Talk, Some(Trigger::Key(Key::ESCAPE))));
+        assert!(!bound.set(Talk, Some(Trigger::Key(Key::PAUSE))));
+        assert!(bound.set(Mute, None));
+        assert_eq!(bound, bindings(&[(Deafen, F13)]));
+        assert!(!bound.is_empty());
+        assert!(bound.filter(|h, _| h != Deafen).is_empty());
+    }
+
+    /// A trigger held while it moves to another hotkey ends the first
+    /// one's press and acts as the second only from its next press; a
+    /// hotkey whose trigger stays keeps its press.
+    #[test]
+    fn rebinding_keeps_every_held_press_paired() {
+        let (s, seen) = shared();
+        bind_all(&s, &[(Talk, F13), (Mute, BACK)]);
+        press(&s, F13);
+        press(&s, BACK);
+        bind_all(&s, &[(Talk, F13), (Deafen, BACK)]);
+        assert_eq!(
+            taken(&seen),
+            [Report::Down(Talk), Report::Down(Mute), Report::Up(Mute)]
+        );
+        lift(&s, BACK);
+        press(&s, BACK);
+        lift(&s, F13);
+        assert_eq!(
+            taken(&seen),
+            [Report::Down(Deafen), Report::Up(Talk)],
+            "talk kept its press"
+        );
+        press(&s, F13);
+        s.stopped();
+        assert_eq!(
+            taken(&seen),
+            [Report::Down(Talk), Report::Up(Deafen), Report::Up(Talk)]
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use howl_audio::trigger::{Button, Key, Trigger};
+use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
 use howl_proto::{ChannelId, ChatFile, Mention, Picture, SayId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -47,7 +47,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message this user has read in each channel of each server.
@@ -60,8 +60,11 @@ const READ: &str = "CREATE TABLE read (
 
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next. A migrated
 /// store's columns match a new one's, defaults included.
-const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] =
-    ["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"];
+const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [
+    "ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;",
+    "ALTER TABLE setting ADD COLUMN mute_key INTEGER;
+     ALTER TABLE setting ADD COLUMN deafen_key INTEGER;",
+];
 
 /// The microphone and the sound as one state, so sound off without mute
 /// cannot be stored.
@@ -141,8 +144,7 @@ pub struct Prefs {
     pub transmit: Transmit,
     /// Per device, as every setting is: a microphone's level differs.
     pub threshold: Threshold,
-    /// Always one `Trigger::bindable` takes.
-    pub talk_key: Option<Trigger>,
+    pub keys: Bindings,
     pub cues: bool,
     pub notify: bool,
     /// The largest picture this user's shares send.
@@ -170,7 +172,7 @@ impl Default for Prefs {
             avatar: None,
             transmit: Transmit::Voice,
             threshold: Threshold::Auto,
-            talk_key: None,
+            keys: Bindings::default(),
             cues: true,
             notify: true,
             share_quality: ShareQuality::default(),
@@ -229,7 +231,8 @@ pub enum Write {
 impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
     /// an empty one. A store from `OLDEST` on moves up to this schema and
-    /// keeps what it holds. Any other file is refused and left as it was.
+    /// keeps what it holds, after a copy as `copy_before_migration` says.
+    /// Any other file is refused and left as it was.
     pub fn open(path: &Path) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
         let version: i32 = db
@@ -262,6 +265,7 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(io::Error::other)?;
         if !create && version < VERSION {
+            copy_before_migration(&db, path, version)?;
             let steps = MIGRATIONS[(version - OLDEST) as usize..].concat();
             db.execute_batch(&format!(
                 "BEGIN; {steps} PRAGMA user_version = {VERSION}; COMMIT;"
@@ -308,7 +312,9 @@ impl Store {
                      share_fps INTEGER NOT NULL DEFAULT 60,
                      -- Mbit/s, 0 for what the size and frame rate are given.
                      share_bitrate INTEGER NOT NULL DEFAULT 0,
-                     echo_cancel INTEGER NOT NULL DEFAULT 1
+                     echo_cancel INTEGER NOT NULL DEFAULT 1,
+                     mute_key INTEGER,
+                     deafen_key INTEGER
                  ) STRICT;
                  CREATE TABLE volume (
                      user BLOB PRIMARY KEY,
@@ -371,7 +377,7 @@ impl Store {
                 "SELECT name, mic, active, input_device, output_device, denoise, avatar,
                         transmit, talk_key, cues, notify, share_quality, share_db,
                         share_muted, share_sound, threshold, share_fps, share_bitrate,
-                        echo_cancel
+                        echo_cancel, mute_key, deafen_key
                  FROM setting",
                 [],
                 |row| {
@@ -381,6 +387,11 @@ impl Store {
                             .map(|uid| uid.filter(|u| !u.is_empty()))
                     };
                     let on = |i| row.get::<_, i64>(i).map(|v| v != 0);
+                    let mut keys = Bindings::default();
+                    for (hotkey, i) in [(Hotkey::Talk, 8), (Hotkey::Mute, 19), (Hotkey::Deafen, 20)]
+                    {
+                        keys.set(hotkey, row.get::<_, Option<i64>>(i)?.and_then(key_from));
+                    }
                     Ok(Prefs {
                         name: row.get(0)?,
                         mic: mic_from(row.get(1)?),
@@ -392,7 +403,7 @@ impl Store {
                         avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                         transmit: transmit_from(row.get(7)?),
                         threshold: threshold_from(row.get(15)?),
-                        talk_key: row.get::<_, Option<i64>>(8)?.and_then(talk_key_from),
+                        keys,
                         cues: on(9)?,
                         notify: on(10)?,
                         share_quality: quality_from(row.get(11)?),
@@ -527,9 +538,9 @@ impl Store {
                          (id, name, mic, active, input_device, output_device, denoise, avatar,
                           transmit, talk_key, cues, notify, share_quality, share_db,
                           share_muted, share_sound, threshold, share_fps, share_bitrate,
-                          echo_cancel)
+                          echo_cancel, mute_key, deafen_key)
                      VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18, ?19)",
+                         ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                     params![
                         p.name,
                         mic_to(p.mic),
@@ -539,7 +550,7 @@ impl Store {
                         i64::from(p.denoise),
                         p.avatar.map(|h| h.0),
                         transmit_to(p.transmit),
-                        p.talk_key.map(talk_key_to),
+                        p.keys.get(Hotkey::Talk).map(key_to),
                         i64::from(p.cues),
                         i64::from(p.notify),
                         quality_to(p.share_quality),
@@ -550,6 +561,8 @@ impl Store {
                         i64::from(p.share_fps.fps()),
                         i64::from(p.share_bitrate.mbps().unwrap_or(0)),
                         i64::from(p.echo_cancel),
+                        p.keys.get(Hotkey::Mute).map(key_to),
+                        p.keys.get(Hotkey::Deafen).map(key_to),
                     ],
                 )?,
                 Write::Volume(user, Some(Volume { db, muted })) => tx.execute(
@@ -696,7 +709,7 @@ fn bitrate_from(mbps: i64) -> ShareBitrate {
 /// A button goes above every key's usage.
 const BUTTON: i64 = 0x100;
 
-fn talk_key_to(key: Trigger) -> i64 {
+fn key_to(key: Trigger) -> i64 {
     match key {
         Trigger::Key(key) => i64::from(key.usage()),
         Trigger::Button(button) => BUTTON + i64::from(button.number()),
@@ -704,15 +717,39 @@ fn talk_key_to(key: Trigger) -> i64 {
 }
 
 /// A stored key no binding could make, such as from a newer client or a
-/// hand edit, is no binding.
-fn talk_key_from(code: i64) -> Option<Trigger> {
-    let key = match code.checked_sub(BUTTON) {
+/// hand edit, is no binding: `Bindings::set` refuses it.
+fn key_from(code: i64) -> Option<Trigger> {
+    Some(match code.checked_sub(BUTTON) {
         Some(number) if number >= 0 => {
             Trigger::Button(Button::from_number(u8::try_from(number).ok()?)?)
         }
         _ => Trigger::Key(Key::from_usage(u16::try_from(code).ok()?)?),
-    };
-    key.bindable().then_some(key)
+    })
+}
+
+/// Copies the store at `path`, of schema `version`, to
+/// `<name>.schema-<version>.bak` beside it, in place of an older copy of
+/// that schema. A migration may lose what a later release finds it
+/// needed, and a build that reads only the old schema refuses the new
+/// one; the copy keeps the old data, and its name says which build reads
+/// it. A copy that fails refuses the migration.
+fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".schema-{version}.bak"));
+    let to = path.with_file_name(name);
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty());
+    let part = tempfile::Builder::new()
+        .prefix("howl-store-")
+        .suffix(".partial")
+        .tempfile_in(dir.unwrap_or(Path::new(".")))?
+        .into_temp_path();
+    let target = part.to_str().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "the store's path is not UTF-8")
+    })?;
+    db.execute("VACUUM INTO ?1", [target])
+        .map_err(|e| io::Error::other(format!("cannot copy {}: {e}", path.display())))?;
+    part.persist(&to)
+        .map_err(|e| io::Error::other(format!("cannot write {}: {}", to.display(), e.error)))
 }
 
 /// A line from columns 2 to 18, as `Store::load` selects them.
@@ -860,7 +897,13 @@ mod tests {
             avatar: Some(Hash([5; 32])),
             transmit: Transmit::Key,
             threshold: Threshold::Level(-42),
-            talk_key: Some(Trigger::Button(Button::Back)),
+            keys: {
+                let mut keys = Bindings::default();
+                keys.set(Hotkey::Talk, Some(Trigger::Button(Button::Back)));
+                keys.set(Hotkey::Mute, Key::from_usage(0x68).map(Trigger::Key));
+                keys.set(Hotkey::Deafen, Key::from_usage(0xE6).map(Trigger::Key));
+                keys
+            },
             cues: false,
             notify: false,
             share_quality: ShareQuality::Original,
@@ -965,8 +1008,13 @@ mod tests {
         };
         let new = columns(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
-        file.execute_batch("ALTER TABLE setting DROP COLUMN echo_cancel; PRAGMA user_version = 1;")
-            .unwrap();
+        file.execute_batch(
+            "ALTER TABLE setting DROP COLUMN echo_cancel;
+             ALTER TABLE setting DROP COLUMN mute_key;
+             ALTER TABLE setting DROP COLUMN deafen_key;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
         drop(file);
 
         let kept = Store::open(&path).unwrap().load().unwrap();
@@ -982,6 +1030,49 @@ mod tests {
             .unwrap();
         assert_eq!(version, VERSION);
         assert_eq!(columns(&file), new);
+    }
+
+    /// A schema 2 store, from before the mute and deafen keys, keeps its
+    /// talk key and binds neither. A copy of it as it was stays beside
+    /// it under a name that says its schema; a store already up to date
+    /// makes none.
+    #[test]
+    fn a_schema_2_store_keeps_its_talk_key_and_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let mut keys = Bindings::default();
+        keys.set(Hotkey::Talk, Some(Trigger::Button(Button::Back)));
+        let prefs = Prefs {
+            name: "Ann".into(),
+            keys,
+            ..Prefs::default()
+        };
+        let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
+        Store::open(&path).unwrap().write(&writes).unwrap();
+        let file = Connection::open(&path).unwrap();
+        file.execute_batch(
+            "ALTER TABLE setting DROP COLUMN mute_key;
+             ALTER TABLE setting DROP COLUMN deafen_key;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        drop(file);
+
+        let kept = Store::open(&path).unwrap().load().unwrap();
+        assert_eq!((kept.servers, kept.prefs), (vec![saved(1)], prefs));
+        let copy = dir.path().join(format!("{STORE_FILE}.schema-2.bak"));
+        let copy = Connection::open(copy).unwrap();
+        let version: i32 = copy
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let talk_key: i64 =
+            (copy.query_row("SELECT talk_key FROM setting", [], |r| r.get(0))).unwrap();
+        assert_eq!((version, talk_key), (2, BUTTON + 4));
+        drop(copy);
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let before = files();
+        drop(Store::open(&path).unwrap());
+        assert_eq!(files(), before, "an up-to-date store makes no copy");
     }
 
     /// A threshold out of range, such as from a hand edit, loads within it.
@@ -1192,21 +1283,37 @@ mod tests {
         assert_eq!(dbs, [MIN_DB, MAX_DB]);
     }
 
-    /// A stored talk key no binding could make loads as none.
+    /// A stored key no binding could make loads as none, and a key that
+    /// a hand edit stored twice binds one hotkey, the last.
     #[test]
-    fn a_talk_key_no_binding_could_make_loads_as_none() {
+    fn a_key_no_binding_could_make_loads_as_none() {
         let mut store = Store::open(":memory:".as_ref()).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
-        let load = |code: i64| {
-            let set = "UPDATE setting SET talk_key = ?1";
-            store.db.execute(set, [code]).unwrap();
-            store.load().unwrap().prefs.talk_key
-        };
-        assert_eq!(load(0x68), Key::from_usage(0x68).map(Trigger::Key));
-        assert_eq!(load(0x105), Some(Trigger::Button(Button::Forward)));
-        for bad in [0x29, 0x48, 0x03, 0xE8, 0x101, 0x106, -1, i64::MAX] {
-            assert_eq!(load(bad), None, "{bad:#x}");
+        let columns = [
+            (Hotkey::Talk, "talk_key"),
+            (Hotkey::Mute, "mute_key"),
+            (Hotkey::Deafen, "deafen_key"),
+        ];
+        for (hotkey, column) in columns {
+            let load = |code: i64| {
+                let set = format!("UPDATE setting SET {column} = ?1");
+                store.db.execute(&set, [code]).unwrap();
+                store.load().unwrap().prefs.keys.get(hotkey)
+            };
+            assert_eq!(load(0x68), Key::from_usage(0x68).map(Trigger::Key));
+            assert_eq!(load(0x105), Some(Trigger::Button(Button::Forward)));
+            for bad in [0x29, 0x48, 0x03, 0xE8, 0x101, 0x106, -1, i64::MAX] {
+                assert_eq!(load(bad), None, "{column} {bad:#x}");
+            }
         }
+        let twice = "UPDATE setting SET talk_key = 0x68, mute_key = 0x68, deafen_key = NULL";
+        store.db.execute(twice, []).unwrap();
+        let keys = store.load().unwrap().prefs.keys;
+        assert_eq!(
+            keys.hotkey(Trigger::Key(Key::from_usage(0x68).unwrap())),
+            Some(Hotkey::Mute)
+        );
+        assert_eq!(keys.get(Hotkey::Talk), None);
     }
 
     #[test]
