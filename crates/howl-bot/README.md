@@ -137,4 +137,4 @@ A line that is not JSON, or an action of a known `t` that the server would refus
 4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered, and the server stores a `say` once. Events from while the link was down are lost: the next `hello` holds the state.
 5. **Disabled.** An admin disabled the extension: the runner tries again every 60 s.
 6. **Removed or unknown key.** The runner exits with a non-zero status and says why. A removed extension registers again only with a new extension link.
-   The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the bot, the server is too old for extensions, or the program in `run` does not exist.
+   The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the IP address the runner connects from, the server is too old for extensions, or the program in `run` does not exist.
