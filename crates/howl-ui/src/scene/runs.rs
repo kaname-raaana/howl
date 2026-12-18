@@ -43,21 +43,14 @@ pub fn text_runs(m: &Message) -> Vec<TextRun> {
 }
 
 /// Cuts `text` into plain runs and links. A link starts with `http://` or
-/// `https://`, not right after a letter or digit, and ends before white
-/// space or a character outside ASCII: Chinese text and punctuation often
-/// follow an address with no space.
+/// `https://`, not right after a letter or digit, and runs as far as
+/// `extent` lets it, less the punctuation that ends a sentence.
 fn plain_runs(text: &str, runs: &mut Vec<TextRun>) {
     let mut plain = 0;
     let mut from = 0;
     while let Some(start) = scheme_at(text, from) {
         let rest = &text[start..];
-        let end = start
-            + trimmed(
-                &rest[..rest
-                    .find(|c: char| !c.is_ascii_graphic())
-                    .unwrap_or(rest.len())],
-            )
-            .len();
+        let end = start + trimmed(&rest[..extent(rest)]).len();
         let Some(url) = web_url(&text[start..end]) else {
             from = start + 1;
             continue;
@@ -82,6 +75,28 @@ fn push_plain(text: &str, runs: &mut Vec<TextRun>) {
     }
 }
 
+/// How far an address at the start of `rest` may run: to white space, a
+/// control character, or a character outside ASCII that is no letter or
+/// digit, such as `。` or `，`. A letter or digit outside ASCII also ends
+/// it right after an ASCII letter or digit: Chinese text often follows an
+/// address with no space. So `看https://b23.tv/AbC9好玩` ends at `AbC9`,
+/// while `https://zh.wikipedia.org/wiki/中文` keeps `中文`, which starts
+/// a part of the path after `/`. An address that ends in Chinese takes
+/// the Chinese glued to it.
+fn extent(rest: &str) -> usize {
+    let mut last = ' ';
+    rest.char_indices()
+        .find(|&(_, c)| {
+            let stops = match c.is_ascii() {
+                true => !c.is_ascii_graphic(),
+                false => !c.is_alphanumeric() || last.is_ascii_alphanumeric(),
+            };
+            last = c;
+            stops
+        })
+        .map_or(rest.len(), |(at, _)| at)
+}
+
 /// Where the next `http://` or `https://` at or after `from` starts, in
 /// any letter case, when no ASCII letter or digit comes right before it.
 fn scheme_at(text: &str, from: usize) -> Option<usize> {
@@ -97,12 +112,16 @@ fn scheme_at(text: &str, from: usize) -> Option<usize> {
 }
 
 /// `address` without the punctuation that ends the sentence around it. A
-/// `)` stays while the address holds the `(` it closes.
+/// closing bracket stays while the address holds the one it closes, as in
+/// `http://[::1]` or `/wiki/Rust_(programming_language)`.
 fn trimmed(mut address: &str) -> &str {
+    let unpaired = |a: &str, open, close| a.matches(close).count() > a.matches(open).count();
     while let Some(last) = address.chars().last() {
         let ends_sentence = match last {
-            ')' => address.matches(')').count() > address.matches('(').count(),
-            '.' | ',' | ';' | ':' | '!' | '?' | ']' | '}' | '>' | '\'' | '"' => true,
+            ')' => unpaired(address, '(', ')'),
+            ']' => unpaired(address, '[', ']'),
+            '}' => unpaired(address, '{', '}'),
+            '.' | ',' | ';' | ':' | '!' | '?' | '>' | '\'' | '"' => true,
             _ => false,
         };
         if !ends_sentence {
@@ -283,6 +302,72 @@ mod tests {
                 plain("看"),
                 link("https://b23.tv/AbC9", "https://b23.tv/AbC9"),
                 plain("好玩"),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_outside_ascii_stays_in_a_path_or_query_it_starts_a_part_of() {
+        for (text, url) in [
+            (
+                "https://zh.wikipedia.org/wiki/中文",
+                "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87",
+            ),
+            (
+                "https://www.baidu.com/s?wd=中文&ie=utf-8",
+                "https://www.baidu.com/s?wd=%E4%B8%AD%E6%96%87&ie=utf-8",
+            ),
+            (
+                "https://x.cn/a#第二节",
+                "https://x.cn/a#%E7%AC%AC%E4%BA%8C%E8%8A%82",
+            ),
+            ("https://例子.中国/", "https://xn--fsqu00a.xn--fiqs8s/"),
+        ] {
+            assert_eq!(runs(text), vec![link(text, url)], "{text}");
+        }
+        assert_eq!(
+            runs("看https://zh.wikipedia.org/wiki/中文。好"),
+            vec![
+                plain("看"),
+                link(
+                    "https://zh.wikipedia.org/wiki/中文",
+                    "https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87"
+                ),
+                plain("。好"),
+            ]
+        );
+        assert_eq!(
+            runs("https://x.cn/s?q=中文，再看"),
+            vec![
+                link(
+                    "https://x.cn/s?q=中文",
+                    "https://x.cn/s?q=%E4%B8%AD%E6%96%87"
+                ),
+                plain("，再看"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bracket_pair_the_address_holds_stays_in_it() {
+        assert_eq!(
+            runs("http://[::1]"),
+            vec![link("http://[::1]", "http://[::1]/")]
+        );
+        assert_eq!(
+            runs("看 http://[::1]:8080/a。"),
+            vec![
+                plain("看 "),
+                link("http://[::1]:8080/a", "http://[::1]:8080/a"),
+                plain("。"),
+            ]
+        );
+        assert_eq!(
+            runs("[https://x.cn/a]"),
+            vec![
+                plain("["),
+                link("https://x.cn/a", "https://x.cn/a"),
+                plain("]")
             ]
         );
     }
