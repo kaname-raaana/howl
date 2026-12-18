@@ -98,9 +98,11 @@ fn the_dock_follows_the_call_whatever_the_window_shows() {
     until(&mut app, "back in 杭州", |a| {
         a.screen().layout("id:call").unwrap().is_some()
     });
-    // The stage's signal says 杭州's latency.
+    // The dock's signal says 杭州's latency.
     until(&mut app, "杭州's latency", |a| {
-        nodes(a).iter().any(|n| n.name.starts_with("延迟"))
+        nodes(a)
+            .iter()
+            .any(|n| n.name.starts_with("网络详情，延迟"))
     });
 
     // 杭州's link drops: 立即重试 tries 杭州 at once, and never 上海.

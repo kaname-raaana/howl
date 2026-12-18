@@ -1,6 +1,6 @@
 //! The stage, the card's middle: the room of this user's channel on the
-//! server in view. Its header holds the channel's name, the signal while
-//! the call is here, and the chat panel's toggle. Under it the live
+//! server in view. Its header holds the channel's name and the chat
+//! panel's toggle. Under it the live
 //! pictures, then a card for each person. The call bar floats at its
 //! foot while the call is here; else 加入 takes its place, and the room
 //! is a preview the call has not come to. While this user is not on the
@@ -14,7 +14,7 @@ use howl_ui::core::Member;
 use howl_ui::live::{Shell, core};
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Mark, Signal};
+use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
@@ -24,8 +24,7 @@ use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, face_of, fluent, mark_slot, name_line, screen, signal_bars, sized_avatar,
-    stage_you_tag,
+    Typeset, face_of, fluent, mark_slot, name_line, screen, sized_avatar, stage_you_tag,
 };
 use crate::state::State;
 use crate::{call, chat, lobby, share, volume};
@@ -52,8 +51,8 @@ pub fn stage(state: State) -> impl IntoElement {
         .child(chat::toast(state))
 }
 
-/// The header: the channel's name, the signal while the call is here,
-/// and the chat toggle over a room; the window drags by it.
+/// The header: the channel's name, and the chat toggle over a room; the
+/// window drags by it.
 fn header(state: State) -> impl IntoElement {
     let room = move || state.live.room().is_some();
     let title = move || {
@@ -63,12 +62,6 @@ fn header(state: State) -> impl IntoElement {
         } else {
             channel
         }
-    };
-    let signal = move || {
-        state
-            .live
-            .server()
-            .map_or(Signal::Off, |s| Signal::of(&state.live.shown(s)))
     };
     view()
         .h(px(theme::CARD_HEADER))
@@ -88,14 +81,6 @@ fn header(state: State) -> impl IntoElement {
                 .role(AccessibilityRole::Header)
                 .test_id("stage-title"),
         )
-        .child(when(
-            move || state.call_here() && room(),
-            move || {
-                view()
-                    .test_id("signal")
-                    .child(signal_bars(signal, theme::ICON_MD, true))
-            },
-        ))
         .child(view().flex_1())
         // No chat before a room comes, nor a toggle for one.
         .child(when(room, move || chat_toggle(state)))

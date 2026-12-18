@@ -17,6 +17,13 @@ use nsh_core::prelude::*;
 
 use crate::parts::{Face, face};
 
+/// What the dock opens above itself; one at a time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DockPopover {
+    Inbox,
+    Network,
+}
+
 /// A page of the settings window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -35,8 +42,8 @@ pub struct State {
     /// it across launches. It shows only over a room: `Shell::chat_shown`.
     pub chat_open: Signal<bool>,
     pub picture_source: Signal<Option<Bounds<Points>>>,
-    /// The notifications popover over the dock is open.
-    pub inbox_open: Signal<bool>,
+    /// The popover open over the dock: the notifications or the network.
+    pub dock_popover: Signal<Option<DockPopover>>,
     /// The share a notification's 观看 asked for, until this user can
     /// watch it there or it ends.
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
@@ -171,7 +178,7 @@ impl State {
             live,
             guide: Guide::new(&dir, live),
             chat_open,
-            inbox_open: signal(false),
+            dock_popover: signal(None),
             watch_asked: signal(None),
             volume: signal(None),
             joining: signal(None),

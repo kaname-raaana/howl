@@ -17,7 +17,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
-use crate::controls::{Button, button, footer, segmented, setting_row, switch};
+use crate::controls::{Button, Segments, button, footer, segmented, setting_row, switch};
 use crate::parts::{Typeset, icon};
 use crate::state::State;
 
@@ -100,6 +100,7 @@ fn body(state: State, asked: Asked, choices: ShareChoices) -> impl IntoElement {
                     dynamic(move || {
                         let size = size();
                         segmented(
+                            Segments::Row,
                             strings::QUALITY,
                             share::qualities(size),
                             share::quality_label,
