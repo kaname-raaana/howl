@@ -36,12 +36,14 @@ impl Mark {
     /// `me` is this user's own state and the server `m` is on, when `m` is
     /// this user: the server's copy lags until it echoes. The microphone
     /// reaches at most the one server the core names, so on any other this
-    /// user is muted.
+    /// user is muted. Out of voice no one talks or hears there: no mark.
     pub fn of(m: &Member, me: Option<(&Settings, ServerKey)>) -> Mark {
         let (muted, sound_off) = me.map_or((m.muted, m.deafened), |(s, server)| {
             (s.talking_to != Some(server), s.sound_off)
         });
-        if m.silenced {
+        if !m.in_voice {
+            Mark::None
+        } else if m.silenced {
             Mark::Silenced
         } else if sound_off {
             Mark::SoundOff
@@ -1836,6 +1838,10 @@ mod tests {
         };
         let here = Some((&settings, ServerKey([1; 32])));
         assert_eq!(Mark::of(&m, here), Mark::Silenced);
+        // Out of voice there is no voice to mark.
+        m.in_voice = false;
+        assert_eq!(Mark::of(&m, here), Mark::None);
+        assert_eq!(Mark::of(&m, None), Mark::None);
         assert_eq!(
             spoken_member("m1", false, Mark::Silenced),
             "m1，已被管理员禁麦"
