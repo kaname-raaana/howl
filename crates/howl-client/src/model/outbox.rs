@@ -107,6 +107,16 @@ impl Unsent {
     }
 }
 
+/// The channels a session's lines may go to.
+#[derive(Clone, Copy)]
+pub(super) enum To {
+    /// Any the room has: the server puts each where it names.
+    Any,
+    /// Only where the server holds this user, as a server before wire
+    /// revision 3 puts each line there.
+    Here(ChannelId),
+}
+
 /// What a blob link's answer leaves for the model.
 pub(super) enum Landed {
     Nothing,
@@ -248,14 +258,14 @@ impl Outbox {
     }
 
     /// Sends what in the queue may go, and starts the uploads the rest
-    /// wait for. A line goes only to `here`, the channel it was written
-    /// for, which the user may have left meanwhile; there it fails, as
-    /// does a message whose blob the cache lost. Returns those, and the
-    /// avatars sent.
+    /// wait for. A line goes only to the channel it was written for, as
+    /// `to` allows: one it does not, which the user may have left or which
+    /// went meanwhile, fails, as does a message whose blob the cache lost.
+    /// Returns those, and the avatars sent.
     pub(super) fn flush(
         &mut self,
         key: ServerKey,
-        here: ChannelId,
+        to: To,
         chats: &Chats,
         room: &RoomState,
         cache: &Cache,
@@ -263,9 +273,12 @@ impl Outbox {
     ) -> (Unsent, Vec<Hash>) {
         let (mut unsent, mut go, mut waiting) = (Vec::new(), Vec::new(), false);
         for q in std::mem::take(&mut self.queue) {
-            let moved = match q.msg {
-                Queue::Line(id) => chats.find(id).is_none_or(|(c, _)| c != here),
-                Queue::Image(..) => false,
+            let moved = match (&q.msg, to) {
+                (Queue::Line(id), To::Here(here)) => chats.find(*id).is_none_or(|(c, _)| c != here),
+                (Queue::Line(id), To::Any) => {
+                    (chats.find(*id)).is_none_or(|(c, _)| room.channel(c).is_none())
+                }
+                (Queue::Image(..), _) => false,
             };
             if moved || q.left.iter().any(|h| !cache.has(*h)) {
                 unsent.push(q);
@@ -289,7 +302,7 @@ impl Outbox {
         for q in go {
             let msg = match q.msg {
                 Queue::Line(id) => {
-                    let Some((_, line)) = chats.find(id) else {
+                    let Some((channel, line)) = chats.find(id) else {
                         continue;
                     };
                     ClientMsg::Say {
@@ -298,7 +311,7 @@ impl Outbox {
                         mentions: line.mentions.clone(),
                         image: line.image,
                         file: line.file.clone(),
-                        channel: None,
+                        channel: Some(channel),
                     }
                 }
                 Queue::Image(setting, image) => {

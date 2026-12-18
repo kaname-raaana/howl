@@ -261,6 +261,7 @@ fn the_server_tells_its_name_and_who_is_admin() {
             users,
             server,
             version,
+            rev: WIRE_REV,
         },
     );
     assert_eq!(t.server(A).label, "杭州");

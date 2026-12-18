@@ -25,10 +25,12 @@ pub fn may_watch(room: &Room, sharer: UserId, share: &Sharing, decodes: bool) ->
 }
 
 /// Whether the badge on `m`'s row watches them when pressed: `may_watch`
-/// their share, which runs in this user's channel. Otherwise the badge
-/// only shows.
+/// their share, which runs in this user's channel, while this user is in
+/// its voice. Otherwise the badge only shows.
 pub fn can_watch(room: &Room, m: &Member, decodes: bool) -> bool {
-    let here = scene::me(room).map(|me| me.channel);
+    let here = scene::me(room)
+        .filter(|me| me.in_voice)
+        .map(|me| me.channel);
     (m.sharing.as_ref())
         .is_some_and(|s| Some(s.channel) == here && may_watch(room, m.id, s, decodes))
 }
@@ -121,8 +123,8 @@ pub fn starts(can: CanShare) -> bool {
 /// device that `starts` a share (`None` until that is known): 停止共享
 /// from the moment the user shares anywhere, before the server answers,
 /// as one share at a time is all the core keeps; else 共享屏幕 while the
-/// call is online, on a device that can share, unless the room says this
-/// user's channel takes no more shares.
+/// call is online and this user in its voice, on a device that can share,
+/// unless the room says this user's channel takes no more shares.
 pub fn share_button(
     servers: &[Server],
     call: Option<&Server>,
@@ -135,7 +137,7 @@ pub fn share_button(
     let Some(room) = online.and_then(|s| s.room.as_ref()) else {
         return ShareButton::Off;
     };
-    if scene::me(room).is_none() {
+    if !scene::in_voice(room) {
         return ShareButton::Off;
     }
     match starts {

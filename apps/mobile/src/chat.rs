@@ -734,6 +734,8 @@ mod tests {
                 open: false,
                 members: Vec::new(),
                 going: None,
+                viewing: None,
+                presence: true,
                 rights: Default::default(),
                 notice: None,
                 share: None,

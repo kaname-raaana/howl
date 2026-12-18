@@ -190,11 +190,12 @@ async fn run(dial: Dial, queues: Queues, video: Arc<dyn Video>, tell: impl Fn(Fr
                 rules,
             } = welcome;
             let (relay_bitrate, relay_ceiling) = (server.relay_bitrate, server.relay_ceiling);
-            let version = link.peer().version;
+            let (version, rev) = (link.peer().version, link.rev());
             tell(FromLink::Event(Box::new(LinkEvent::Welcome {
                 users,
                 server,
                 version,
+                rev,
             })));
             let mut plane = Plane::new(relay, video);
             plane.set_relay(relay_bitrate, relay_ceiling);

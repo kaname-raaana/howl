@@ -23,8 +23,15 @@ define_flows! {
     SERVER_SWITCH = "server_switch",
     /// No server yet: the name and the server, then the first room.
     FIRST_LAUNCH = "first_launch",
-    /// 离开 disconnects; 加入 comes back.
+    /// 断开连接 in the server menu disconnects; 加入 comes back.
     LEAVE = "leave",
+    /// 离开语音 leaves the voice and stays connected: the chat reads and
+    /// takes messages, a channel opened shows its chat, and the user shows
+    /// under 不在语音. 加入语音 brings the voice back in the channel shown.
+    VOICE_OFF = "voice_off",
+    /// 在线, 暂离 or 请勿打扰, and 状态文字: others see the dot and the text,
+    /// and 请勿打扰 shows no message notifications on this device.
+    STATUS = "status",
     /// 按键说话: the mode, then talking while the key or the button is held.
     PUSH_TO_TALK = "push_to_talk",
     /// Join a members-only server with an invite link, and see refusal copy.

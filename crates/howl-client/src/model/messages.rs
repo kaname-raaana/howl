@@ -192,6 +192,11 @@ impl Messages {
         (self.viewing.or(going)).or_else(|| room.map(RoomState::here))
     }
 
+    /// The channel whose chat the user chose to see; `None` follows them.
+    pub(super) fn viewing(&self) -> Option<ChannelId> {
+        self.viewing
+    }
+
     pub(super) fn open_viewed(&mut self, going: Option<ChannelId>, room: Option<&RoomState>) {
         let open = self.viewed(going, room);
         self.chats.open(open);
@@ -297,23 +302,29 @@ impl Messages {
     }
 
     /// Sends a failed message again, in the channel it was written for,
-    /// if the user is there and its file fits `max`, as the room's
-    /// `max_file` gives. Returns whether it went to the outbox; a file
-    /// over `max` stays failed.
+    /// if the room has it, on a server before wire revision 3 only while
+    /// the user is there, and if its file fits the room's `max_file`.
+    /// Returns whether it went to the outbox; a file too large stays
+    /// failed.
     pub(super) fn resend(
         &mut self,
         key: ServerKey,
         id: i64,
-        max: usize,
+        room: &RoomState,
         s: &mut Session,
         fx: &mut Fx,
     ) -> Result<bool, NotSent> {
         let Some((channel, line)) = self.chats.find(id) else {
             return Ok(false);
         };
-        if line.delivery != Delivery::Failed || s.presence.channel() != channel {
+        let there = match room.presence() {
+            true => room.channel(channel).is_some(),
+            false => s.presence.channel() == channel,
+        };
+        if line.delivery != Delivery::Failed || !there {
             return Ok(false);
         }
+        let max = room.max_file;
         if let Some(file) = &line.file {
             file_fits(file.size.into(), max)?;
         }

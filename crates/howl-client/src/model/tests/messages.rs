@@ -18,7 +18,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
         [Out::Send(
             A,
             ClientMsg::Say {
-                channel: None,
+                channel: Some(LOBBY),
                 say_id: ANY,
                 text: "@user 2 hi".into(),
                 mentions: vec![bob],
@@ -223,7 +223,7 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
     let (kept, out) = t.say("one");
     let first = echo(&out, 5);
     let say = ClientMsg::Say {
-        channel: None,
+        channel: Some(LOBBY),
         say_id: ANY,
         text: "one".into(),
         mentions: Vec::new(),
@@ -633,16 +633,18 @@ fn what_came_while_the_link_was_down_is_news() {
 }
 
 /// A failed message goes again in its channel and takes the server's copy.
+/// A server before wire revision 3 puts it where it holds the user, so
+/// there it goes only while the user is in its channel.
 #[test]
 fn a_failed_message_is_resent_in_its_channel_only() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     t.say("again");
     let id = t.chat(A).unwrap().messages[0].id;
     assert_eq!(t.resend(id), [], "offline");
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
-    t.welcome(A, link, &["Lobby", "Side"]);
+    t.welcome_at(A, link, &["Lobby", "Side"], 2);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
@@ -662,7 +664,7 @@ fn a_failed_message_is_resent_in_its_channel_only() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
-            channel: None,
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "again".into(),
             mentions: Vec::new(),
@@ -757,13 +759,14 @@ fn trimming_keeps_a_message_still_sending() {
     assert_eq!((said.len(), &said[499]), (500, &s("mine", Delivery::Sent)));
 }
 
-/// A message goes only to the channel it names, and only once the server
-/// has the user there: while a move is on its way, the server would put
-/// it in the channel the user is leaving or the one not yet entered.
+/// On a server before wire revision 3, a message goes only to the channel
+/// it names, and only once the server has the user there: while a move is
+/// on its way, the server would put it in the channel the user is leaving
+/// or the one not yet entered.
 #[test]
 fn a_message_said_while_a_move_is_on_its_way_is_refused() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
@@ -865,7 +868,7 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
-            channel: None,
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "keep".into(),
             mentions: Vec::new(),
@@ -1067,7 +1070,7 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
     assert!(masked(t.say("still online").1).contains(&Out::Send(
         A,
         ClientMsg::Say {
-            channel: None,
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "still online".into(),
             mentions: Vec::new(),

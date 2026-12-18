@@ -274,6 +274,7 @@ impl Entry {
         users: Vec<User>,
         server: ServerInfo,
         version: Version,
+        rev: u16,
         voices: &mut Voices,
         now: Instant,
         fx: &mut Fx,
@@ -307,7 +308,12 @@ impl Entry {
         let title = server.name.clone();
         let room = self
             .room
-            .insert(RoomState::new(me, version, server, members));
+            .insert(RoomState::new(me, version, rev, server, members));
+        // A server that knows no voice apart from being online holds the
+        // user in it.
+        if !room.presence() {
+            self.voice = true;
+        }
         // The login used the token this dial carried. One saved after
         // this dial started is used in the session, and stays until the
         // next login or the promotion.
@@ -358,6 +364,8 @@ impl Entry {
         let key = self.saved.key;
         self.leave(conn, fx);
         self.room = None;
+        // The next session the user starts starts in voice.
+        self.voice = true;
         self.messages.end();
         self.asked.end(key, fx);
         self.later = None;
@@ -457,8 +465,12 @@ impl Entry {
         }
     }
 
-    /// Whether the server holds a call: online, or on its way back.
+    /// Whether the server holds a call: online in voice, or on its way
+    /// back.
     pub(super) fn in_call(&self) -> bool {
+        if !self.voice {
+            return false;
+        }
         match self.conn {
             Conn::Online(_) => true,
             Conn::Waiting { .. } | Conn::Dialing { .. } => {
