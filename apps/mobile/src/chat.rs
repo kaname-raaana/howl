@@ -406,7 +406,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                             .child(when(
                                 move || !text().is_empty(),
                                 move || {
-                                    said_text(move || row.with(|(_, m)| scene::mention_runs(m)))
+                                    said_text(move || row.with(|(_, m)| scene::text_runs(m)))
                                         .text_size(px(l.body))
                                         .line_height(px(l.body_line))
                                         .text_color(move || colors().text_body)
@@ -454,10 +454,10 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         )
 }
 
-/// A message's text, each mention bold on its own fill, as
-/// `scene::mention_runs` cuts it.
+/// A message's text, each mention bold on its own fill and each link
+/// underlined, as `scene::text_runs` cuts it.
 fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
-    howl_ui::widgets::mention_spans(
+    howl_ui::widgets::text_spans(
         runs,
         weight(PHONE.semibold),
         PHONE.radius_tag,

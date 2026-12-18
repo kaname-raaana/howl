@@ -7084,6 +7084,34 @@ fn a_mention_in_the_chat_is_marked() {
     });
 }
 
+/// A web address in the chat reads as a link and a tap opens it in the
+/// browser; the words around it stay plain.
+#[test]
+fn a_web_address_in_the_chat_is_a_link_that_opens() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        until(&mut app, "阿岚", |a| named(a, "阿岚").is_some());
+        open_chat(&mut app);
+        lan.say_to("林舟", "房间 https://b23.tv/AbC9，快来");
+        until(&mut app, "the message", |a| {
+            nodes(a)
+                .iter()
+                .any(|n| n.name.ends_with("：房间 https://b23.tv/AbC9，快来"))
+        });
+        let address = app.screen().span_style("text:https://b23.tv/AbC9").unwrap();
+        let plain = app.screen().span_style("text:，快来").unwrap();
+        assert!(address.decoration.underline, "{os:?}: underlined");
+        assert!(!plain.decoration.underline, "{os:?}: the rest is plain");
+        assert_ne!(address.color, plain.color, "{os:?}: in its own color");
+        app.press("text:https://b23.tv/AbC9").unwrap();
+        until(&mut app, "the browser", |a| {
+            a.screen().opened_urls() == ["https://b23.tv/AbC9"]
+        });
+    });
+}
+
 /// The root: the rail with a mark per saved server, the one in view
 /// selected and the call's marked; the dock with this user's name, where
 /// the call is, and the bell, which open 我 and 通知 and come back.

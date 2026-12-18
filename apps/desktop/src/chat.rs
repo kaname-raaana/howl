@@ -383,7 +383,7 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                                         }
                                     })
                                     .child(
-                                        said_text(move || scene::mention_runs(&get()))
+                                        said_text(move || scene::text_runs(&get()))
                                             .font(theme::FONT_MESSAGE_BODY)
                                             .text_color(move || {
                                                 if mention() {
@@ -976,10 +976,10 @@ fn invite_copied(state: State) -> bool {
         .is_some_and(|(key, until)| key == shown && state.live.now.get() < until)
 }
 
-/// A message's text, each mention bold on its own fill, as
-/// `scene::mention_runs` cuts it for the phone too.
+/// A message's text, each mention bold on its own fill and each link
+/// underlined, as `scene::text_runs` cuts it for the phone too.
 fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
-    howl_ui::widgets::mention_spans(
+    howl_ui::widgets::text_spans(
         runs,
         theme::weight(theme::WEIGHT_STRONG),
         theme::RADIUS_MENTION,

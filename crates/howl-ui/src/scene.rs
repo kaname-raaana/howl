@@ -14,8 +14,10 @@ use pinyin::ToPinyin;
 use crate::language::Word;
 use crate::{strings, theme};
 
+mod runs;
 mod talk;
 mod voice;
+pub use runs::*;
 pub use talk::*;
 pub use voice::*;
 
@@ -1593,32 +1595,6 @@ pub fn message_words(m: &Message) -> String {
     }
 }
 
-/// A run of a message's text, and whether it is a mention.
-pub type TextRun = (String, bool);
-
-/// The text of `m` cut into runs, each mention the core marks one of its
-/// own, so every app marks it alike. A name two members share is one run.
-pub fn mention_runs(m: &Message) -> Vec<TextRun> {
-    let text = m.text.as_str();
-    let mut runs = Vec::new();
-    let mut at = 0;
-    for mention in &m.mentions {
-        let start = usize::from(mention.start);
-        if start < at || mention.span(text).is_none() {
-            continue;
-        }
-        if start > at {
-            runs.push((text[at..start].to_owned(), false));
-        }
-        at = usize::from(mention.end);
-        runs.push((text[start..at].to_owned(), true));
-    }
-    if at < text.len() {
-        runs.push((text[at..].to_owned(), false));
-    }
-    runs
-}
-
 #[cfg(test)]
 mod tests {
     use howl_client::UserId;
@@ -1799,35 +1775,6 @@ mod tests {
 
     fn server(status: Status, room: Option<Room>) -> Server {
         fixture::server(howl_client::ServerKey([0; 32]), status, room)
-    }
-
-    #[test]
-    fn the_mentions_the_core_marks_are_runs_of_their_own() {
-        let at = |user: u8, start, end| howl_client::Mention {
-            user: UserId([user; 32]),
-            start,
-            end,
-        };
-        let said = |text: &str, mentions| Message {
-            text: text.into(),
-            mentions,
-            ..fixture::message(1, 2)
-        };
-        let run = |t: &str, m| (t.to_owned(), m);
-        assert_eq!(
-            mention_runs(&said("@林舟 八点半见", vec![at(1, 0, 7)])),
-            vec![run("@林舟", true), run(" 八点半见", false)]
-        );
-        // The name as written stays, whatever the member is called now.
-        assert_eq!(
-            mention_runs(&said("问@阿岚和@阿岚", vec![at(2, 3, 10), at(3, 3, 10)])),
-            vec![run("问", false), run("@阿岚", true), run("和@阿岚", false)]
-        );
-        assert_eq!(
-            mention_runs(&said("@林舟", vec![])),
-            vec![run("@林舟", false)]
-        );
-        assert_eq!(mention_runs(&said("", vec![])), Vec::<TextRun>::new());
     }
 
     #[test]
