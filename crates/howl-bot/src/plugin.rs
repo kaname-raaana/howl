@@ -1,9 +1,10 @@
 //! One run of the plugin's program: a task writes its stdin from a
 //! bounded queue, one reads its stdout into actions, one passes its
-//! stderr on to the runner's, and one waits for it to end. The runner
-//! never waits on them. Only the stdout reader waits on the runner, which
-//! takes an action when it can send one: so a plugin that writes faster
-//! than the server reads waits on its own stdout, and no action is lost.
+//! stderr on to the runner's, and one waits for it to end, or kills it
+//! once its stdin takes no more. The runner never waits on them. Only the
+//! stdout reader waits on the runner, which takes an action when it can
+//! send one: so a plugin that writes faster than the server reads waits
+//! on its own stdout, and no action is lost.
 
 use std::io;
 use std::path::Path;
@@ -46,7 +47,8 @@ pub enum Push {
     Queued,
     /// The plugin left `QUEUE` lines unread.
     Full,
-    /// The program has ended, and its exit is on the way.
+    /// The program has ended or closed its stdin, and its exit is on the
+    /// way.
     Ended,
 }
 
@@ -75,7 +77,10 @@ impl Plugin {
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let stderr = BufReader::new(child.stderr.take().unwrap());
         let (lines, mut queued) = mpsc::channel::<String>(QUEUE);
+        // Dropped when the writer ends, so the waiter learns of it.
+        let (writing, stdin_gone) = oneshot::channel::<()>();
         tasks.spawn(async move {
+            let _writing = writing;
             while let Some(mut line) = queued.recv().await {
                 if trace {
                     eprintln!("-> {line}");
@@ -107,6 +112,15 @@ impl Plugin {
                     let _ = child.kill().await;
                     "killed".into()
                 }
+                // A plugin that closed its stdin and runs on would never
+                // hear another event.
+                _ = stdin_gone => match child.try_wait() {
+                    Ok(Some(s)) => s.to_string(),
+                    _ => {
+                        let _ = child.kill().await;
+                        "it closed its stdin, so the runner killed it".into()
+                    }
+                },
             };
             let _ = exits.send((run, why));
         });

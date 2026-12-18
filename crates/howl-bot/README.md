@@ -132,6 +132,7 @@ A line that is not JSON, or an action of a known `t` that the server would refus
 
 1. **Crash.** When the plugin ends, the runner starts it again after 1 s, then 2 s, 4 s, and so on up to 60 s. A run that lasts 60 s resets the wait to 1 s. The bot stays online meanwhile. Events meanwhile are lost: the new run gets `hello`.
 2. **Hang.** The runner holds at most 256 lines that the plugin has not read. At the next line it kills the plugin and starts it again as after a crash.
+   A plugin that closes its stdin and keeps running is killed and started again the same way.
 3. **Flood.** The runner sends at most one action every 100 ms and one `move` every 2.5 s, within what the server reads. It drops no action: it reads the plugin's stdout only as fast as it sends, so a plugin that writes faster waits on its own stdout.
 4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered, and the server stores a `say` once. Events from while the link was down are lost: the next `hello` holds the state.
 5. **Disabled.** An admin disabled the extension: the runner tries again every 60 s.

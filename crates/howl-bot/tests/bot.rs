@@ -270,6 +270,19 @@ async fn a_plugin_that_stops_reading_is_killed_and_restarted() {
 }
 
 #[tokio::test]
+async fn a_plugin_that_closes_its_stdin_is_restarted() {
+    let scopes = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_READ.0 | Scopes::CHAT_WRITE.0);
+    let mut w = World::new("closed", scopes, 1);
+    let mut ann = w.member("阿青").await;
+    let runner = w.run("tests/plugins/closed", None);
+    assert_eq!(until(&mut ann, "up", bot_says(w.bot)).await, "up");
+    // The runner fails to write this to the plugin, which still runs.
+    ann.say("anyone there?", Vec::new()).await.unwrap();
+    assert_eq!(until(&mut ann, "up again", bot_says(w.bot)).await, "up");
+    runner.abort();
+}
+
+#[tokio::test]
 async fn a_flood_loses_no_line_and_others_are_still_served() {
     let mut w = World::new("flood", DICE, 2);
     let mut ann = w.member("阿青").await;
