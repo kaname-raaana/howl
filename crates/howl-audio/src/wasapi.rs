@@ -15,8 +15,8 @@ use windows::Win32::Media::Audio::{
     AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS, AudioCategory_Other, AudioClientProperties,
     DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient2,
     IAudioClientDuckingControl, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, WAVEFORMATEX, eCapture,
-    eCommunications, eRender,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+    PKEY_AudioEndpoint_FormFactor, Speakers, WAVEFORMATEX, eCapture, eCommunications, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -324,6 +324,7 @@ impl Drop for Devices {
 struct Endpoint {
     id: String,
     name: String,
+    loudspeaker: bool,
 }
 
 /// The active endpoints and the default communications devices at one
@@ -367,6 +368,7 @@ impl Look {
                     Some(Endpoint {
                         id: id(&device)?,
                         name: name(&device)?,
+                        loudspeaker: flow == eRender && speakers(&device),
                     })
                 })
                 .collect();
@@ -385,6 +387,7 @@ impl Look {
             uid: endpoint.id.clone(),
             name: DeviceName::Given(endpoint.name.clone()),
             default: default.as_ref() == Some(&endpoint.id),
+            loudspeaker: endpoint.loudspeaker,
         };
         all.iter().map(device).collect()
     }
@@ -437,6 +440,24 @@ unsafe fn name(device: &IMMDevice) -> Option<String> {
         BSTR::try_from(&value)
             .ok()
             .map(|name| name.display().to_string())
+    }
+}
+
+/// Whether the endpoint's form factor is speakers: a laptop's own, or
+/// speakers wired to its jack, both of which its microphone hears. Some
+/// drivers give the headphone jack and the built-in speaker one endpoint
+/// of this form, so headphones there count as speakers too.
+///
+/// # Safety
+///
+/// COM is initialized on this thread.
+unsafe fn speakers(device: &IMMDevice) -> bool {
+    // SAFETY: the caller vouches for COM, and the key outlives the call.
+    unsafe {
+        let form = device
+            .OpenPropertyStore(STGM_READ)
+            .and_then(|store| store.GetValue(&PKEY_AudioEndpoint_FormFactor));
+        form.is_ok_and(|value| u32::try_from(&value).is_ok_and(|f| f as i32 == Speakers.0))
     }
 }
 
@@ -831,6 +852,7 @@ mod tests {
         Endpoint {
             id: id.into(),
             name: id.into(),
+            loudspeaker: false,
         }
     }
 
@@ -849,6 +871,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default,
+            loudspeaker: false,
         }
     }
 

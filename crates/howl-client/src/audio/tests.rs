@@ -68,6 +68,7 @@ fn dev(uid: &str, name: &str, default: bool) -> Device {
         uid: uid.into(),
         name: crate::DeviceName::Given(name.into()),
         default,
+        loudspeaker: false,
     }
 }
 

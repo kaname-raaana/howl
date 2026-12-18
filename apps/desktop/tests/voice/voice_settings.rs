@@ -72,6 +72,7 @@ fn dev(uid: &str, name: &str, default: bool) -> AudioDevice {
         uid: uid.into(),
         name: howl_ui::core::DeviceName::Given(name.into()),
         default,
+        loudspeaker: false,
     }
 }
 

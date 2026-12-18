@@ -316,6 +316,7 @@ fn device(uid: &str, default: bool) -> AudioDevice {
         uid: uid.into(),
         name: howl_client::DeviceName::Given(uid.into()),
         default,
+        loudspeaker: false,
     }
 }
 

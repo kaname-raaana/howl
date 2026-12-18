@@ -6516,6 +6516,7 @@ fn the_open_audio_panel_fits_inside_the_call_bar() {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default: true,
+            loudspeaker: false,
         };
         for (inputs, outputs, rows) in [
             (vec![port("mic")], vec![port("speaker")], 2),
@@ -7044,6 +7045,7 @@ fn a_device_menu_follows_the_system() {
         uid: uid.into(),
         name: howl_client::DeviceName::Given(name.into()),
         default,
+        loudspeaker: false,
     };
     system.say(AudioEvent::Devices {
         inputs: Vec::new(),

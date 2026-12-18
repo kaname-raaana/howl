@@ -10,9 +10,10 @@ use std::{array, iter, mem};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::agc::Agc;
+use crate::loopback::Loopback;
 use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::{
-    Cue, DEFAULT_BITRATE, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
+    Cue, DEFAULT_BITRATE, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
     SAMPLE_RATE, Track, Vad,
 };
 
@@ -136,6 +137,8 @@ struct Shared {
     threshold: AtomicI8,
     /// A meter reads the microphone, so it is rated while muted too.
     metering: AtomicBool,
+    /// 试音: the output plays the microphone's frames as they would go out.
+    loopback: AtomicBool,
     /// `MicLevel::db` and `open`, which the audio thread stores every
     /// other frame, 25 times a second.
     level: AtomicI8,
@@ -174,6 +177,7 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         talk: AtomicU8::new(BY_VOICE),
         threshold: AtomicI8::new(AUTO),
         metering: AtomicBool::new(false),
+        loopback: AtomicBool::new(false),
         level: AtomicI8::new(LEVEL_FLOOR),
         open: AtomicBool::new(false),
         capture: Boundary::default(),
@@ -190,6 +194,9 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         vad: Vad::new(),
         agc: Agc::new(),
         leveled: false,
+        looping: false,
+        decoder: Decoder::new()?,
+        heard: Loopback::new(),
         captured: [0.0; FRAME],
         filled: 0,
         skipped_samples: 0,
@@ -243,6 +250,11 @@ pub struct Media {
     agc: Agc,
     /// `Mic::leveled` of the samples in `captured`.
     leveled: bool,
+    /// `Shared::loopback` as of this call.
+    looping: bool,
+    /// Decodes what `encoder` made, so 试音 plays the codec's sound too.
+    decoder: Decoder,
+    heard: Loopback,
     captured: [f32; FRAME],
     filled: usize,
     /// Remainder samples skipped while muted or stalled, so `frame` advances
@@ -331,6 +343,12 @@ impl Media {
         let muted = self.shared.muted.load(Acquire);
         let playback_epoch = self.shared.playback_epoch.load(Acquire);
         let deafened = self.shared.deafened.load(Relaxed);
+        let looping = self.shared.loopback.load(Relaxed);
+        if looping != self.looping {
+            self.looping = looping;
+            self.heard.clear();
+            self.decoder.reset();
+        }
         let asked = self.shared.cue.swap(0, Acquire);
         if asked != 0 {
             self.start_cue(asked);
@@ -376,7 +394,7 @@ impl Media {
         // Each mute and the overflow crossed the boundary, so nothing is
         // left to reset when capture resumes.
         let metering = self.shared.metering.load(Relaxed);
-        if (muted && !metering) || (self.stalled && self.outbox.is_full()) {
+        if (muted && !metering && !looping) || (self.stalled && self.outbox.is_full()) {
             self.skip_input(input.len());
         } else {
             self.stalled = false;
@@ -402,6 +420,7 @@ impl Media {
         }
 
         let len = output.len() as u64;
+        self.heard.begin(output.len());
         for sample in output {
             if self.cursor == FRAME {
                 self.tick();
@@ -412,9 +431,11 @@ impl Media {
                 self.mixed[self.cursor]
             };
             // A cue adds to the voice before the limit, so a loud voice
-            // with a cue over it turns down rather than clips.
+            // with a cue over it turns down rather than clips. The user's
+            // own voice plays deafened too: they asked for it.
             let cue = self.next_cue();
-            *sample = self.mixer.limit(voice + cue);
+            let own = self.heard.next();
+            *sample = self.mixer.limit(voice + cue + own);
             self.cursor += 1;
         }
         // Only once it is played: the Port frees a track by this clock.
@@ -482,6 +503,7 @@ impl Media {
         }
         self.captured.fill(0.0);
         self.encoder.reset();
+        self.decoder.reset();
         self.denoiser.reset();
         self.vad.reset();
         self.gate.close();
@@ -497,8 +519,8 @@ impl Media {
         self.frame = self.frame.wrapping_add(frames as u32);
     }
 
-    /// Rates the frame and, `sending`, encodes it: muted, only a meter
-    /// reads it.
+    /// Rates the frame and, `sending` or looping, encodes it: muted, only a
+    /// meter or 试音 reads it.
     fn send(&mut self, sending: bool) {
         let mut clean = self.captured;
         // Rated also when the frame goes out as captured: the rating decides
@@ -507,7 +529,7 @@ impl Media {
         let level = level(&clean);
         let talk = self.talk(voice, level);
         self.show(level, talk);
-        if !sending {
+        if !sending && !self.looping {
             self.frame = self.frame.wrapping_add(1);
             return;
         }
@@ -532,7 +554,11 @@ impl Media {
             len: 0,
             data: [0; MAX_PACKET],
         };
-        if let Ok(len) = self.encoder.encode(&pcm, &mut packet.data) {
+        let encoded = self.encoder.encode(&pcm, &mut packet.data);
+        if self.looping {
+            self.hear(encoded.as_ref().ok().map(|&len| &packet.data[..len]), talk);
+        }
+        if let (true, Ok(len)) = (sending, encoded) {
             packet.len = len;
             if self.outbox.push(packet).is_err() {
                 // Outbox overflow: the network side stalled. Crossing the
@@ -545,6 +571,22 @@ impl Media {
             }
         }
         self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// Hands 试音 the frame as a receiver would play it, or silence where
+    /// the voice gate holds it. The pre-roll the gate then lets go is not
+    /// played: it would add 80 ms to all that follows.
+    fn hear(&mut self, packet: Option<&[u8]>, talk: Talk) {
+        let mut frame = [0.0; FRAME];
+        // Every frame, so the decoder follows the encoder.
+        let decoded = match packet {
+            Some(packet) => self.decoder.decode(packet, &mut frame),
+            None => self.decoder.conceal(&mut frame),
+        };
+        if decoded.is_err() || talk == Talk::Voice(Step::Hold) {
+            frame.fill(0.0);
+        }
+        self.heard.push(&frame);
     }
 
     /// Every other frame, so a meter's reader gets 25 a second.
@@ -923,6 +965,17 @@ impl Port {
             self.shared.level.store(LEVEL_FLOOR, Relaxed);
             self.shared.open.store(false, Relaxed);
         }
+    }
+
+    /// 试音: while on, the output plays each frame of the microphone as a
+    /// receiver would, after the voice gate, noise suppression, AGC and
+    /// Opus, muted too, behind by the frame it waits for, up to a frame of
+    /// lead (`Loopback`) and the codec's delay. A frame the voice gate
+    /// holds plays as silence; one in the key mode plays as if the key were
+    /// down. It sends nothing the microphone would not send anyway. Off at
+    /// first.
+    pub fn set_loopback(&self, on: bool) {
+        self.shared.loopback.store(on, Relaxed);
     }
 
     /// The microphone as of the frames the audio thread rated last: those

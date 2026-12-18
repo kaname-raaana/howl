@@ -118,7 +118,13 @@ pub(crate) fn outputs(inputs: &[Port], routed: &[Port], receiver: bool) -> Vec<D
     for (uid, name) in ports {
         if devices.iter().all(|device| device.uid != uid) {
             let default = default.as_ref() == Some(&uid);
-            devices.push(Device { uid, name, default });
+            let loudspeaker = name == DeviceName::Kind(DeviceKind::Speaker);
+            devices.push(Device {
+                uid,
+                name,
+                default,
+                loudspeaker,
+            });
         }
     }
     devices
@@ -129,6 +135,7 @@ pub(crate) fn routed_output(output: &Port, inputs: &[Port]) -> Device {
     let (uid, name) = item(output, inputs);
     Device {
         uid,
+        loudspeaker: name == DeviceName::Kind(DeviceKind::Speaker),
         name,
         default: true,
     }

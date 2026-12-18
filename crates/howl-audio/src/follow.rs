@@ -123,19 +123,24 @@ impl<P: Platform> Follower<P> {
     /// first `look` emits `Failed` with no `Devices`), and moves the
     /// callback to a unit on the devices the Choice resolves to now.
     fn step(&mut self, mut choice: Choice, mut chosen: bool) {
-        let opened = loop {
+        let switched = loop {
             let plan = self.platform.look().and_then(|look| {
                 self.report(&look);
                 let same = self.cancel_echo == choice.cancel_echo;
                 P::plan(&look, &choice, self.unit.as_ref().filter(|_| same))
             });
             break match plan {
+                // What the system says of a device that keeps running can
+                // change, as an output's loudspeaker does on a Mac whose
+                // jack takes headphones: that is news as a switch is.
                 Ok(Plan::Keep(input, output)) => {
+                    let mut changed = false;
                     if let Some(unit) = &mut self.unit {
                         let (running_input, running_output) = P::devices(unit);
+                        changed = (&*running_input, &*running_output) != (&input, &output);
                         (*running_input, *running_output) = (input, output);
                     }
-                    Ok(false)
+                    Ok(changed)
                 }
                 Ok(Plan::Open(input, output)) => {
                     self.unit = None;
@@ -175,10 +180,10 @@ impl<P: Platform> Follower<P> {
         if self.unit.is_none() {
             self.turn = None;
         }
-        match opened {
-            Ok(opened) => {
+        match switched {
+            Ok(switched) => {
                 self.report.clear_failed();
-                if let (true, Some(unit)) = (opened || chosen, &mut self.unit) {
+                if let (true, Some(unit)) = (switched || chosen, &mut self.unit) {
                     let (input, output) = P::devices(unit);
                     self.report.emit(DeviceEvent::Switched {
                         input: input.clone(),
@@ -256,6 +261,7 @@ mod tests {
             uid: uid.into(),
             name: crate::DeviceName::Given(uid.into()),
             default,
+            loudspeaker: false,
         }
     }
 
@@ -689,6 +695,28 @@ mod tests {
         assert_eq!(
             recv(&events),
             switched_to(device("mic", false), device("speaker", true))
+        );
+        drop(handle);
+    }
+
+    /// A running output that becomes the loudspeaker, as a Mac's jack
+    /// does when headphones come out, is reported with no choice made.
+    #[test]
+    fn a_kept_output_that_becomes_the_loudspeaker_is_reported() {
+        let _turn = lock(&TESTS);
+        let look = Arc::new(Mutex::new(FakeLook::all()));
+        let look_f = Arc::clone(&look);
+        let (handle, events) = open_fake(Choice::default(), move || Ok(lock(&look_f).clone()), plain);
+        assert_eq!(recv(&events), FakeLook::all().listed());
+        assert_eq!(recv(&events), on_mic());
+        let mut speaker = FakeLook::all();
+        speaker.outputs[0].loudspeaker = true;
+        *lock(&look) = speaker.clone();
+        handle.changed();
+        assert_eq!(recv(&events), speaker.listed());
+        assert_eq!(
+            recv(&events),
+            switched_to(device("mic", true), speaker.outputs[0].clone())
         );
         drop(handle);
     }

@@ -10,8 +10,9 @@ use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
     AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyScope,
     AudioObjectPropertySelector, kAudioAggregateDevicePropertyActiveSubDeviceList,
-    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
-    kAudioDeviceTransportTypeAggregate, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams,
+    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeAggregate,
+    kAudioDeviceTransportTypeBuiltIn, kAudioHardwarePropertyDefaultInputDevice,
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
@@ -175,6 +176,9 @@ struct Info {
     name: String,
     inputs: bool,
     outputs: bool,
+    /// The Mac's own speaker plays it: a built-in output whose data source
+    /// is the internal speaker, not the headphone jack.
+    loudspeaker: bool,
     /// For an aggregate, its devices in CoreAudio's order; VPIO takes none
     /// of them whole.
     aggregate: Option<Vec<AudioObjectID>>,
@@ -194,6 +198,7 @@ impl Info {
             uid: self.uid.clone(),
             name: DeviceName::Given(self.name.clone()),
             default: default == Some(self.id),
+            loudspeaker: self.loudspeaker,
         }
     }
 }
@@ -382,9 +387,13 @@ fn snapshot() -> Result<Vec<Info>, DeviceError> {
             let streams = |scope| list(id, kAudioDevicePropertyStreams, scope).ok();
             // SAFETY: the transport type is a UInt32.
             let transport = unsafe { read(id, kAudioDevicePropertyTransportType, global, 0u32) };
-            let aggregate = (transport? == kAudioDeviceTransportTypeAggregate)
+            let transport = transport?;
+            let aggregate = (transport == kAudioDeviceTransportTypeAggregate)
                 .then(|| list(id, kAudioAggregateDevicePropertyActiveSubDeviceList, global).ok())
                 .map(Option::unwrap_or_default);
+            let outputs = !streams(kAudioObjectPropertyScopeOutput)?.is_empty();
+            let loudspeaker =
+                outputs && transport == kAudioDeviceTransportTypeBuiltIn && internal_speaker(id);
             Some(Info {
                 id,
                 uid: text(id, kAudioDevicePropertyDeviceUID)?,
@@ -392,12 +401,38 @@ fn snapshot() -> Result<Vec<Info>, DeviceError> {
                 inputs: streams(kAudioObjectPropertyScopeInput)?
                     .into_iter()
                     .any(|stream| echoes.real(id, stream)),
-                outputs: !streams(kAudioObjectPropertyScopeOutput)?.is_empty(),
+                outputs,
+                loudspeaker,
                 aggregate,
             })
         })
         .collect())
 }
+/// The data source CoreAudio gives the internal speaker of a built-in
+/// output; the headphone jack's is 'hdpn'. Intel Macs switch one device
+/// between the two, so a change of it wakes the followers too.
+const INTERNAL_SPEAKER: u32 = u32::from_be_bytes(*b"ispk");
+
+fn internal_speaker(id: AudioObjectID) -> bool {
+    static WATCHED: Mutex<Vec<AudioObjectID>> = Mutex::new(Vec::new());
+    let scope = kAudioObjectPropertyScopeOutput;
+    let mut watched = lock(&WATCHED);
+    if !watched.contains(&id) {
+        let address = address(kAudioDevicePropertyDataSource, scope);
+        // SAFETY: `address` outlives the call, and `changed` takes no
+        // client data.
+        let status = unsafe {
+            AudioObjectAddPropertyListener(id, NonNull::from(&address), Some(changed), ptr::null_mut())
+        };
+        if status == 0 {
+            watched.push(id);
+        }
+    }
+    // SAFETY: a data source is a UInt32.
+    let source = unsafe { read(id, kAudioDevicePropertyDataSource, scope, 0u32) };
+    source == Some(INTERNAL_SPEAKER)
+}
+
 fn default_id(direction: Direction) -> Option<AudioObjectID> {
     let selector = match direction {
         Direction::Input => kAudioHardwarePropertyDefaultInputDevice,
@@ -554,6 +589,7 @@ mod tests {
             name: uid.into(),
             inputs,
             outputs,
+            loudspeaker: false,
             aggregate: None,
         }
     }
@@ -682,6 +718,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default,
+            loudspeaker: false,
         }
     }
 

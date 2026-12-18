@@ -392,11 +392,13 @@ fn audio_settings_and_device_events_update_model_and_persist() {
         uid: "mic-usb".into(),
         name: crate::DeviceName::Given("USB Mic".into()),
         default: false,
+        loudspeaker: false,
     };
     let spk = AudioDevice {
         uid: "spk-dac".into(),
         name: crate::DeviceName::Given("DAC".into()),
         default: true,
+        loudspeaker: false,
     };
     t.m.on_audio(AudioEvent::Devices {
         inputs: vec![mic.clone()],
@@ -533,11 +535,13 @@ fn a_choice_after_a_failed_open_tries_again() {
             uid: "mic".into(),
             name: crate::DeviceName::Given("Mic".into()),
             default: true,
+            loudspeaker: false,
         },
         output: AudioDevice {
             uid: "spk".into(),
             name: crate::DeviceName::Given("Spk".into()),
             default: true,
+            loudspeaker: false,
         },
     });
     assert_eq!(t.act(Action::SetInputDevice(None)), []);
@@ -572,6 +576,7 @@ fn a_denied_microphone_shows_until_allowed_or_the_device_closes() {
         uid: "1".into(),
         name: crate::DeviceName::Given("Mic".into()),
         default: true,
+        loudspeaker: false,
     };
     t.m.on_audio(AudioEvent::Switched {
         input: device.clone(),

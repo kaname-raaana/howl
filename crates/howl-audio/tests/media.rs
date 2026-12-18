@@ -693,6 +693,39 @@ fn nothing_captured_while_muted_is_ever_sent() {
     }
 }
 
+/// 试音 plays the muted microphone as a receiver would, through Opus,
+/// with a lead of 480 samples in 10 ms periods, and sends nothing. Once it
+/// is off, nothing more of the microphone plays.
+#[test]
+fn a_mic_test_plays_what_would_go_out_until_it_ends() {
+    let tone = sine(440.0, 0.5, 1);
+    let (mut media, mut port) = keyed();
+    port.mute().set(true);
+    port.set_loopback(true);
+    let boundary = port.boundary();
+    let run = |media: &mut Media| {
+        let mut heard = Vec::new();
+        for period in tone.chunks(FRAME / 2) {
+            let mut out = [0.0; FRAME / 2];
+            process(media, &boundary, period, &mut out);
+            heard.extend(out);
+        }
+        heard
+    };
+    let heard = run(&mut media);
+    // Frame 0 is whole in the second period, which plays the lead, so it
+    // plays from the third.
+    let delay = FRAME;
+    let whole = (heard.len() - delay) / FRAME * FRAME;
+    assert_plays(&heard, &reference(&tone)[..whole], delay, "test on");
+    let mut sent = 0;
+    port.collect(|_, _| sent += 1);
+    assert_eq!(sent, 0, "muted, nothing goes out");
+
+    port.set_loopback(false);
+    assert!(run(&mut media).iter().all(|&s| s == 0.0), "test off");
+}
+
 /// A crossing of the capture boundary drops queued packets, half-frames,
 /// and encoder/denoiser history without touching the heap on the audio
 /// thread.

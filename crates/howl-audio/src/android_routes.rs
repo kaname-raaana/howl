@@ -112,9 +112,11 @@ pub(crate) fn outputs(listing: &Listing) -> Vec<Device> {
     for record in listing.records.iter().filter(|r| r.offered(listing)) {
         let uid = record.uid();
         if devices.iter().all(|device| device.uid != uid) {
+            let name = record.name();
             devices.push(Device {
                 uid,
-                name: record.name(),
+                loudspeaker: name == DeviceName::Kind(DeviceKind::Speaker),
+                name,
                 default: record.current,
             });
         }
@@ -186,6 +188,7 @@ pub(crate) fn running(listing: &Listing, output: bool, id: i32, wanted: Option<i
             uid: String::new(),
             name: DeviceName::Given(String::new()),
             default,
+            loudspeaker: false,
         };
     }
     let found = listing
@@ -195,6 +198,7 @@ pub(crate) fn running(listing: &Listing, output: bool, id: i32, wanted: Option<i
     match found {
         Some(record) => Device {
             uid: record.uid(),
+            loudspeaker: record.name() == DeviceName::Kind(DeviceKind::Speaker),
             name: record.name(),
             default,
         },
@@ -202,6 +206,7 @@ pub(crate) fn running(listing: &Listing, output: bool, id: i32, wanted: Option<i
             uid: id.to_string(),
             name: DeviceName::Kind(DeviceKind::Other),
             default,
+            loudspeaker: false,
         },
     }
 }
