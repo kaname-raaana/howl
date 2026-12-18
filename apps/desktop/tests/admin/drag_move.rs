@@ -330,6 +330,34 @@ fn nothing_lands_outside_the_visible_list() {
     assert_eq!(channel_of(&app, "Bob"), Some("游戏开黑"), "Bob stays");
 }
 
+/// Once the guide is gone the list runs on under the dock: a block
+/// counts not where the dock covers it.
+#[test]
+fn nothing_lands_under_the_dock() {
+    let (mut app, room) = admin_app();
+    app.press("id:guide-skip").unwrap();
+    let _bob = member(&mut app, &room, "Bob", 1);
+    // 闲聊's people reach under the dock.
+    let _crowd: Vec<_> = (1..=18)
+        .map(|i| member(&mut app, &room, &format!("M{i:02}"), 3))
+        .collect();
+    let (dock_x, dock_y, ..) = bounds(&app, "id:own").unwrap();
+    let (_, tree_y, _, tree_h) = bounds(&app, "id:tree").unwrap();
+    let (lx, ..) = bounds(&app, &channel("闲聊")).unwrap();
+    let (_, last_y, _, last_h) = bounds(&app, &row("M18")).unwrap();
+    let at = (lx.max(dock_x) + 40.0, dock_y + 4.0);
+    assert!(
+        at.1 < last_y + last_h && at.1 < tree_y + tree_h,
+        "闲聊's people in the list under the dock"
+    );
+    let (fx, fy) = mid(&app, BOB);
+    let by = point(px(at.0 - fx), px(at.1 - fy));
+    app.drag_and_hold(BOB, by, DragOptions::default()).unwrap();
+    app.drop_held().unwrap();
+    join_and_settle(&mut app, "自习室");
+    assert_eq!(channel_of(&app, "Bob"), Some("游戏开黑"), "Bob stays");
+}
+
 /// Bob joins another channel himself while he is held: the drag ends at
 /// once, chip and all, and the drop moves no one.
 #[test]
