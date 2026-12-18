@@ -3442,7 +3442,9 @@ fn mic_test(os: Os) {
     // The device opens again on the phone's route, which asks again.
     until(&mut app, "on in front", on);
     app.tap("role:button[试音]");
-    until(&mut app, "the question again", |a| a.pending_dialog().is_some());
+    until(&mut app, "the question again", |a| {
+        a.pending_dialog().is_some()
+    });
     app.answer_dialog(DialogAnswer::Press("开始试音".into()))
         .unwrap();
     until(&mut app, "the test runs once more", |_| system.loopback());
