@@ -24,7 +24,7 @@ use nsh_core::prelude::*;
 
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, face_of, fluent, mark_slot, name_line, screen, signal_bars, sized_avatar,
+    Typeset, bot_badge, face_of, fluent, mark_slot, name_line, screen, signal_bars, sized_avatar,
     stage_you_tag,
 };
 use crate::state::State;
@@ -282,11 +282,11 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
 }
 
 /// One person: the avatar in the middle, the name at the bottom left with
-/// 你 after this user's, and the mic or sound mark at the top right. A
-/// speaker's card has the accent edge and name. A press opens their
-/// popover; a right click their menu. This user's own opens nothing,
-/// but while they share it holds the preview, which a press puts big on
-/// the stage.
+/// 你 after this user's, 机器人 after a bot's, and the mic or sound mark at
+/// the top right. A speaker's card has the accent edge and name. A press
+/// opens their popover; a right click their menu. This user's own opens
+/// nothing, but while they share it holds the preview, which a press puts
+/// big on the stage.
 fn card(
     state: State,
     m: ReadSignal<Member>,
@@ -298,9 +298,7 @@ fn card(
     let mine = move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id));
     let preview = move || mine() && share::previews(state) && !state.preview_big.get();
     let label = move || {
-        let m = m.get();
-        let name = scene::full_name(&m.name, m.suffix.as_deref(), mine());
-        let label = scene::spoken_member(&name, m.admin, mark());
+        let label = scene::spoken_person(&m.get(), mine(), mark());
         if preview() {
             strings::spoken(&[&label, strings::PREVIEW.get()])
         } else {
@@ -447,7 +445,8 @@ fn card(
                             ink,
                             weight,
                         ))
-                        .child(when(mine, move || stage_you_tag(preview))),
+                        .child(when(mine, move || stage_you_tag(preview)))
+                        .child(when(move || m.get().bot, bot_badge)),
                 ),
         )
         .child(

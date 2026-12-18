@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "chat/bot.rs"]
+mod bot;
 #[path = "chat/chat_follow.rs"]
 mod chat_follow;
 #[path = "chat/chat_move.rs"]

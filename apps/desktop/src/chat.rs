@@ -18,7 +18,7 @@ use nsh_core::element::{FileDropEvent, set_clipboard_text};
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
-use crate::parts::{Typeset, avatar, face, icon, name_line, tip};
+use crate::parts::{Typeset, avatar, bot_badge, face, icon, name_line, tip};
 use crate::state::State;
 
 /// The panel while it is open and there is a room; the stage takes its
@@ -244,10 +244,10 @@ fn row(
 }
 
 /// A message with the day over it where a new day starts. The first of
-/// a group shows the avatar, the name and the time; a message that
-/// continues it shows its content only, and its time on hover. A row
-/// that mentions this user sits on the mention fill with a bar at its
-/// left.
+/// a group shows the avatar, the name, a bot's 机器人 tag and the time;
+/// a message that continues it shows its content only, and its time on
+/// hover. A row that mentions this user sits on the mention fill with a
+/// bar at its left.
 fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> impl IntoElement {
     let get = move || row().1;
     let day = move || row().0.day;
@@ -365,6 +365,7 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                                     move || colors().text_primary,
                                     || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
                                 ))
+                                .child(when(move || get().bot, bot_badge))
                                 .child(when(sending, spinner).otherwise(move || clock(get)))
                         }))
                         .child(when(
