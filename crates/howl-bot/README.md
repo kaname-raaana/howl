@@ -10,13 +10,22 @@ Its stderr is its log: the runner copies each line to its own stderr as `plugin:
 ## Run a plugin
 
 1. An admin makes an extension link in the server's settings and gives it to you.
-2. Register the plugin: `howl-bot run <plugin dir> --link 'howl://...'`.
+2. Register the plugin: `howl-bot run <plugin dir> --link -`, then paste the link and press Enter.
+   `--link -` reads the link from stdin, so it stays out of the shell history and the process list.
+   `--link 'howl://...'` also works, but other users of the machine can read the link in the process list until the runner ends.
    The bot connects at once with no scopes, so it is not in the online list yet.
 3. An admin approves the scopes it asks for. The plugin gets `granted`.
 4. Later runs need no link: `howl-bot run <plugin dir>`.
 
 `--state <dir>` holds the extension's key, which is its identity, and its server.
 The default is `<plugin dir>/.howl-bot`. Keep it private: whoever has the key is the bot.
+On Unix the runner writes a new key with mode 0600, and refuses to start when the key's mode lets other users read or write it.
+On Windows it checks nothing: keep the state directory where only your account can read it.
+
+The plugin runs under the runner's OS account, so it can read every file that account can read.
+Run plugins that do not trust each other under separate OS accounts.
+A state directory must not be readable by plugins of other owners.
+The default state directory sits inside the plugin directory, which the plugin can read.
 
 `howl-bot dev <plugin dir>` runs the plugin on a server of its own, in memory on loopback, with every scope of the manifest granted.
 Each line you type is a chat message of a member named `dev`, and `@<name>` in it mentions the bot.
@@ -123,8 +132,9 @@ A line that is not JSON, or an action of a known `t` that the server would refus
 
 1. **Crash.** When the plugin ends, the runner starts it again after 1 s, then 2 s, 4 s, and so on up to 60 s. A run that lasts 60 s resets the wait to 1 s. The bot stays online meanwhile. Events meanwhile are lost: the new run gets `hello`.
 2. **Hang.** The runner holds at most 256 lines that the plugin has not read. At the next line it kills the plugin and starts it again as after a crash.
+   A plugin that closes its stdin and keeps running is killed and started again the same way.
 3. **Flood.** The runner sends at most one action every 100 ms and one `move` every 2.5 s, within what the server reads. It drops no action: it reads the plugin's stdout only as fast as it sends, so a plugin that writes faster waits on its own stdout.
 4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered, and the server stores a `say` once. Events from while the link was down are lost: the next `hello` holds the state.
 5. **Disabled.** An admin disabled the extension: the runner tries again every 60 s.
 6. **Removed or unknown key.** The runner exits with a non-zero status and says why. A removed extension registers again only with a new extension link.
-   The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the bot, the server is too old for extensions, or the program in `run` does not exist.
+   The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the IP address the runner connects from, the server is too old for extensions, or the program in `run` does not exist.

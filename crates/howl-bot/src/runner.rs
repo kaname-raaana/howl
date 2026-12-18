@@ -66,9 +66,7 @@ pub struct Options {
 pub async fn run(o: Options) -> Result<Infallible, String> {
     let manifest = manifest::read(&o.plugin)?;
     let state = State::open(&o.state).map_err(|e| format!("{}: {e}", o.state.display()))?;
-    let me = state
-        .key()
-        .map_err(|e| format!("{}: {e}", o.state.display()))?;
+    let me = state.key().map_err(|e| e.to_string())?;
     let (addr, server, token) = match o.link {
         // Kept before the first try, so that a run stopped after the
         // server took the link still finds its server.
@@ -224,7 +222,7 @@ fn next(f: &Failure, name: &str) -> Next {
             stop("the extension link is used up, expired or unknown; ask an admin for a new one")
         }
         Failure::Closed(Replaced) => stop("another runner logged in with this extension's key"),
-        Failure::Closed(Banned) => stop("an admin banned this extension or its address"),
+        Failure::Closed(Banned) => stop("an admin banned this runner's IP address"),
         Failure::Closed(BadName) => Next::Stop(format!("the server refused the name {name:?}")),
         Failure::Closed(Full | TooSlow | Kicked | BadMessage) => Next::Retry,
         Failure::Link(LinkError::Window(window)) => Next::Stop(format!(
@@ -659,6 +657,14 @@ mod tests {
         let waits: Vec<u64> = (1..=8).map(|n| restart_wait(n).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
         assert_eq!(restart_wait(1000), RESTART_MAX);
+    }
+
+    #[test]
+    fn a_ban_names_the_address_the_only_thing_a_server_bans() {
+        let Next::Stop(why) = next(&Failure::Closed(CloseReason::Banned), "bot") else {
+            panic!("a ban ends the runner");
+        };
+        assert_eq!(why, "an admin banned this runner's IP address");
     }
 
     #[test]

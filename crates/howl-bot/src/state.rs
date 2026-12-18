@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use howl_proto::{Invite, Keypair, ServerKey, load_or_create_keypair};
 
+use crate::platform;
+
 /// The private key. `load_or_create_keypair` writes it through a
 /// temporary file, which is created with mode 0600 on Unix.
 const KEY: &str = "key";
@@ -26,8 +28,13 @@ impl State {
         })
     }
 
+    /// Refuses a key that other users may read: whoever holds it is the
+    /// bot. An error names the key's path.
     pub fn key(&self) -> io::Result<Keypair> {
-        load_or_create_keypair(&self.dir.join(KEY))
+        let path = self.dir.join(KEY);
+        platform::check_private(&path)
+            .and_then(|()| load_or_create_keypair(&path))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
     }
 
     /// The server's address and key, as `set_server` kept them; `None`
