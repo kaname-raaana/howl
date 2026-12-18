@@ -253,7 +253,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(name.into()),
             default: false,
-            loudspeaker: false,
+            playback: howl_client::AudioPlayback::Unknown,
         }
     }
 

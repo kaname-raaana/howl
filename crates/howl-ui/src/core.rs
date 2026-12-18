@@ -16,16 +16,17 @@ use howl_client::{
     Action, AdminChange, Client, Codec, IdentityError, Imported, Opened, valid_name,
 };
 pub use howl_client::{
-    Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, Ban, BanTarget, CanShare, Channel,
-    ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery, Denied, DeviceKind, DeviceName,
-    Failure, FileState, Hash, ImageError, Img, ImgState, Invite, LEVEL_FLOOR, Lens, MAX_CHAT_CHARS,
-    MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_PIXELS, MIN_DB, Media, Member, MemberInfo, Message,
-    MessageFile, MessageImage, MicLevel, NotSent, Notice, NoticeKind, Older, Pick, Playback,
-    RELAY_BITRATES, Refusal, Room, STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey,
-    Settings, ShareBitrate, ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality,
-    ShareSource, ShareStats, Sharing, Source, Status, Still, Talk, Threshold, Token, Transmit,
-    Transport, Unfetched, Update, UserId, VERSION, Version, Video, VoiceQuality, Volume,
-    WatchLayers, WatchStats, WatcherStats, config_dir, now_ms,
+    Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, AudioPlayback, Ban, BanTarget,
+    CanShare, Channel, ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery, Denied,
+    DeviceKind, DeviceName, Failure, FileState, Hash, ImageError, Img, ImgState, Invite,
+    LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_PIXELS, MIN_DB,
+    Media, Member, MemberInfo, Message, MessageFile, MessageImage, MicLevel, NotSent, Notice,
+    NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room, STATS_HISTORY, Sample,
+    SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps, ShareId, ShareKind,
+    ShareLayer, ShareProblem, ShareQuality, ShareSource, ShareStats, Sharing, Source, Status,
+    Still, Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId, VERSION,
+    Version, Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir,
+    now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -325,8 +326,10 @@ impl Core {
         pub(crate) fn show_meter(on: bool) => Action::Meter(on);
         /// 试音: starts or ends it. It starts only while the meter shows and
         /// `scene::MicTestButton::blocked` is `None`; it ends by itself with
-        /// the meter, a call, or a move to the loudspeaker.
-        pub fn set_mic_test(on: bool) => Action::MicTest(on);
+        /// the meter, voice, a failed device, or a move to an output that
+        /// may play into the room. A press goes through
+        /// `Live::press_mic_test`, which asks first where it must.
+        pub(crate) fn set_mic_test(on: bool) => Action::MicTest(on);
         /// 语音激活 or 按键说话. A new mode starts with nothing held.
         pub fn set_transmit(transmit: Transmit) => Action::SetTransmit(transmit);
         /// The next key or mouse button pressed, in any app, binds the

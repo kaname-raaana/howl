@@ -12,10 +12,11 @@ use objc2_core_audio::{
     AudioObjectPropertySelector, kAudioAggregateDevicePropertyActiveSubDeviceList,
     kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams,
     kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeAggregate,
-    kAudioDeviceTransportTypeBuiltIn, kAudioHardwarePropertyDefaultInputDevice,
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioDeviceTransportTypeAirPlay, kAudioDeviceTransportTypeBuiltIn,
+    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -23,7 +24,7 @@ use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform};
 use crate::vpio::{self, check};
-use crate::{Choice, Device, DeviceError, DeviceName, Direction, lock};
+use crate::{Choice, Device, DeviceError, DeviceName, Direction, Playback, lock};
 
 /// The least microphone buffer, in frames (16 KB).
 const MIN_INPUT: usize = 4096;
@@ -176,9 +177,8 @@ struct Info {
     name: String,
     inputs: bool,
     outputs: bool,
-    /// The Mac's own speaker plays it: a built-in output whose data source
-    /// is the internal speaker, not the headphone jack.
-    loudspeaker: bool,
+    /// Where it plays, for an output (`playback`).
+    playback: Playback,
     /// For an aggregate, its devices in CoreAudio's order; VPIO takes none
     /// of them whole.
     aggregate: Option<Vec<AudioObjectID>>,
@@ -198,7 +198,7 @@ impl Info {
             uid: self.uid.clone(),
             name: DeviceName::Given(self.name.clone()),
             default: default == Some(self.id),
-            loudspeaker: self.loudspeaker,
+            playback: self.playback,
         }
     }
 }
@@ -392,8 +392,13 @@ fn snapshot() -> Result<Vec<Info>, DeviceError> {
                 .then(|| list(id, kAudioAggregateDevicePropertyActiveSubDeviceList, global).ok())
                 .map(Option::unwrap_or_default);
             let outputs = !streams(kAudioObjectPropertyScopeOutput)?.is_empty();
-            let loudspeaker =
-                outputs && transport == kAudioDeviceTransportTypeBuiltIn && internal_speaker(id);
+            let source = (outputs && transport == kAudioDeviceTransportTypeBuiltIn)
+                .then(|| data_source(id))
+                .flatten();
+            let playback = match outputs {
+                true => playback(transport, source),
+                false => Playback::Unknown,
+            };
             Some(Info {
                 id,
                 uid: text(id, kAudioDevicePropertyDeviceUID)?,
@@ -402,18 +407,33 @@ fn snapshot() -> Result<Vec<Info>, DeviceError> {
                     .into_iter()
                     .any(|stream| echoes.real(id, stream)),
                 outputs,
-                loudspeaker,
+                playback,
                 aggregate,
             })
         })
         .collect())
 }
-/// The data source CoreAudio gives the internal speaker of a built-in
-/// output; the headphone jack's is 'hdpn'. Intel Macs switch one device
-/// between the two, so a change of it wakes the followers too.
+/// The data sources CoreAudio gives a built-in output: the internal
+/// speaker and the headphone jack. Intel Macs switch one device between
+/// the two, so a change of it wakes the followers too.
 const INTERNAL_SPEAKER: u32 = u32::from_be_bytes(*b"ispk");
+const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
 
-fn internal_speaker(id: AudioObjectID) -> bool {
+/// Where an output of `transport`, with the data source `source`, plays.
+/// Only a built-in output's data source and AirPlay say; Bluetooth, USB,
+/// HDMI and DisplayPort may be headphones or speakers.
+fn playback(transport: u32, source: Option<u32>) -> Playback {
+    let built_in = transport == kAudioDeviceTransportTypeBuiltIn;
+    match source {
+        Some(INTERNAL_SPEAKER) if built_in => Playback::Loudspeaker,
+        Some(HEADPHONES) if built_in => Playback::Ear,
+        _ if transport == kAudioDeviceTransportTypeAirPlay => Playback::Loudspeaker,
+        _ => Playback::Unknown,
+    }
+}
+
+/// A built-in output's data source, watched from the first read on.
+fn data_source(id: AudioObjectID) -> Option<u32> {
     static WATCHED: Mutex<Vec<AudioObjectID>> = Mutex::new(Vec::new());
     let scope = kAudioObjectPropertyScopeOutput;
     let mut watched = lock(&WATCHED);
@@ -434,8 +454,7 @@ fn internal_speaker(id: AudioObjectID) -> bool {
         }
     }
     // SAFETY: a data source is a UInt32.
-    let source = unsafe { read(id, kAudioDevicePropertyDataSource, scope, 0u32) };
-    source == Some(INTERNAL_SPEAKER)
+    unsafe { read(id, kAudioDevicePropertyDataSource, scope, 0u32) }
 }
 
 fn default_id(direction: Direction) -> Option<AudioObjectID> {
@@ -594,7 +613,7 @@ mod tests {
             name: uid.into(),
             inputs,
             outputs,
-            loudspeaker: false,
+            playback: Playback::Unknown,
             aggregate: None,
         }
     }
@@ -611,6 +630,46 @@ mod tests {
             multi,
             info(4, "aux-mic", true, false),
         ]
+    }
+
+    /// The internal speaker and AirPlay play into the room, the jack at
+    /// the ear; Bluetooth, USB and displays do not say.
+    #[test]
+    fn where_an_output_plays_follows_its_transport_and_data_source() {
+        use objc2_core_audio::{
+            kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeDisplayPort,
+            kAudioDeviceTransportTypeUSB,
+        };
+        let built_in = kAudioDeviceTransportTypeBuiltIn;
+        let cases = [
+            (built_in, Some(INTERNAL_SPEAKER), Playback::Loudspeaker),
+            (built_in, Some(HEADPHONES), Playback::Ear),
+            (built_in, None, Playback::Unknown),
+            (
+                kAudioDeviceTransportTypeAirPlay,
+                None,
+                Playback::Loudspeaker,
+            ),
+            (kAudioDeviceTransportTypeBluetooth, None, Playback::Unknown),
+            (kAudioDeviceTransportTypeUSB, None, Playback::Unknown),
+            (
+                kAudioDeviceTransportTypeDisplayPort,
+                None,
+                Playback::Unknown,
+            ),
+            (
+                kAudioDeviceTransportTypeUSB,
+                Some(INTERNAL_SPEAKER),
+                Playback::Unknown,
+            ),
+        ];
+        for (transport, source, want) in cases {
+            assert_eq!(
+                playback(transport, source),
+                want,
+                "{transport:#x} {source:?}"
+            );
+        }
     }
 
     fn resolved(uid: Option<&str>, default: Option<u32>, direction: Direction) -> Option<u32> {
@@ -723,7 +782,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default,
-            loudspeaker: false,
+            playback: Playback::Unknown,
         }
     }
 

@@ -68,7 +68,7 @@ fn dev(uid: &str, name: &str, default: bool) -> Device {
         uid: uid.into(),
         name: crate::DeviceName::Given(name.into()),
         default,
-        loudspeaker: false,
+        playback: crate::view::AudioPlayback::Unknown,
     }
 }
 
@@ -1116,4 +1116,34 @@ fn voice_denoises_by_default_and_toggles_off() {
         default_tail < off_tail * 0.25,
         "default denoise should suppress noise tail: default={default_tail}, off={off_tail}"
     );
+}
+
+/// 试音 plays the microphone until the device reports a new output, and
+/// stops there before the core hears of it: the core says again whether
+/// it may play on.
+#[test]
+fn a_new_output_stops_the_mic_test_until_the_core_plays_it_again() {
+    let (mut voice, rig) = running();
+    voice.set_talk(Some(true));
+    voice.set_loopback(true);
+    let tone = sine(30);
+    let mut played = Vec::new();
+    for chunk in tone.as_chunks::<FRAME>().0[..15].iter() {
+        let mut out = [0.0; FRAME];
+        rig.process(chunk, &mut out);
+        played.extend_from_slice(&out);
+    }
+    assert!(peak(&played) > 0.05, "the test plays: {}", peak(&played));
+    rig.emit(DeviceEvent::Switched {
+        input: dev("mic-1", "Mic", true),
+        output: dev("spk-2", "Spk 2", true),
+    });
+    let mut stopped = Vec::new();
+    for chunk in tone.as_chunks::<FRAME>().0[15..].iter() {
+        let mut out = [0.0; FRAME];
+        rig.process(chunk, &mut out);
+        stopped.extend_from_slice(&out);
+    }
+    assert_eq!(peak(&stopped), 0.0, "before the core saw it");
+    let _ = wait_events(&mut voice, 1);
 }

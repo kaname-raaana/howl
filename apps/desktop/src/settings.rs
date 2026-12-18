@@ -596,8 +596,9 @@ fn threshold(state: State) -> impl IntoElement {
         }))
 }
 
-/// 试音, which starts or ends with a press; off, with the line under the
-/// meter saying why, while it cannot start.
+/// 试音, which starts or ends with a press, after a question where the
+/// output may play into the room; off, with the line under the meter
+/// saying why, while it cannot start.
 fn mic_test(state: State) -> View {
     let test = state.live.voice_settings().mic_test;
     let off = test.blocked.is_some();
@@ -605,9 +606,7 @@ fn mic_test(state: State) -> View {
         .test_id("mic-test")
         .disabled(off)
         .opacity(theme::dimmed(off))
-        .on_press(move || {
-            core(|c| c.set_mic_test(!test.running));
-        })
+        .on_press(move || state.live.press_mic_test(crate::volume::ask))
 }
 
 /// A banner's place under a group of rows.

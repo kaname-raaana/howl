@@ -392,13 +392,13 @@ fn audio_settings_and_device_events_update_model_and_persist() {
         uid: "mic-usb".into(),
         name: crate::DeviceName::Given("USB Mic".into()),
         default: false,
-        loudspeaker: false,
+        playback: AudioPlayback::Unknown,
     };
     let spk = AudioDevice {
         uid: "spk-dac".into(),
         name: crate::DeviceName::Given("DAC".into()),
         default: true,
-        loudspeaker: false,
+        playback: AudioPlayback::Unknown,
     };
     t.m.on_audio(AudioEvent::Devices {
         inputs: vec![mic.clone()],
@@ -535,13 +535,13 @@ fn a_choice_after_a_failed_open_tries_again() {
             uid: "mic".into(),
             name: crate::DeviceName::Given("Mic".into()),
             default: true,
-            loudspeaker: false,
+            playback: AudioPlayback::Unknown,
         },
         output: AudioDevice {
             uid: "spk".into(),
             name: crate::DeviceName::Given("Spk".into()),
             default: true,
-            loudspeaker: false,
+            playback: AudioPlayback::Unknown,
         },
     });
     assert_eq!(t.act(Action::SetInputDevice(None)), []);
@@ -576,7 +576,7 @@ fn a_denied_microphone_shows_until_allowed_or_the_device_closes() {
         uid: "1".into(),
         name: crate::DeviceName::Given("Mic".into()),
         default: true,
-        loudspeaker: false,
+        playback: AudioPlayback::Unknown,
     };
     t.m.on_audio(AudioEvent::Switched {
         input: device.clone(),
@@ -657,7 +657,7 @@ fn a_call_down_for_30_s_closes_the_device_until_it_is_back() {
     assert!(opened, "{out:?}");
 }
 
-use crate::view::{MicTest, MicTestBlock};
+use crate::view::{AudioEvent, AudioPlayback, MicTest, MicTestBlock};
 
 /// 试音 as the voice settings show it: the last `Update::Audio`'s.
 fn mic_test(t: &mut T) -> Option<MicTest> {
@@ -669,16 +669,25 @@ fn mic_test(t: &mut T) -> Option<MicTest> {
     audio.next_back()
 }
 
-fn output(loudspeaker: bool) -> crate::view::AudioEvent {
-    let device = |uid: &str| crate::view::AudioDevice {
+/// The device runs on the output `uid`, which plays as `playback` says.
+fn output_on(uid: &str, playback: AudioPlayback) -> AudioEvent {
+    let device = |uid: &str, playback| crate::view::AudioDevice {
         uid: uid.into(),
         name: crate::DeviceName::Given(uid.into()),
         default: true,
-        loudspeaker,
+        playback,
     };
-    crate::view::AudioEvent::Switched {
-        input: device("mic"),
-        output: device("out"),
+    AudioEvent::Switched {
+        input: device("mic", AudioPlayback::Unknown),
+        output: device(uid, playback),
+    }
+}
+
+/// Headphones, or the loudspeaker.
+fn output(loudspeaker: bool) -> AudioEvent {
+    match loudspeaker {
+        true => output_on("out", AudioPlayback::Loudspeaker),
+        false => output_on("out", AudioPlayback::Ear),
     }
 }
 
@@ -698,21 +707,23 @@ fn a_mic_test_runs_with_the_meter_and_ends_with_it() {
         t.act(Action::Meter(false)),
         [Out::Loopback(false), Out::Meter(false), Out::CloseDevice]
     );
-    assert_eq!(mic_test(&mut t), Some(MicTest::Off));
+    assert_eq!(mic_test(&mut t), Some(MicTest::Ask), "no output known");
     assert!(
         !t.act(Action::Meter(true)).contains(&Out::Loopback(true)),
         "a new page starts without it"
     );
+    t.m.on_audio(output(false));
     t.act(Action::MicTest(true));
     assert_eq!(t.act(Action::MicTest(false)), [Out::Loopback(false)]);
 }
 
-/// A call takes the microphone: 试音 ends as a server comes online, and
-/// cannot start again while the call lasts.
+/// Voice on a server takes the microphone: 试音 ends as the user goes
+/// into voice, and cannot start again while they are there.
 #[test]
-fn a_call_ends_the_mic_test_and_blocks_it() {
+fn voice_ends_the_mic_test_and_blocks_it() {
     let mut t = T::new();
     t.act(Action::Meter(true));
+    t.m.on_audio(output(false));
     t.act(Action::MicTest(true));
     t.m.updates();
     let mut out = t.act(Action::Connect(A));
@@ -723,15 +734,15 @@ fn a_call_ends_the_mic_test_and_blocks_it() {
     let open = out.iter().position(|o| *o == Out::Mic(true));
     assert!(stop.is_some(), "{out:?}");
     assert!(open.is_none_or(|open| stop < Some(open)), "{out:?}");
-    assert_eq!(mic_test(&mut t), Some(MicTest::Blocked(MicTestBlock::Call)));
+    let in_voice = Some(MicTest::Blocked(MicTestBlock::InVoice));
+    assert_eq!(mic_test(&mut t), in_voice);
     assert!(t.act(Action::MicTest(true)).is_empty());
     t.act(Action::Disconnect(A));
     assert_eq!(mic_test(&mut t), Some(MicTest::Off));
 }
 
 /// On the loudspeaker the microphone would hear itself: 试音 does not
-/// start there, and ends when the output moves there. Headphones, and an
-/// output the platform cannot tell, allow it.
+/// start there, and ends when the output moves there.
 #[test]
 fn the_loudspeaker_refuses_and_ends_the_mic_test() {
     let mut t = T::new();
@@ -746,11 +757,77 @@ fn the_loudspeaker_refuses_and_ends_the_mic_test() {
     t.m.on_audio(output(true));
     assert_eq!(t.step(), [Out::Loopback(false)]);
     assert_eq!(mic_test(&mut t), blocked);
-    // A failure leaves no output known, which allows it.
+}
+
+/// A device that fails, or a microphone the user takes away, ends 试音:
+/// the button no longer says it runs, and it does not come back by
+/// itself once the device works again.
+#[test]
+fn a_failed_device_or_a_denied_microphone_ends_the_mic_test_for_good() {
+    let mut t = T::new();
+    t.act(Action::Meter(true));
+    t.m.on_audio(output(false));
+    t.act(Action::MicTest(true));
+    t.m.updates();
     let interrupted = crate::view::AudioError::Interrupted;
-    t.m.on_audio(crate::view::AudioEvent::Failed(interrupted));
+    t.m.on_audio(AudioEvent::Failed(interrupted));
+    assert_eq!(t.step(), [Out::Loopback(false)]);
+    let device = Some(MicTest::Blocked(MicTestBlock::Device));
+    assert_eq!(mic_test(&mut t), device);
+    assert!(
+        t.act(Action::MicTest(true)).is_empty(),
+        "no start meanwhile"
+    );
+    t.m.on_audio(output(false));
+    assert!(!t.step().contains(&Out::Loopback(true)), "no resume");
     assert_eq!(mic_test(&mut t), Some(MicTest::Off));
+
+    t.act(Action::MicTest(true));
+    t.m.updates();
+    t.m.on_audio(AudioEvent::Microphone { allowed: false });
+    assert_eq!(t.step(), [Out::Loopback(false)]);
+    assert_eq!(mic_test(&mut t), device);
+    t.m.on_audio(AudioEvent::Microphone { allowed: true });
+    assert!(t.step().is_empty(), "no resume");
+    assert_eq!(mic_test(&mut t), Some(MicTest::Off));
+}
+
+/// An output whose type does not say where it plays asks the user first;
+/// their word holds for that output alone. Another output takes the test
+/// over only if it plays at the ear.
+#[test]
+fn an_output_of_no_known_type_asks_first_and_another_one_ends_the_test() {
+    let mut t = T::new();
+    t.act(Action::Meter(true));
+    t.m.on_audio(output_on("jack", AudioPlayback::Unknown));
+    assert_eq!(mic_test(&mut t), Some(MicTest::Ask));
     assert_eq!(t.act(Action::MicTest(true)), [Out::Loopback(true)]);
+    assert_eq!(mic_test(&mut t), Some(MicTest::Running));
+    // The same output again keeps it.
+    t.m.on_audio(output_on("jack", AudioPlayback::Unknown));
+    assert_eq!(t.step(), [Out::Loopback(true)], "played again");
+    // Headphones take it over.
+    t.m.on_audio(output_on("usb", AudioPlayback::Ear));
+    assert_eq!(t.step(), [Out::Loopback(true)]);
+    assert_eq!(mic_test(&mut t), Some(MicTest::Running));
+    // An output of no known type the user did not confirm ends it.
+    t.m.on_audio(output_on("display", AudioPlayback::Unknown));
+    assert_eq!(t.step(), [Out::Loopback(false)]);
+    assert_eq!(mic_test(&mut t), Some(MicTest::Ask));
+}
+
+/// A start before the device reports its output plays nothing until it
+/// does, and then plays on any output that is no loudspeaker: the user
+/// confirmed when none was known.
+#[test]
+fn a_mic_test_waits_for_the_output_before_it_plays() {
+    let mut t = T::new();
+    t.act(Action::Meter(true));
+    assert_eq!(mic_test(&mut t), Some(MicTest::Ask));
+    assert!(t.act(Action::MicTest(true)).is_empty());
+    assert_eq!(mic_test(&mut t), Some(MicTest::Running));
+    t.m.on_audio(output_on("jack", AudioPlayback::Unknown));
+    assert_eq!(t.step(), [Out::Loopback(true)]);
 }
 
 /// A phone that goes to the background ends 试音.
@@ -758,6 +835,7 @@ fn the_loudspeaker_refuses_and_ends_the_mic_test() {
 fn the_background_ends_the_mic_test() {
     let mut t = T::new();
     t.act(Action::Meter(true));
+    t.m.on_audio(output(false));
     t.act(Action::MicTest(true));
     assert_eq!(t.act(Action::Background(true)), [Out::Loopback(false)]);
     assert!(t.act(Action::Background(false)).is_empty());

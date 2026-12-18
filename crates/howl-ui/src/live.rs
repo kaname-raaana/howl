@@ -1413,6 +1413,27 @@ impl Live {
         self.audio
             .with(|a| self.settings.with(|s| scene::voice_settings(a, s.as_ref())))
     }
+
+    /// A press of 试音: it ends a test that runs, else starts one, where
+    /// `MicTestButton::ask` says so only once the user confirmed
+    /// `scene::mic_test_confirm`, which `ask` shows. The user's word is
+    /// for this start alone.
+    pub fn press_mic_test<F>(self, ask: impl FnOnce(Confirm) -> F)
+    where
+        F: Future<Output = Answer> + 'static,
+    {
+        let test = untracked(move || self.voice_settings().mic_test);
+        let start = || {
+            core(|c| c.set_mic_test(true));
+        };
+        match (test.running, test.ask) {
+            (true, _) => {
+                core(|c| c.set_mic_test(false));
+            }
+            (false, false) => start(),
+            (false, true) => confirmed(scene::mic_test_confirm(), ask, start),
+        }
+    }
 }
 
 #[cfg(test)]

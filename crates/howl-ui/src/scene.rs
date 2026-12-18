@@ -1325,6 +1325,9 @@ pub struct MicTestButton {
     pub label: Word,
     /// A press ends it; else a press starts it.
     pub running: bool,
+    /// A press asks `mic_test_confirm` before it starts it
+    /// (`Live::press_mic_test`).
+    pub ask: bool,
     /// The button is off, for this reason.
     pub blocked: Option<Word>,
 }
@@ -1334,23 +1337,38 @@ impl MicTestButton {
         let off = Self {
             label: strings::MIC_TEST,
             running: false,
+            ask: false,
             blocked: None,
         };
         match test {
             MicTest::Off => off,
+            MicTest::Ask => Self { ask: true, ..off },
             MicTest::Running => Self {
                 label: strings::STOP_MIC_TEST,
                 running: true,
-                blocked: None,
+                ..off
             },
             MicTest::Blocked(why) => Self {
                 blocked: Some(match why {
-                    MicTestBlock::Call => strings::MIC_TEST_IN_CALL,
+                    MicTestBlock::InVoice => strings::MIC_TEST_IN_VOICE,
                     MicTestBlock::Loudspeaker => strings::MIC_TEST_HEADPHONES,
+                    MicTestBlock::Device => strings::MIC_TEST_NO_DEVICE,
                 }),
                 ..off
             },
         }
+    }
+}
+
+/// Asked before 试音 starts where the output may play into the room.
+pub fn mic_test_confirm() -> Confirm {
+    Confirm {
+        destructive: false,
+        ..Confirm::plain(
+            strings::CONFIRM_MIC_TEST_TITLE.get().into(),
+            strings::CONFIRM_MIC_TEST_DESC,
+            strings::START_MIC_TEST,
+        )
     }
 }
 
@@ -2315,7 +2333,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(name.into()),
             default,
-            loudspeaker: false,
+            playback: howl_client::AudioPlayback::Unknown,
         }
     }
 
@@ -2506,17 +2524,23 @@ mod tests {
         };
         let start = button(MicTest::Off);
         assert_eq!(
-            (start.label, start.running, start.blocked),
-            (strings::MIC_TEST, false, None)
+            (start.label, start.running, start.ask, start.blocked),
+            (strings::MIC_TEST, false, false, None)
+        );
+        let ask = button(MicTest::Ask);
+        assert_eq!(
+            (ask.label, ask.running, ask.ask, ask.blocked),
+            (strings::MIC_TEST, false, true, None)
         );
         let stop = button(MicTest::Running);
         assert_eq!((stop.label, stop.running), (strings::STOP_MIC_TEST, true));
         let why = |block| button(MicTest::Blocked(block)).blocked;
-        assert_eq!(why(MicTestBlock::Call), Some(strings::MIC_TEST_IN_CALL));
+        assert_eq!(why(MicTestBlock::InVoice), Some(strings::MIC_TEST_IN_VOICE));
         assert_eq!(
             why(MicTestBlock::Loudspeaker),
             Some(strings::MIC_TEST_HEADPHONES)
         );
+        assert_eq!(why(MicTestBlock::Device), Some(strings::MIC_TEST_NO_DEVICE));
     }
 
     /// 自动 is the default; turning it off puts the mark where it showed,

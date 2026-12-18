@@ -131,7 +131,7 @@ impl<P: Platform> Follower<P> {
             });
             break match plan {
                 // What the system says of a device that keeps running can
-                // change, as an output's loudspeaker does on a Mac whose
+                // change, as an output's playback does on a Mac whose
                 // jack takes headphones: that is news as a switch is.
                 Ok(Plan::Keep(input, output)) => {
                     let mut changed = false;
@@ -261,7 +261,7 @@ mod tests {
             uid: uid.into(),
             name: crate::DeviceName::Given(uid.into()),
             default,
-            loudspeaker: false,
+            playback: crate::Playback::Unknown,
         }
     }
 
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(recv(&events), FakeLook::all().listed());
         assert_eq!(recv(&events), on_mic());
         let mut speaker = FakeLook::all();
-        speaker.outputs[0].loudspeaker = true;
+        speaker.outputs[0].playback = crate::Playback::Loudspeaker;
         *lock(&look) = speaker.clone();
         handle.changed();
         assert_eq!(recv(&events), speaker.listed());

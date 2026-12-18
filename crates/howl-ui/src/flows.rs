@@ -121,9 +121,10 @@ define_flows! {
     /// In 语音激活, 激活阈值's meter follows the microphone, and a drag on
     /// its mark sets the threshold and turns 自动 off.
     VOICE_THRESHOLD = "voice_threshold",
-    /// 试音, beside the meter out of a call: it starts, its label turns to
-    /// 停止试音, and a press or closing the page ends it. In a call, or on
-    /// the loudspeaker, it is off and says why.
+    /// 试音, beside the meter out of voice: it starts, its label turns to
+    /// 停止试音, and a press or closing the page ends it. On an output
+    /// whose type does not say where it plays, a press asks first. In
+    /// voice, or on the loudspeaker, it is off and says why.
     MIC_TEST = "mic_test",
     /// The menu of the macOS menu bar icon or the Windows tray icon: where
     /// the call is, 闭麦, 关闭声音 and 离开 as the call bar does them, 打开

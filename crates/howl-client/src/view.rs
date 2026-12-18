@@ -8,7 +8,8 @@ use std::sync::Arc;
 use howl_audio::trigger::{Access, Bindings, Hotkey, Trigger};
 pub use howl_audio::{
     Cue, Device as AudioDevice, DeviceError as AudioError, DeviceEvent as AudioEvent, DeviceKind,
-    DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Threshold,
+    DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Playback as AudioPlayback,
+    Threshold,
 };
 pub use howl_proto::{
     Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite, InviteInfo,
@@ -181,7 +182,8 @@ pub enum Action {
     /// rated too, and `Update::Meter` comes 25 times a second.
     Meter(bool),
     /// Starts or ends 试音. It starts only while a meter runs and
-    /// `Audio::mic_test` is not `Blocked`.
+    /// `Audio::mic_test` is not `Blocked`. At `MicTest::Ask`, the front end
+    /// asks the user first.
     MicTest(bool),
     /// Binds the hotkey, or with `None` unbinds it, as `Bindings::set`
     /// does: a trigger another hotkey has moves to this one. It ends a
@@ -875,12 +877,17 @@ pub struct Audio {
 }
 
 /// 试音: the user hears their own voice as a call would send it, through
-/// the meter's microphone. It keeps nothing: it ends with the meter, a
-/// call, the app going to the background, or a move to the loudspeaker.
+/// the meter's microphone. It keeps nothing: it ends with the meter, voice,
+/// a device that fails, the app going to the background, or a move to an
+/// output that may play into the room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MicTest {
+    /// A press starts it.
     #[default]
     Off,
+    /// The output's type does not say whether the microphone hears it, so
+    /// the user confirms they wear headphones before a press starts it.
+    Ask,
     Running,
     /// It cannot start now, nor run.
     Blocked(MicTestBlock),
@@ -888,11 +895,13 @@ pub enum MicTest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MicTestBlock {
-    /// A call has the microphone.
-    Call,
-    /// The output is the device's own loudspeaker, which the microphone
-    /// would hear and feed back.
+    /// The user is in voice on a server, which has the microphone.
+    InVoice,
+    /// The output plays into the room, where the microphone would hear it
+    /// and feed back.
     Loudspeaker,
+    /// The device failed, or the user took the microphone from the app.
+    Device,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

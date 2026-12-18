@@ -13,10 +13,11 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
     AUDCLNT_STREAMOPTIONS, AUDCLNT_STREAMOPTIONS_NONE, AUDCLNT_STREAMOPTIONS_RAW,
     AUDIO_DUCKING_OPTIONS_DO_NOT_DUCK_OTHER_STREAMS, AudioCategory_Other, AudioClientProperties,
-    DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioCaptureClient, IAudioClient2,
-    IAudioClientDuckingControl, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
-    PKEY_AudioEndpoint_FormFactor, Speakers, WAVEFORMATEX, eCapture, eCommunications, eRender,
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, EndpointFormFactor, Handset, Headphones,
+    Headset, IAudioCaptureClient, IAudioClient2, IAudioClientDuckingControl, IAudioRenderClient,
+    IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
+    MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, WAVEFORMATEX, eCapture, eCommunications,
+    eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -33,7 +34,7 @@ use crate::backlog::Backlog;
 use crate::callback::{Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform, RETRY};
-use crate::{Choice, Device, DeviceError, DeviceName, Direction, SAMPLE_RATE};
+use crate::{Choice, Device, DeviceError, DeviceName, Direction, Playback, SAMPLE_RATE};
 
 /// 48 kHz mono f32. Shared mode converts from the device's mix format.
 const MONO: WAVEFORMATEX = WAVEFORMATEX {
@@ -324,7 +325,7 @@ impl Drop for Devices {
 struct Endpoint {
     id: String,
     name: String,
-    loudspeaker: bool,
+    playback: Playback,
 }
 
 /// The active endpoints and the default communications devices at one
@@ -368,7 +369,10 @@ impl Look {
                     Some(Endpoint {
                         id: id(&device)?,
                         name: name(&device)?,
-                        loudspeaker: flow == eRender && speakers(&device),
+                        playback: match flow == eRender {
+                            true => playback(form_factor(&device)),
+                            false => Playback::Unknown,
+                        },
                     })
                 })
                 .collect();
@@ -387,7 +391,7 @@ impl Look {
             uid: endpoint.id.clone(),
             name: DeviceName::Given(endpoint.name.clone()),
             default: default.as_ref() == Some(&endpoint.id),
-            loudspeaker: endpoint.loudspeaker,
+            playback: endpoint.playback,
         };
         all.iter().map(device).collect()
     }
@@ -443,21 +447,29 @@ unsafe fn name(device: &IMMDevice) -> Option<String> {
     }
 }
 
-/// Whether the endpoint's form factor is speakers: a laptop's own, or
-/// speakers wired to its jack, both of which its microphone hears. Some
-/// drivers give the headphone jack and the built-in speaker one endpoint
-/// of this form, so headphones there count as speakers too.
+/// The endpoint's form factor, if it has one.
 ///
 /// # Safety
 ///
 /// COM is initialized on this thread.
-unsafe fn speakers(device: &IMMDevice) -> bool {
+unsafe fn form_factor(device: &IMMDevice) -> Option<EndpointFormFactor> {
     // SAFETY: the caller vouches for COM, and the key outlives the call.
     unsafe {
         let form = device
             .OpenPropertyStore(STGM_READ)
             .and_then(|store| store.GetValue(&PKEY_AudioEndpoint_FormFactor));
-        form.is_ok_and(|value| u32::try_from(&value).is_ok_and(|f| f as i32 == Speakers.0))
+        let form = u32::try_from(&form.ok()?).ok()?;
+        Some(EndpointFormFactor(form as i32))
+    }
+}
+
+/// Where an output of `form` plays. `Speakers` does not say: a laptop's
+/// own speakers have that form, and so does the 3.5 mm jack that many
+/// drivers serve with the same endpoint, headphones or speakers in it.
+fn playback(form: Option<EndpointFormFactor>) -> Playback {
+    match form {
+        Some(form) if [Headphones, Headset, Handset].contains(&form) => Playback::Ear,
+        _ => Playback::Unknown,
     }
 }
 
@@ -848,11 +860,29 @@ mod tests {
     use crate::turn::TESTS;
     use crate::{Boundary, Canceller, DeviceEvent, Duplex, lock};
 
+    /// A `Speakers` endpoint may be the jack with headphones in it, so it
+    /// plays no surer into the room than an endpoint with no form.
+    #[test]
+    fn only_headphone_forms_play_at_the_ear() {
+        use windows::Win32::Media::Audio::{DigitalAudioDisplayDevice, LineLevel, Speakers};
+        for form in [Headphones, Headset, Handset] {
+            assert_eq!(playback(Some(form)), Playback::Ear, "{form:?}");
+        }
+        for form in [
+            Some(Speakers),
+            Some(LineLevel),
+            Some(DigitalAudioDisplayDevice),
+            None,
+        ] {
+            assert_eq!(playback(form), Playback::Unknown, "{form:?}");
+        }
+    }
+
     fn endpoint(id: &str) -> Endpoint {
         Endpoint {
             id: id.into(),
             name: id.into(),
-            loudspeaker: false,
+            playback: Playback::Unknown,
         }
     }
 
@@ -871,7 +901,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default,
-            loudspeaker: false,
+            playback: Playback::Unknown,
         }
     }
 

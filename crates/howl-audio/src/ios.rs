@@ -185,7 +185,7 @@ fn lists(ports: &Ports) -> [Vec<Device>; 2] {
         uid: port.uid.clone(),
         name: port.label(),
         default: ports.inputs.iter().any(|used| used.uid == port.uid),
-        loudspeaker: false,
+        playback: crate::Playback::Unknown,
     });
     [inputs.collect(), ports.offered()]
 }
@@ -561,7 +561,7 @@ fn route(allowed: Option<bool>) -> Result<(Device, Device), DeviceError> {
         uid: port.uid.clone(),
         name: port.label(),
         default: true,
-        loudspeaker: false,
+        playback: crate::Playback::Unknown,
     });
     let output = ports.outputs.first();
     let output = output.map(|port| ios_ports::routed_output(port, &ports.available));
@@ -582,7 +582,7 @@ fn routed(
             uid: String::new(),
             name: DeviceName::Given(String::new()),
             default: true,
-            loudspeaker: false,
+            playback: crate::Playback::Unknown,
         },
         None => return Err(DeviceError::NoDevice(Direction::Input)),
     };
@@ -652,7 +652,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default: true,
-            loudspeaker: false,
+            playback: crate::Playback::Unknown,
         };
         let none = port("");
         let input = DeviceError::NoDevice(Direction::Input);

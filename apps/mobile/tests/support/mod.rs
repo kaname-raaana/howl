@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 pub use howl_client::harness::Talking;
 use howl_client::harness::{Peer as InnerPeer, Pipe as InnerPipe, bootstrap_invites};
 use howl_client::{
-    Action, AudioDevice, AudioEvent, ChannelId, Choice, Client, Cue, Media, MicLevel, ServerKey,
-    ShareSource, Token, UserId, Video,
+    Action, AudioDevice, AudioEvent, AudioPlayback, ChannelId, Choice, Client, Cue, Media,
+    MicLevel, ServerKey, ShareSource, Token, UserId, Video,
 };
 use howl_server::Keypair;
 use howl_ui::media::Silent;
@@ -321,19 +321,31 @@ impl System {
         AudioEvent::Switched {
             input: device("mic", true),
             output: AudioDevice {
-                loudspeaker: true,
+                playback: AudioPlayback::Loudspeaker,
                 ..device("speaker", true)
+            },
+        }
+    }
+
+    /// The route moved to a wired headset.
+    pub fn on_headset() -> AudioEvent {
+        AudioEvent::Switched {
+            input: device("headset-mic", true),
+            output: AudioDevice {
+                playback: AudioPlayback::Ear,
+                ..device("headset", true)
             },
         }
     }
 }
 
+/// A device whose type does not say where it plays.
 fn device(uid: &str, default: bool) -> AudioDevice {
     AudioDevice {
         uid: uid.into(),
         name: howl_client::DeviceName::Given(uid.into()),
         default,
-        loudspeaker: false,
+        playback: AudioPlayback::Unknown,
     }
 }
 
