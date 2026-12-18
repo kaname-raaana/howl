@@ -2,7 +2,11 @@
 //! file sealed with a passphrase. A server lets one device of a user in at
 //! a time, so the words say what an import does to the other device.
 
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use howl_client::Imported;
 use nsh_core::picker::{FilePickRequest, PickedStatus};
@@ -31,13 +35,16 @@ impl Live {
 
     /// 导出: seals this user's key with `first` once `second` repeats it,
     /// and lets the user keep the file where they choose
-    /// (`Shell::keep_file`). The file Howl wrote for that goes after.
+    /// (`Shell::keep_file`). The file Howl wrote for that goes after,
+    /// unless an app the user chose reads it later: Android says only that
+    /// it was shared, and the file stays until the next export or start.
     pub fn export_identity(self, shell: impl Shell, first: &str, second: &str) {
         if let Some(problem) = passphrase_problem(first, second) {
             let problem = Some(problem);
             return self.transfer.set(Transfer::Export { problem });
         }
-        let Some((sealing, dir)) = core(|c| (c.export_identity(first), c.handed_dir().to_owned()))
+        let Some((sealing, dir)) =
+            core(|c| (c.export_identity(first), c.exported_dir().to_owned()))
         else {
             return;
         };
@@ -45,17 +52,16 @@ impl Live {
         outlive(async move {
             let ended = match sealing.await {
                 Ok(file) => {
-                    let path = dir.join(strings::IDENTITY_FILE_NAME.get());
-                    let written = std::fs::create_dir_all(&dir)
-                        .and_then(|()| std::fs::write(&path, file))
-                        .is_ok();
-                    let kept = match written {
-                        true => shell.keep_file(path.clone()).await,
-                        false => Kept::Failed,
+                    let kept = match write_export(&dir, &file) {
+                        Ok(path) => shell.keep_file(path).await,
+                        Err(_) => Kept::Failed,
                     };
-                    let _ = std::fs::remove_file(&path);
+                    if kept != Kept::Shared {
+                        let _ = std::fs::remove_dir_all(&dir);
+                    }
                     match kept {
                         Kept::Kept => Transfer::Ended(Outcome::Exported),
+                        Kept::Shared => Transfer::Ended(Outcome::Shared),
                         Kept::Cancelled => Transfer::Idle,
                         Kept::Failed => Transfer::Ended(Outcome::Failed(Problem::NotSaved)),
                     }
@@ -121,5 +127,41 @@ impl Live {
             };
             self.transfer.set(Transfer::Ended(outcome));
         });
+    }
+}
+
+/// Writes `file` in a folder of its own under `dir` and gives its path.
+/// The folders of earlier exports go first. A new folder each time, named
+/// by the time and the count of this run's exports, means an export never
+/// writes over a file that an app may still read.
+fn write_export(dir: &Path, file: &[u8]) -> io::Result<PathBuf> {
+    static EXPORTS: AtomicU64 = AtomicU64::new(0);
+    let _ = std::fs::remove_dir_all(dir);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let count = EXPORTS.fetch_add(1, Ordering::Relaxed);
+    let folder = dir.join(format!("{:x}-{count}", now.unwrap_or_default().as_nanos()));
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(strings::IDENTITY_FILE_NAME.get());
+    std::fs::write(&path, file)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each export writes its file at a new path, under the file's name,
+    /// and the file of the export before goes.
+    #[test]
+    fn each_export_takes_a_new_path_and_the_one_before_goes() {
+        let exported = std::env::temp_dir().join(format!("howl-exported-{}", std::process::id()));
+        let first = write_export(&exported, b"one").unwrap();
+        let second = write_export(&exported, b"two").unwrap();
+        assert_ne!(first, second);
+        assert!(!first.exists());
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        let name = strings::IDENTITY_FILE_NAME.get();
+        assert_eq!(second.file_name().unwrap(), name);
+        std::fs::remove_dir_all(&exported).unwrap();
     }
 }

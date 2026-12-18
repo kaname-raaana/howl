@@ -221,7 +221,8 @@ pub trait Shell: Copy + 'static {
 
     /// Lets the user keep `path`, a file Howl made, where they choose:
     /// the desktop's save dialog, which offers the file's name, then a
-    /// copy there. A phone shows the share sheet instead.
+    /// copy there. A phone shows the share sheet instead. After
+    /// `Kept::Shared` the app the user chose still reads `path`.
     fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         let asking = pick_save_path(SaveDialog::new().file_name(name.unwrap_or_default()));
@@ -238,7 +239,12 @@ pub trait Shell: Copy + 'static {
 /// How `Shell::keep_file` ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
+    /// The file is where the user chose: copied there, or the app it went
+    /// to finished with it.
     Kept,
+    /// The user chose an app, which reads the file after this answer and
+    /// may not keep it. Android tells no more.
+    Shared,
     Cancelled,
     Failed,
 }

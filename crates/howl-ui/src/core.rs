@@ -43,6 +43,10 @@ use crate::{grace, invite, scene, theme};
 /// last, under its own name.
 const HANDED_DIR: &str = "handed";
 
+/// Under the core's directory: the identity file of the last export, which
+/// an app the user chose may still read.
+const EXPORTED_DIR: &str = "exported";
+
 /// Each invite link stays valid for two weeks, within the days a server
 /// allows. The user picks no other.
 const INVITE_DAYS: u8 = 14;
@@ -59,6 +63,8 @@ pub struct Core {
     video: Arc<dyn Video>,
     /// Where a phone puts a file it hands to another app.
     handed: PathBuf,
+    /// Where an export puts the identity file: `identity::write_export`.
+    exported: PathBuf,
 }
 
 /// A draft sent, and the core's answer to come.
@@ -191,6 +197,9 @@ impl Core {
         let client = Client::start(dir, media, video.clone(), move |u| {
             let _ = tx.send(u);
         })?;
+        // The app the user chose had the last run to read its export.
+        let exported = dir.join(EXPORTED_DIR);
+        let _ = std::fs::remove_dir_all(&exported);
         let (found, device) = oneshot::channel();
         let probed = video.clone();
         std::thread::Builder::new()
@@ -216,6 +225,7 @@ impl Core {
                 sending,
                 video,
                 handed: dir.join(HANDED_DIR),
+                exported,
             },
             updates,
         ))
@@ -472,6 +482,11 @@ impl Core {
     /// stays there.
     pub fn handed_dir(&self) -> &Path {
         &self.handed
+    }
+
+    /// Where an export puts the identity file.
+    pub fn exported_dir(&self) -> &Path {
+        &self.exported
     }
 
     /// This user's key as an identity file sealed with `passphrase`:

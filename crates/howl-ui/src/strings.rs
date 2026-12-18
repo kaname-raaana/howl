@@ -489,6 +489,10 @@ words! {
     IDENTITY_NOT_REPLACED: "无法替换身份，当前身份未变", "Could not replace the identity. It did not change.";
     IDENTITY_WORKING: "请稍候…", "Please wait…";
     IDENTITY_EXPORTED: "已导出身份", "Identity exported";
+    /// Android tells only the app the user chose, not whether it kept the
+    /// file.
+    IDENTITY_SHARED: "已交给所选应用，请在该应用中确认已保存",
+        "Handed to the chosen app. Check that it saved the file.";
     IDENTITY_IMPORTED: "已导入身份，正在重新连接", "Identity imported. Reconnecting.";
     IDENTITY_SAME: "这台设备已在使用此身份", "This device already uses this identity";
     CONFIRM_IMPORT_TITLE: "替换这台设备的身份？", "Replace this device's identity?";
