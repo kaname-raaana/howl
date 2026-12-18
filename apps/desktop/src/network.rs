@@ -189,12 +189,9 @@ fn card(state: State, trend: Memo<LinkTrend>, span: Signal<Span>) -> impl IntoEl
 /// the tip: the value, its loss, and when.
 fn chart(state: State, trend: Memo<LinkTrend>) -> impl IntoElement {
     let chart = computed(move || trend.with(|t| LinkChart::of(t, CHART_WIDTH, theme::NET_CHART)));
+    // The point under the pointer: a new mark or span shows that slot's
+    // new point.
     let hover = signal(None::<usize>);
-    // A new span or a new sample moves the points under a still pointer.
-    effect(move || {
-        trend.with(|_| ());
-        hover.set(None);
-    });
     let tip = move || {
         let i = hover.get()?;
         let at = chart.with(|c| c.hover(i));

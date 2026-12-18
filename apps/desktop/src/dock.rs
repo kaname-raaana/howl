@@ -113,6 +113,14 @@ fn notes(
 
 /// 网络, while there is a call to show it of.
 fn net(state: State, at: ElementRef, trigger: ElementRef) -> impl IntoElement {
+    // A call can end with no press outside, as when the server moves the
+    // user out; the panel closes with it, or the next call opens it.
+    effect(move || {
+        let net = state.dock_popover.get_untracked() == Some(DockPopover::Network);
+        if state.live.call().is_none() && net {
+            state.dock_popover.set(None);
+        }
+    });
     let open = move || {
         state.dock_popover.get() == Some(DockPopover::Network) && state.live.call().is_some()
     };
