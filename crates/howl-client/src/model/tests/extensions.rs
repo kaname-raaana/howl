@@ -99,6 +99,30 @@ fn a_bot_shows_its_mark_on_its_member_and_its_messages() {
     assert_eq!(marks(&mut t), shown, "from the store");
 }
 
+/// A bot coming into this channel, moving in or out, or leaving shows no
+/// notice: only people's comings and goings are news.
+#[test]
+fn a_bot_coming_or_going_shows_no_notice() {
+    let mut t = T::new();
+    let bot = |n, channel| User {
+        bot: true,
+        ..user(n, channel)
+    };
+    let link = t.online(A, vec![bot(6, 2)]);
+    t.msg(A, link, ServerMsg::Joined(bot(5, 1)));
+    let moved = |channel| ServerMsg::Moved {
+        id: UserId([6; 32]),
+        channel: ChannelId(channel),
+        by: None,
+    };
+    t.msg(A, link, moved(1));
+    t.msg(A, link, moved(2));
+    t.msg(A, link, ServerMsg::Left(UserId([5; 32])));
+    assert_eq!(t.room(A).notice, None);
+    t.msg(A, link, ServerMsg::Joined(user(7, 1)));
+    assert_eq!(t.room(A).notice.unwrap().kind, NoticeKind::Entered);
+}
+
 /// A line kept before the server marked bots gets the mark once the
 /// server sends the message again.
 #[test]

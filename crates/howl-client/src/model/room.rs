@@ -160,7 +160,8 @@ impl RoomState {
                 let speaker = voices.new_speaker(voices.volume(user.id), fx);
                 // Who is present decides the suffixes in the chat too.
                 fx.chat_changed(key);
-                if user.channel == here {
+                // A bot's coming and going is no news to the people there.
+                if user.channel == here && !user.bot {
                     self.notify(NoticeKind::Entered, &user, id, now);
                     noticed = true;
                 }
@@ -176,7 +177,7 @@ impl RoomState {
                     let gone = self.members.remove(i);
                     ended = Some(gone.speaker);
                     let gone = gone.user;
-                    if gone.channel == here {
+                    if gone.channel == here && !gone.bot {
                         self.notify(NoticeKind::Left, &gone, id, now);
                         noticed = true;
                     }
@@ -190,7 +191,9 @@ impl RoomState {
                 };
                 let (from, user) = (m.user.channel, m.user.clone());
                 m.user.channel = channel;
-                if channel == here && from != here {
+                if user.bot {
+                    // As at `Joined`: no notice of a bot.
+                } else if channel == here && from != here {
                     self.notify(NoticeKind::Entered, &user, id, now);
                     noticed = true;
                 } else if from == here && channel != here {
