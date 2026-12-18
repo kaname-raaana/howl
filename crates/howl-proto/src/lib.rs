@@ -26,7 +26,7 @@ pub use blob::{
 };
 pub use ext::{ExtAct, ExtEvent};
 pub use invite::{DEFAULT_PORT, Invite, dial_addr, host_of};
-pub use key::{Keypair, PublicKey, ServerKey, hex, load_or_create_keypair, parse_key};
+pub use key::{Keypair, PublicKey, ServerKey, fingerprint, hex, load_or_create_keypair, parse_key};
 pub use lane::{
     Candidate, Codec, Codecs, DEFAULT_RELAY_BITRATE, Feedback, Fragment, LaneId, LaneSetup,
     MAX_FRAGMENT, MAX_FRAGMENTS, MAX_LAYERS, MAX_NACK, MAX_REPORT, MAX_SOUND, Nack, Offer, Packet,
