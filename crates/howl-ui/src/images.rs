@@ -10,6 +10,7 @@ use howl_client::{
 };
 use nsh_core::picker::{PickRequest, PickedFile};
 
+use crate::extensions::ExtensionRow;
 use crate::language::Word;
 use crate::{scene, strings, theme};
 
@@ -102,6 +103,13 @@ pub fn author_face(m: &Message, settings: Option<&Settings>, server: Option<&Ser
         Some(a) => Face::of(a.avatar.as_ref(), scene::initial(&m.name), a.color),
         None => Face::of(None, scene::initial(&m.name), m.color),
     }
+}
+
+/// An extension's face on the 扩展 page and the members page: its
+/// initial on the color its key picks, the color the server gives its
+/// bot.
+pub fn extension_face(row: &ExtensionRow) -> Face {
+    Face::of(None, row.initial(), Color::of(&row.id.0))
 }
 
 /// The server's icon, else the initial of its label on the color its key
