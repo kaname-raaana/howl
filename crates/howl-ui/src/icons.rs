@@ -4,10 +4,13 @@
 //! every platform draws.
 
 use nsh_core::canvas::LineCap;
-use nsh_core::prelude::{Painter, Rgba};
+use nsh_core::prelude::*;
 
 use crate::scene::Signal;
-use crate::theme::{Palette, colors};
+use crate::theme::{
+    DURATION_BREATHE, DURATION_SWEEP, DURATION_SWEEP_STEP, OPACITY_BREATHE, OPACITY_UNLIT, Palette,
+    colors,
+};
 
 /// The SF Symbol that stands for icon `name` where Apple's system draws
 /// it, if it has one.
@@ -141,44 +144,132 @@ pub fn svg(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The server's signal as three bars on the 24 grid, `size` across:
-/// neutral when good or measuring, two in warning when poor, unlit with a
-/// cross while down. With `ring`, an open ring while it first connects.
-pub fn signal(signal: Signal, size: f32, ring: bool) -> Painter {
-    let p = colors();
-    let painter = Painter::new().scale(size / 24.0, size / 24.0);
-    if ring && signal == Signal::Connecting {
-        return painter
-            .stroke_color(p.text_secondary)
-            .line_width(2.2)
-            .line_cap(LineCap::Round)
-            .stroke_svg("M12 3a9 9 0 1 0 9 9");
-    }
-    let mut painter = painter;
-    for (i, (x, h)) in [(2.0, 8.0), (10.0, 13.0), (18.0, 19.0)]
-        .into_iter()
-        .enumerate()
-    {
-        painter = painter
-            .fill_color(bar_color(signal, i, &p))
-            .fill_svg(&format!("M{x} {}h4v{h}h-4z", 22.0 - h));
-    }
-    if signal.is_down() {
-        painter = painter
-            .stroke_color(p.text_secondary)
-            .line_width(2.4)
-            .line_cap(LineCap::Round)
-            .stroke_svg("M2 2l6 6M8 2l-6 6");
-    }
-    painter
+/// An open ring on the 24 grid, `size` across, that a spinner turns.
+pub fn ring(size: f32) -> Painter {
+    Painter::new()
+        .scale(size / 24.0, size / 24.0)
+        .stroke_color(colors().text_secondary)
+        .line_width(2.2)
+        .line_cap(LineCap::Round)
+        .stroke_svg("M12 3a9 9 0 1 0 9 9")
 }
 
-/// The fill of bar `i` of the three, by `Signal::bars`.
-fn bar_color(signal: Signal, i: usize, p: &Palette) -> Rgba {
-    match signal {
-        Signal::Poor(_) if i < signal.bars() => p.warning,
-        s if i < s.bars() => p.text_secondary,
-        _ => p.line_strong,
+/// The signal's three bars, `size` across: lit in `ink` while online,
+/// in warning when poor, and unlit bars in the same ink, fainter. While
+/// it connects the bars light one after another; while it measures they
+/// breathe. With less motion they stand still.
+pub fn signal_glyph(
+    signal: impl Fn() -> Signal + 'static,
+    ink: impl Fn() -> Rgba + 'static,
+    size: f32,
+) -> CanvasView {
+    let shown = computed(move || bars(signal(), ink(), &colors()));
+    let motion = computed(move || shown.with(|b| (b.pulse, b.rest)));
+    let alpha = [(); 3].map(|()| animated_value(1.0));
+    effect(move || {
+        let (pulse, rest) = motion.get();
+        let still = pulse == Pulse::Still || reduce_motion();
+        for (i, value) in alpha.iter().enumerate() {
+            value.set(rest[i]);
+            if !still {
+                let _ = value.keyframes(pulse.frames(), pulse.timing(i));
+            }
+        }
+    });
+    canvas(move || {
+        let ink = shown.with(|b| b.ink);
+        // The 14 × 12 drawing sits in the middle of a square.
+        let mut painter = Painter::new()
+            .scale(size / 14.0, size / 14.0)
+            .translate(0.0, 1.0)
+            .fill_color(ink);
+        for (i, (x, h)) in [(0.4, 4.6), (5.4, 8.0), (10.4, 11.2)]
+            .into_iter()
+            .enumerate()
+        {
+            painter = painter
+                .global_alpha(&alpha[i])
+                .fill_svg(&capsule(x, 11.6 - h, h));
+        }
+        painter
+    })
+    .w(px(size))
+    .h(px(size))
+    .flex_none()
+}
+
+/// A bar 3.2 wide with round ends, its top left at `x`, `y`.
+fn capsule(x: f32, y: f32, h: f32) -> String {
+    format!(
+        "M{x} {}a1.6 1.6 0 0 1 3.2 0v{}a1.6 1.6 0 0 1 -3.2 0z",
+        y + 1.6,
+        h - 3.2
+    )
+}
+
+/// How the bars move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pulse {
+    Still,
+    /// Each bar lights and fades, one after another.
+    Sweep,
+    /// All bars fade and come back together.
+    Breathe,
+}
+
+impl Pulse {
+    fn frames(self) -> Vec<Keyframe> {
+        match self {
+            Pulse::Still => Vec::new(),
+            Pulse::Sweep => vec![
+                Keyframe::at(0.0, OPACITY_UNLIT),
+                Keyframe::at(0.3, 1.0),
+                Keyframe::at(0.7, OPACITY_UNLIT),
+                Keyframe::at(1.0, OPACITY_UNLIT),
+            ],
+            Pulse::Breathe => vec![
+                Keyframe::at(0.0, 1.0),
+                Keyframe::at(0.5, OPACITY_BREATHE),
+                Keyframe::at(1.0, 1.0),
+            ],
+        }
+    }
+
+    fn timing(self, bar: usize) -> KeyframeTiming {
+        let (ms, delay) = match self {
+            Pulse::Sweep => (DURATION_SWEEP, DURATION_SWEEP_STEP * bar as f32),
+            _ => (DURATION_BREATHE, 0.0),
+        };
+        KeyframeTiming::new(ms)
+            .delay(delay)
+            .easing(Easing::EaseInOut)
+            .infinite()
+    }
+}
+
+/// What the bars show of `signal` at rest: one ink, each bar's opacity,
+/// and how they move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bars {
+    ink: Rgba,
+    rest: [f32; 3],
+    pulse: Pulse,
+}
+
+fn bars(signal: Signal, ink: Rgba, p: &Palette) -> Bars {
+    let lit = signal.bars();
+    Bars {
+        ink: match signal {
+            Signal::Good(_) | Signal::Measuring => ink,
+            Signal::Poor(_) => p.warning,
+            _ => p.text_secondary,
+        },
+        rest: [0, 1, 2].map(|i| if i < lit { 1.0 } else { OPACITY_UNLIT }),
+        pulse: match signal {
+            Signal::Measuring => Pulse::Breathe,
+            Signal::Connecting | Signal::Reconnecting => Pulse::Sweep,
+            _ => Pulse::Still,
+        },
     }
 }
 
@@ -191,21 +282,55 @@ mod tests {
 
     #[test]
     fn signal_bars_follow_the_scene_rule() {
-        let p = Theme::Light.palette();
-        let bars = |s| [0, 1, 2].map(|i| bar_color(s, i, &p));
-        let lit = p.text_secondary;
-        assert_eq!(bars(Signal::Measuring), [lit; 3]);
-        assert_eq!(bars(Signal::Good(24)), [lit; 3]);
+        let p = Theme::Dark.palette();
+        let ink = p.accent;
+        let of = |s| bars(s, ink, &p);
+        let unlit = OPACITY_UNLIT;
+        assert!(unlit > 0.0 && unlit < 1.0);
+        let good = of(Signal::Good(24));
         assert_eq!(
-            bars(Signal::Poor(260)),
-            [p.warning, p.warning, p.line_strong]
+            (good.ink, good.rest, good.pulse),
+            (ink, [1.0; 3], Pulse::Still)
         );
-        for down in [
-            Signal::Reconnecting,
-            Signal::Refused(Refusal::Full),
-            Signal::Off,
-        ] {
-            assert_eq!(bars(down), [p.line_strong; 3]);
+        let measuring = of(Signal::Measuring);
+        assert_eq!(
+            (measuring.ink, measuring.rest, measuring.pulse),
+            (ink, [1.0; 3], Pulse::Breathe)
+        );
+        let poor = of(Signal::Poor(260));
+        assert_eq!(
+            (poor.ink, poor.rest, poor.pulse),
+            (p.warning, [1.0, 1.0, unlit], Pulse::Still)
+        );
+        for connecting in [Signal::Connecting, Signal::Reconnecting] {
+            let b = of(connecting);
+            assert_eq!(
+                (b.ink, b.rest, b.pulse),
+                (p.text_secondary, [unlit; 3], Pulse::Sweep)
+            );
         }
+        for off in [Signal::Refused(Refusal::Full), Signal::Off] {
+            let b = of(off);
+            assert_eq!(
+                (b.ink, b.rest, b.pulse),
+                (p.text_secondary, [unlit; 3], Pulse::Still)
+            );
+        }
+    }
+
+    /// The sweep lights each bar in turn from unlit; the breath dims all
+    /// three together and comes back.
+    #[test]
+    fn the_bars_move_between_unlit_and_lit() {
+        let values = |p: Pulse| p.frames().iter().map(|f| f.value).collect::<Vec<_>>();
+        let sweep = values(Pulse::Sweep);
+        assert_eq!(sweep.first(), Some(&OPACITY_UNLIT));
+        assert_eq!(sweep.iter().copied().fold(0.0, f32::max), 1.0);
+        let delays = [0, 1, 2].map(|i| Pulse::Sweep.timing(i).delay_ms);
+        assert!(delays[0] == 0.0 && delays[0] < delays[1] && delays[1] < delays[2]);
+        let breathe = values(Pulse::Breathe);
+        assert_eq!((breathe[0], breathe[breathe.len() - 1]), (1.0, 1.0));
+        assert!(breathe.contains(&OPACITY_BREATHE));
+        assert!(Pulse::Still.frames().is_empty());
     }
 }

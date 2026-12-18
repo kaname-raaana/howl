@@ -569,10 +569,7 @@ pub fn signal_bars(
     size: f32,
     spoken: bool,
 ) -> impl IntoElement {
-    let icon = canvas(move || icons::signal(signal(), size, false))
-        .w(px(size))
-        .h(px(size))
-        .flex_none()
+    let icon = icons::signal_glyph(signal, || colors().text_secondary, size)
         .tooltip(tip(move || signal().label()));
     if !spoken {
         return icon;
@@ -584,7 +581,7 @@ pub fn signal_bars(
 /// An open ring that turns while something waits (v0.1.2 ProgressView,
 /// small).
 pub fn spinner(size: f32) -> impl IntoElement {
-    canvas(move || icons::signal(Signal::Connecting, size, true))
+    canvas(move || icons::ring(size))
         .w(px(size))
         .h(px(size))
         .flex_none()

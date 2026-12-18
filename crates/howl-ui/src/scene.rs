@@ -811,14 +811,6 @@ impl Signal {
         }
     }
 
-    /// No working link: the bars show a cross.
-    pub fn is_down(self) -> bool {
-        matches!(
-            self,
-            Signal::Reconnecting | Signal::Refused(_) | Signal::Off
-        )
-    }
-
     pub fn label(self) -> String {
         match self {
             Signal::Measuring => strings::MEASURING,
@@ -1909,7 +1901,6 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "服务器已满");
         s.status = Status::Off;
         assert_eq!(Signal::of(&s).label(), "未连接");
-        assert!(Signal::Off.is_down() && !Signal::Measuring.is_down());
         let bars = [Signal::Measuring, Signal::Good(5), Signal::Poor(300)].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
