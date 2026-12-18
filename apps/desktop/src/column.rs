@@ -2,6 +2,8 @@
 //! the invite key, then every channel with the people in it. A press on a
 //! channel joins it; a right-click opens an admin's menu: 重命名 and 新建频道,
 //! which edit the name in place, and 删除频道.
+//! A person dragged onto another channel moves there (`drag`); the channel
+//! that would take them shows an accent outline.
 
 use howl_ui::core::{Channel, ChannelId, Member, Server, ServerKey};
 use howl_ui::invite::FieldProblem;
@@ -18,6 +20,7 @@ use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::controls::{Button, button};
+use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
     Typeset, admin_badge, avatar, face_of, icon, icon_picture, live_badge, mark_slot, name_line,
@@ -416,6 +419,15 @@ fn channel(
             .rounded(px(look::radius_row()))
             .map(move |v| highlight.row(v, id))
             .row_feedback()
+            .style_with(move |s| {
+                if state.mover.target() == Some(id) {
+                    s.outline(px(theme::BORDER_STRONG))
+                        .outline_offset(px(-theme::BORDER_STRONG))
+                        .outline_color(|| colors().accent)
+                } else {
+                    s
+                }
+            })
             .disabled(move || !can_join())
             .role(AccessibilityRole::Button)
             .label(name)
@@ -476,7 +488,10 @@ fn channel(
             )
             .child(when(unread, unread_dot))
     };
+    let block = element_ref();
+    state.mover.zone(id, block);
     view()
+        .element_ref(&block)
         .child(
             when(renaming, move || {
                 name_editor(state, editing, Editing::Name(id), untracked(name))
@@ -494,6 +509,7 @@ fn channel(
 /// ring, the name, which a speaker shows strong in the accent, 你 after
 /// this user's, then the 直播 tag and the mic or sound mark. A press or a right click
 /// opens their popover beside the row; this user's own row opens nothing.
+/// A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     let mark = move || state.mark(&m.get());
@@ -595,6 +611,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .label(label)
                 .focusable(move || !mine())
                 .element_ref(&at)
+                .map(|v| drag::draggable(v, state.mover, move || m.with(|m| m.id)))
                 .on_press(move || {
                     if let Some(node) = at.node() {
                         state.open_volume(&m.get(), OverlayAnchor::Node(node));
