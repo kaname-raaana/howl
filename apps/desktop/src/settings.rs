@@ -1,7 +1,7 @@
 //! The settings window: its pages on the left, 通用, 语音, 通知, 外观 and 身份,
 //! and the page shown, under its title, on the right.
 
-use howl_ui::core::{LEVEL_FLOOR, Server, ServerKey, Threshold, VERSION};
+use howl_ui::core::{Hotkey, LEVEL_FLOOR, Server, ServerKey, Threshold, VERSION};
 use howl_ui::feeds::Feed;
 use howl_ui::images::Target;
 use howl_ui::language::{self, Language, Word};
@@ -109,7 +109,7 @@ pub fn settings(state: State) -> impl IntoElement {
 /// A binding waits only while its row shows: closing the window or
 /// leaving 语音 ends it, so a later press binds nothing unseen.
 fn end_binding(state: State) {
-    if state.live.talk.with_untracked(|t| t.capturing) {
+    if state.live.talk.with_untracked(|t| t.capturing.is_some()) {
         core(|c| c.cancel_binding());
     }
 }
@@ -122,7 +122,7 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
         .flex_row()
         .capture_keys(move || state.key_capture())
         .on_key_down(move |e: &KeyEvent| {
-            let hidden = || state.talk_settings().key.is_some_and(|k| k.keys_hidden);
+            let hidden = || state.talk_settings().keys_hidden();
             if &*e.key == "Escape" && untracked(hidden) {
                 core(|c| c.cancel_binding());
             }
@@ -456,14 +456,11 @@ fn voice(state: State) -> impl IntoElement {
             .map(state.guide.anchor(GuideTarget::Voice)),
         )
         .child(when(
-            move || state.talk_settings().key.is_some(),
-            move || {
-                view()
-                    .child(separator())
-                    .child(setting_row(strings::TALK_KEY, talk_key(state)))
-                    .map(motion::reveal)
-            },
+            move || state.talk_settings().row(Hotkey::Talk).is_some(),
+            move || key_row(state, Hotkey::Talk).map(motion::reveal),
         ))
+        .child(key_row(state, Hotkey::Mute))
+        .child(key_row(state, Hotkey::Deafen))
         .child(dynamic(move || {
             state.talk_settings().problem.map(talk_problem)
         }))
@@ -715,28 +712,54 @@ fn device(input: bool, option: DeviceOption) -> impl IntoElement {
         )
 }
 
+/// A hotkey's row, and under it why its key does not act now.
+fn key_row(state: State, hotkey: Hotkey) -> View {
+    let problem = move || state.talk_settings().row(hotkey)?.problem;
+    view()
+        .child(separator())
+        .child(setting_row(
+            scene::key_label(hotkey),
+            key_control(state, hotkey),
+        ))
+        .child(dynamic(move || {
+            problem().map(|line| note_row(banner(line, true)))
+        }))
+}
+
+/// Names the row's key in test ids.
+fn key_id(hotkey: Hotkey) -> &'static str {
+    match hotkey {
+        Hotkey::Talk => "talk",
+        Hotkey::Mute => "mute",
+        Hotkey::Deafen => "deafen",
+    }
+}
+
 /// 清除 while a key is bound, then the key's button.
-fn talk_key(state: State) -> View {
-    let can_clear = move || state.talk_settings().key.is_some_and(|k| k.can_clear);
+fn key_control(state: State, hotkey: Hotkey) -> View {
+    let can_clear = move || {
+        let shown = state.talk_settings();
+        shown.row(hotkey).is_some_and(|k| k.can_clear)
+    };
     view()
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_5))
         .child(when(can_clear, move || {
-            button(Button::Secondary, strings::CLEAR_TALK_KEY)
-                .test_id("clear-talk-key")
+            button(Button::Secondary, strings::CLEAR_KEY)
+                .test_id(&format!("clear-{}-key", key_id(hotkey)))
                 .on_press(move || {
-                    core(|c| c.clear_talk_key());
+                    core(|c| c.clear_key(hotkey));
                 })
         }))
-        .child(key_button(state))
+        .child(key_button(state, hotkey))
 }
 
-/// Shows the talk key; a press waits for the next key or mouse button,
-/// and a second press, or Esc, stops waiting. It stays while the key
-/// changes, so it keeps the focus.
-fn key_button(state: State) -> View {
-    let key = move || state.talk_settings().key;
+/// Shows the hotkey's key; a press waits for the next key or mouse
+/// button, and a second press, or Esc, stops waiting. It stays while the
+/// key changes, so it keeps the focus.
+fn key_button(state: State, hotkey: Hotkey) -> View {
+    let key = move || state.talk_settings().row(hotkey).cloned();
     let value = move || key().map(|k| k.value).unwrap_or_default();
     let capturing = move || key().is_some_and(|k| k.capturing);
     let off = move || key().is_some_and(|k| !k.can_bind && !k.capturing);
@@ -760,8 +783,8 @@ fn key_button(state: State) -> View {
         })
         .key_feedback()
         .role(AccessibilityRole::Button)
-        .label(strings::TALK_KEY)
-        .test_id("talk-key")
+        .label(scene::key_label(hotkey))
+        .test_id(&format!("{}-key", key_id(hotkey)))
         .accessibility_value(move || {
             Some(AccessibilityValue {
                 text: Some(value().into()),
@@ -778,7 +801,7 @@ fn key_button(state: State) -> View {
                 // The window's capture rule holds only over a view with the
                 // focus: without one, Esc would close the window.
                 at.focus();
-                core(|c| c.bind_talk_key());
+                core(|c| c.bind_key(hotkey));
             }
         })
         .child(
@@ -789,8 +812,8 @@ fn key_button(state: State) -> View {
         )
 }
 
-/// Why the talk key does not talk now. macOS asks for Input Monitoring
-/// only on the user's press of 允许.
+/// Why no key acts now, or why the talk key does not talk. macOS asks for
+/// Input Monitoring only on the user's press: of 允许, or of a key row.
 fn talk_problem(problem: TalkProblem) -> impl IntoElement {
     note_row(banner(problem.line, true)).child(problem.ask.then(|| {
         button(Button::Secondary, strings::ALLOW).on_press(move || {

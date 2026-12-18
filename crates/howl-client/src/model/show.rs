@@ -103,7 +103,7 @@ impl Model {
             avatar: self.prefs.avatar.map(|h| self.own_img(h)),
             transmit: self.keys.transmit,
             threshold: self.prefs.threshold,
-            talk_key: self.keys.talk_key,
+            keys: self.keys.bindings,
             cues: self.prefs.cues,
             notify: self.prefs.notify,
             share_quality: self.prefs.share_quality,

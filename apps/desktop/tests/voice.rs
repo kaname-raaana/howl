@@ -4,6 +4,8 @@ mod support;
 mod call_follows;
 #[path = "voice/floating.rs"]
 mod floating;
+#[path = "voice/hotkeys.rs"]
+mod hotkeys;
 #[path = "voice/keys.rs"]
 mod keys;
 #[path = "voice/mic.rs"]

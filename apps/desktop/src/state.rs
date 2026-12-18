@@ -234,7 +234,7 @@ impl State {
     /// While a binding waits for a key, the settings window keeps every
     /// key, so the press that binds does nothing else there.
     pub fn key_capture(&self) -> KeyCapture {
-        if self.live.talk.with(|t| t.capturing) {
+        if self.live.talk.with(|t| t.capturing.is_some()) {
             KeyCapture::All
         } else {
             KeyCapture::None

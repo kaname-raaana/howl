@@ -565,8 +565,8 @@ words! {
     /// The dock's voice line, pressed: the window shows the call's server.
     BACK_TO_CALL: "回到通话", "Back to call";
 
-    // Push to talk: the two modes, the talk key's row, and why it does not
-    // talk.
+    // Push to talk: the two modes, the hotkey rows, and why a key does not
+    // act.
     INPUT_MODE: "输入模式", "Input mode";
     VOICE_ACTIVITY: "语音激活", "Voice activity";
     /// How loud speech must be for 语音激活 to send: a mark on the meter.
@@ -575,9 +575,13 @@ words! {
     THRESHOLD_AUTO: "自动", "Auto";
     PUSH_TO_TALK: "按键说话", "Push to talk";
     TALK_KEY: "说话按键", "Talk key";
-    NO_TALK_KEY: "未设置", "Not set";
-    /// Unbinds the talk key.
-    CLEAR_TALK_KEY: "清除", "Clear";
+    /// Each press mutes or unmutes, in any app.
+    MUTE_KEY: "闭麦快捷键", "Mute shortcut";
+    /// Each press turns the sound off or on, in any app.
+    DEAFEN_KEY: "关闭声音快捷键", "Deafen shortcut";
+    NO_KEY: "未设置", "Not set";
+    /// Unbinds a row's key.
+    CLEAR_KEY: "清除", "Clear";
     /// While a capture waits; Escape binds nothing.
     PRESS_A_KEY: "请按下按键，Esc 取消", "Press a key. Esc cancels.";
     /// While secure input hides every other key.
