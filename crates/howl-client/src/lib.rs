@@ -71,8 +71,9 @@ pub use video::{
     VideoFrame,
 };
 // The share limit, which `Room::takes_share` applies, and the bounds of
-// a chat message and a chat file, which a front end's words name.
-pub use howl_proto::{MAX_CHAT_CHARS, MAX_FILE, MAX_SHARES};
+// a chat message, a chat file and a name, which a front end's words and
+// fields hold to.
+pub use howl_proto::{MAX_CHAT_CHARS, MAX_FILE, MAX_NAME_CHARS, MAX_SHARES};
 pub use view::*;
 
 // The client is where codec and wire meet: every Opus packet must fit a

@@ -121,6 +121,10 @@ words! {
     JOIN_VOICE: "加入语音", "Join voice";
     /// The people online on the server who are in no voice.
     NOT_IN_VOICE: "不在语音", "Not in voice";
+    /// Shows a channel's chat without moving there.
+    VIEW_MESSAGES: "查看消息", "View messages";
+    /// Ends the link to a server, which stays saved; 加入 comes back.
+    DISCONNECT: "断开连接", "Disconnect";
     MEMBERS: "成员", "Members";
     // The call's state, then the channel.
     CONNECTED: "已连接", "Connected";
