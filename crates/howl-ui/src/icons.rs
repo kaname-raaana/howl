@@ -207,6 +207,16 @@ fn capsule(x: f32, y: f32, h: f32) -> String {
     )
 }
 
+/// The bars' ink: `ink` while online, warning when poor, else the
+/// secondary text's.
+pub(crate) fn signal_ink(signal: Signal, ink: Rgba, p: &Palette) -> Rgba {
+    match signal {
+        Signal::Good(_) | Signal::Measuring => ink,
+        Signal::Poor(_) => p.warning,
+        _ => p.text_secondary,
+    }
+}
+
 /// How the bars move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pulse {
@@ -259,11 +269,7 @@ struct Bars {
 fn bars(signal: Signal, ink: Rgba, p: &Palette) -> Bars {
     let lit = signal.bars();
     Bars {
-        ink: match signal {
-            Signal::Good(_) | Signal::Measuring => ink,
-            Signal::Poor(_) => p.warning,
-            _ => p.text_secondary,
-        },
+        ink: signal_ink(signal, ink, p),
         rest: [0, 1, 2].map(|i| if i < lit { 1.0 } else { OPACITY_UNLIT }),
         pulse: match signal {
             Signal::Measuring => Pulse::Breathe,

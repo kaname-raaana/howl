@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use howl_client::LinkSample;
 
+use crate::language::Word;
 pub use crate::scene::GOOD_LATENCY_MS;
+use crate::{scene, strings};
 
 /// The loss above which a point shows as poor: 5 %.
 pub const GOOD_LOSS_PERMILLE: u32 = 50;
@@ -164,6 +166,99 @@ impl LinkTrend {
     }
 }
 
+/// One of the numbers under the chart: its name, its value and its unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub label: Word,
+    pub value: String,
+    pub unit: String,
+}
+
+/// The lines of the tip over a point: its round trip, its loss, and
+/// when it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tip {
+    pub value: String,
+    pub loss: String,
+    pub time: String,
+    pub poor: bool,
+}
+
+impl LinkTrend {
+    /// The round trip now, as the panel's large number.
+    pub fn now(&self) -> String {
+        known(self.now_ms.map(|ms| ms.to_string()))
+    }
+
+    /// 平均延迟, 抖动, 丢包 and 重连, in that order.
+    pub fn stats(&self) -> [Stat; 4] {
+        let stat = |label, value, unit: &str| Stat {
+            label,
+            value,
+            unit: unit.to_owned(),
+        };
+        let ms = |v: Option<u32>| known(v.map(|v| v.to_string()));
+        [
+            stat(strings::AVG_LATENCY, ms(self.avg_ms), strings::MS),
+            stat(strings::JITTER, ms(self.jitter_ms), strings::MS),
+            stat(
+                strings::PACKET_LOSS,
+                known(self.loss_avg_permille.map(strings::tenths)),
+                strings::PERCENT,
+            ),
+            stat(
+                strings::RECONNECTS,
+                self.reconnects.to_string(),
+                &strings::times(self.reconnects),
+            ),
+        ]
+    }
+
+    /// The chart for a screen reader: the stats with the peak.
+    pub fn summary(&self) -> String {
+        let ms = |v: Option<u32>| known(v.map(strings::round_trip));
+        let loss = self.loss_avg_permille.map(percent);
+        strings::link_summary(
+            &ms(self.avg_ms),
+            &ms(self.peak_ms),
+            &known(loss),
+            self.reconnects,
+        )
+    }
+
+    /// The tip over point `index`, whose span ends at `now_ms`, in this
+    /// device's time.
+    pub fn tip(&self, index: usize, now_ms: u64) -> Tip {
+        let point = self.points.get(index).copied().unwrap_or(Point::Unknown);
+        let value = match (point, self.span) {
+            (Point::Up { rtt_ms, .. }, Span::TenMinutes) => strings::round_trip(rtt_ms),
+            (Point::Up { rtt_ms, .. }, Span::Hour) => strings::mean_round_trip(rtt_ms),
+            (Point::Down, _) => strings::GAP_POINT.get().to_owned(),
+            (Point::Unknown, _) => strings::NOT_KNOWN.to_owned(),
+        };
+        let back = (self.points.len().saturating_sub(index + 1)) as u64;
+        let at = now_ms.saturating_sub(back * self.span.step_secs() * 1000);
+        Tip {
+            value,
+            loss: strings::loss_of(&known(point.loss_permille().map(percent))),
+            time: match self.span {
+                Span::TenMinutes => scene::clock_seconds(at),
+                Span::Hour => scene::clock(at),
+            },
+            poor: point.rtt_ms().is_some_and(poor_latency),
+        }
+    }
+}
+
+fn known(value: Option<String>) -> String {
+    value.unwrap_or_else(|| strings::NOT_KNOWN.to_owned())
+}
+
+/// A loss as the panel writes it: a percent with one decimal.
+fn percent(permille: u32) -> String {
+    format!("{}{}", strings::tenths(permille), strings::PERCENT)
+}
+
 /// Whether a round trip is too slow for good voice.
 pub fn poor_latency(ms: u32) -> bool {
     ms > GOOD_LATENCY_MS
@@ -316,6 +411,53 @@ mod tests {
         assert_eq!((t.ceiling_ms, t.loss_ceiling_permille), (300, 150));
         let t = LinkTrend::of(&[up(300, Some(150))], Span::TenMinutes);
         assert_eq!((t.ceiling_ms, t.loss_ceiling_permille), (300, 150));
+    }
+
+    #[test]
+    fn the_numbers_read_with_their_units_and_a_dash_when_unknown() {
+        let t = LinkTrend::of(&[up(30, Some(12)), DOWN, up(34, Some(0))], Span::TenMinutes);
+        let stats = t.stats().map(|s| (s.label.get(), s.value, s.unit));
+        assert_eq!(
+            stats,
+            [
+                ("平均延迟", "32".to_owned(), "ms".to_owned()),
+                ("抖动", "—".to_owned(), "ms".to_owned()),
+                ("丢包", "0.6".to_owned(), "%".to_owned()),
+                ("重连", "1".to_owned(), "次".to_owned()),
+            ]
+        );
+        assert_eq!(t.now(), "34");
+        let empty = LinkTrend::of(&[], Span::Hour);
+        assert_eq!(empty.now(), "—");
+        assert_eq!(
+            empty.summary(),
+            "近期：平均延迟 —，最高 —，平均丢包 —，重连 0 次"
+        );
+    }
+
+    #[test]
+    fn a_tip_reads_the_point_its_loss_and_its_time() {
+        let now = 1_000_000_000;
+        let t = LinkTrend::of(&[up(160, Some(12)), DOWN, up(28, None)], Span::TenMinutes);
+        let tip = t.tip(57, now);
+        assert_eq!(
+            (tip.value.as_str(), tip.loss.as_str(), tip.poor),
+            ("160 ms", "丢包 1.2%", true)
+        );
+        assert_eq!(tip.time, scene::clock_seconds(now - 20_000));
+        let gap = t.tip(58, now);
+        assert_eq!(
+            (gap.value.as_str(), gap.loss.as_str()),
+            ("重连中", "丢包 —")
+        );
+        assert_eq!(t.tip(59, now).time, scene::clock_seconds(now));
+        assert_eq!(t.tip(0, now).value, "—", "before the history");
+        let hour = LinkTrend::of(&[up(28, None)], Span::Hour);
+        let tip = hour.tip(59, now);
+        assert_eq!(
+            (tip.value.as_str(), tip.time),
+            ("平均 28 ms", scene::clock(now))
+        );
     }
 
     #[test]
