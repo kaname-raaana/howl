@@ -11,7 +11,7 @@ use std::{iter, thread};
 
 use howl_audio::{
     Boundary, CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET, Media,
-    MicLevel, Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
+    Mic, MicLevel, Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
 };
 
 #[global_allocator]
@@ -22,10 +22,25 @@ fn without_heap(what: &str, f: impl FnOnce()) {
 }
 
 /// Runs a callback as a Duplex does, with the capture boundary's epoch it
-/// read for `input`.
+/// read for `input`, from a platform that levels the microphone, so what
+/// goes out is what came in.
 fn process(media: &mut Media, boundary: &Boundary, input: &[f32], output: &mut [f32]) {
-    let epoch = boundary.epoch();
-    without_heap("process", || media.process(input, epoch, output));
+    capture(media, boundary, input, output, true);
+}
+
+/// `process`, from a platform that levels the microphone or not.
+fn capture(
+    media: &mut Media,
+    boundary: &Boundary,
+    input: &[f32],
+    output: &mut [f32],
+    leveled: bool,
+) {
+    let mic = Mic {
+        epoch: boundary.epoch(),
+        leveled,
+    };
+    without_heap("process", || media.process(input, mic, output));
 }
 
 /// What a plain Opus decoder makes of `packets`.
@@ -1078,6 +1093,54 @@ fn the_gate_rates_the_capture_and_frames_go_denoised_only_when_asked() {
         let expected = gated.iter().map(|&k| (k, encoded[k as usize].clone()));
         assert!(sent.into_iter().eq(expected), "denoise {denoise}");
     }
+}
+
+/// 2 s of recorded speech with a pause, 8 times, at about -40 dBFS:
+/// `silero/export.py fixture` turned down 20 dB.
+fn quiet_speech() -> Vec<f32> {
+    let pcm = include_bytes!("../silero/fixture.pcm").as_chunks().0.iter();
+    let once: Vec<f32> = pcm
+        .map(|b| 0.1 * f32::from(i16::from_le_bytes(*b)) / 32768.0)
+        .collect();
+    once.repeat(8)
+}
+
+/// A microphone that its platform does not level goes out leveled. The
+/// gate and the meter rate each frame before the level changes, so they
+/// send the same frames and read the same levels either way.
+#[test]
+fn a_microphone_no_platform_levels_goes_out_leveled_and_gated_as_before() {
+    let talk = quiet_speech();
+    let run = |leveled: bool| {
+        let (mut media, mut port) = media().unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let (mut sent, mut heard, mut levels) = (Vec::new(), Vec::new(), Vec::new());
+        for chunk in talk.chunks(480) {
+            let boundary = port.boundary();
+            capture(&mut media, &boundary, chunk, &mut [0.0; 480], leveled);
+            port.collect(|frame, packet| {
+                let mut pcm = [0.0; FRAME];
+                decoder.decode(packet, &mut pcm).unwrap();
+                sent.push(frame);
+                // The second half, by when the gain has adapted.
+                if frame as usize >= talk.len() / FRAME / 2 {
+                    heard.extend_from_slice(&pcm);
+                }
+            });
+            levels.push(port.level());
+        }
+        (sent, 20.0 * level(&heard).log10(), levels)
+    };
+    let (sent, as_is, levels) = run(true);
+    let (sent_leveled, leveled, levels_leveled) = run(false);
+    println!(
+        "speech sent at {as_is:.1} dBFS as captured, {leveled:.1} dBFS leveled, {} frames",
+        sent.len()
+    );
+    assert!(sent.len() > 200);
+    assert_eq!(sent, sent_leveled);
+    assert_eq!(levels, levels_leveled);
+    assert!(leveled > as_is + 10.0, "{as_is} -> {leveled}");
 }
 
 /// What `port` sends and the levels it reads, per 20 ms, for `input`

@@ -101,7 +101,14 @@ impl Unit {
             // SAFETY: `unit` has no callback, and nothing uses it after this.
             unsafe { dispose(unit) };
         })?;
-        let this = Self::over(unit, (frames as usize).max(min_input), shared);
+        // VPIO's automatic gain control is on by default (AudioUnitProperties.h,
+        // kAUVoiceIOProperty_VoiceProcessingEnableAGC), and a bypass turns
+        // it off with the rest.
+        let echo = match cancel_echo {
+            true => Echo::Platform { levels: true },
+            false => Echo::Off,
+        };
+        let this = Self::over(unit, (frames as usize).max(min_input), echo, shared);
         let render_callback = AURenderCallbackStruct {
             inputProc: Some(render),
             inputProcRefCon: this.io.as_ptr().cast(),
@@ -125,14 +132,14 @@ impl Unit {
 
     /// A Unit over `unit` with a microphone buffer of `frames`, before its
     /// callback is set.
-    fn over(unit: AudioUnit, frames: usize, shared: &Arc<Shared>) -> Self {
+    fn over(unit: AudioUnit, frames: usize, echo: Echo, shared: &Arc<Shared>) -> Self {
         let io = Io {
             unit,
             retired: AtomicBool::new(false),
             started: Instant::now(),
             heard: AtomicU64::new(0),
             frames,
-            feed: Feed::new(shared, frames, Echo::Platform),
+            feed: Feed::new(shared, frames, echo),
         };
         Self {
             io: NonNull::from(Box::leak(Box::new(io))),
@@ -472,13 +479,13 @@ pub(crate) mod tests {
     /// A Unit over a null AudioUnit, which CoreAudio refuses at every step,
     /// so dropping it leaks its Io and touches no device.
     pub(crate) fn fake(shared: &Arc<Shared>) -> Unit {
-        Unit::over(ptr::null_mut(), FRAMES, shared)
+        Unit::over(ptr::null_mut(), FRAMES, Echo::Off, shared)
     }
 
     /// A Unit over `unit` that never started.
     #[cfg(target_os = "ios")]
     pub(crate) fn idle(unit: AudioUnit, shared: &Arc<Shared>) -> Unit {
-        Unit::over(unit, FRAMES, shared)
+        Unit::over(unit, FRAMES, Echo::Off, shared)
     }
 
     /// Stops the unit as iOS does in an interruption.

@@ -567,17 +567,13 @@ impl AndroidBridge {
         })
     }
 
-    /// Whether the system has an echo canceller, by
-    /// AcousticEchoCanceler.isAvailable.
-    fn has_echo_canceller(&self) -> Option<bool> {
+    /// Whether the system has the audio effect `class`, such as
+    /// "AcousticEchoCanceler", by its isAvailable.
+    fn has_effect(&self, class: &str) -> Option<bool> {
+        let class = format!("android/media/audiofx/{class}");
         self.with_env(|env| {
-            env.call_static_method(
-                "android/media/audiofx/AcousticEchoCanceler",
-                "isAvailable",
-                "()Z",
-                &[],
-            )?
-            .z()
+            env.call_static_method(class.as_str(), "isAvailable", "()Z", &[])?
+                .z()
         })
     }
 
@@ -801,6 +797,11 @@ fn voice_setters() -> [Option<Setter>; 4] {
 /// device can do, not what one stream or route does, so the process keeps
 /// the first definite answer. A failed query, or no app as in CLI tests,
 /// counts on Android for that open and asks again at the next.
+///
+/// Android levels the voice too where AutomaticGainControl.isAvailable says
+/// it can (Unverified: that its VOICE_COMMUNICATION preset then applies
+/// it), else Howl does. A failed query counts as Android's, so no voice is
+/// leveled twice.
 fn echo(cancel_echo: bool) -> Echo {
     static ECHO: OnceLock<Echo> = OnceLock::new();
     if !cancel_echo {
@@ -812,12 +813,18 @@ fn echo(cancel_echo: bool) -> Echo {
     let [_, preset, ..] = voice_setters();
     let known = match preset {
         None => Some(false),
-        Some(_) => android_bridge().and_then(AndroidBridge::has_echo_canceller),
+        Some(_) => android_bridge().and_then(|b| b.has_effect("AcousticEchoCanceler")),
+    };
+    let platform = || {
+        let levels = android_bridge().and_then(|b| b.has_effect("AutomaticGainControl"));
+        Echo::Platform {
+            levels: levels.unwrap_or(true),
+        }
     };
     match known {
-        Some(true) => *ECHO.get_or_init(|| Echo::Platform),
+        Some(true) => *ECHO.get_or_init(platform),
         Some(false) => *ECHO.get_or_init(|| Echo::Software),
-        None => Echo::Platform,
+        None => platform(),
     }
 }
 
@@ -825,7 +832,7 @@ fn echo(cancel_echo: bool) -> Echo {
 /// and none to a VOICE_RECOGNITION one.
 fn mic_preset(echo: Echo) -> ffi::aaudio_input_preset_t {
     match echo {
-        Echo::Platform => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _,
+        Echo::Platform { .. } => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _,
         Echo::Software | Echo::Off => ffi::AAUDIO_INPUT_PRESET_VOICE_RECOGNITION as _,
     }
 }
@@ -1351,7 +1358,7 @@ mod tests {
     fn idle_period(shared: &Arc<Shared>) -> Box<Period> {
         Box::new(Period {
             mic: None,
-            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform),
+            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform { levels: true }),
             health: health(),
             chunk: Box::new([]),
             reads: 0,
@@ -1363,7 +1370,7 @@ mod tests {
     #[test]
     fn only_android_echo_cancelling_opens_a_voice_communication_microphone() {
         let communication = ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _;
-        assert_eq!(mic_preset(Echo::Platform), communication);
+        assert_eq!(mic_preset(Echo::Platform { levels: false }), communication);
         assert_ne!(mic_preset(Echo::Software), communication);
         assert_ne!(mic_preset(Echo::Off), communication);
     }

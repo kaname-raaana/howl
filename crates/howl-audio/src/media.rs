@@ -9,6 +9,7 @@ use std::{array, iter, mem};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::agc::Agc;
 use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
 use crate::{
     Cue, DEFAULT_BITRATE, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
@@ -187,6 +188,8 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         bitrate: DEFAULT_BITRATE as u32,
         denoiser: Denoiser::new(),
         vad: Vad::new(),
+        agc: Agc::new(),
+        leveled: false,
         captured: [0.0; FRAME],
         filled: 0,
         skipped_samples: 0,
@@ -235,6 +238,11 @@ pub struct Media {
     bitrate: u32,
     denoiser: Denoiser,
     vad: Vad,
+    /// Levels what goes out unless the platform did. Not reset at a
+    /// crossing, so each press of the talk key keeps the gain it learned.
+    agc: Agc,
+    /// `Mic::leveled` of the samples in `captured`.
+    leveled: bool,
     captured: [f32; FRAME],
     filled: usize,
     /// Remainder samples skipped while muted or stalled, so `frame` advances
@@ -305,10 +313,10 @@ impl Media {
     /// Port keeps sending. Each walks the voice list once, so that work is
     /// bounded by 256 times 64 voices.
     ///
-    /// `epoch` is the capture boundary's epoch for `input`, as the Duplex
-    /// gives it: a crossing after the Duplex read it counts from the next
-    /// call, as it does for the Duplex.
-    pub fn process(&mut self, input: &[f32], epoch: u64, output: &mut [f32]) {
+    /// `mic` says what `input` is, as the Duplex gives it: a crossing after
+    /// the Duplex read its epoch counts from the next call, as it does for
+    /// the Duplex.
+    pub fn process(&mut self, input: &[f32], mic: Mic, output: &mut [f32]) {
         // From the last call's end, so a slow call is no stall.
         if self.ended.is_some_and(|at| at.elapsed() >= STALL) {
             self.shared.playback_epoch.fetch_add(1, AcqRel);
@@ -358,10 +366,13 @@ impl Media {
             }
         }
 
-        if epoch != self.capture_epoch {
-            self.capture_epoch = epoch;
+        if mic.epoch != self.capture_epoch {
+            self.capture_epoch = mic.epoch;
             self.reset_capture();
         }
+        // Only a crossing changes it, and the crossing dropped the half
+        // frame.
+        self.leveled = mic.leveled;
         // Each mute and the overflow crossed the boundary, so nothing is
         // left to reset when capture resumes.
         let metering = self.shared.metering.load(Relaxed);
@@ -500,10 +511,16 @@ impl Media {
             self.frame = self.frame.wrapping_add(1);
             return;
         }
-        let pcm = match self.shared.denoise.load(Relaxed) {
-            true => &clean,
-            false => &self.captured,
+        let mut pcm = match self.shared.denoise.load(Relaxed) {
+            true => clean,
+            false => self.captured,
         };
+        // After the gate, which rates the frame as its constants were
+        // measured, and after noise suppression where it runs, as WebRTC
+        // orders them.
+        if !self.leveled {
+            self.agc.process(&mut pcm);
+        }
         let bitrate = self.shared.bitrate.load(Relaxed);
         if bitrate != self.bitrate && self.encoder.set_bitrate(bitrate as i32).is_ok() {
             self.bitrate = bitrate;
@@ -515,7 +532,7 @@ impl Media {
             len: 0,
             data: [0; MAX_PACKET],
         };
-        if let Ok(len) = self.encoder.encode(pcm, &mut packet.data) {
+        if let Ok(len) = self.encoder.encode(&pcm, &mut packet.data) {
             packet.len = len;
             if self.outbox.push(packet).is_err() {
                 // Outbox overflow: the network side stalled. Crossing the
@@ -651,6 +668,16 @@ impl Boundary {
     pub fn epoch(&self) -> u64 {
         self.0.load(Acquire)
     }
+}
+
+/// What a period's microphone samples are, as the Duplex gives them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mic {
+    /// The capture boundary's epoch the Duplex read for the samples.
+    pub epoch: u64,
+    /// The platform's voice processing already levels them (AGC), so
+    /// `Media` sends them at the level they have.
+    pub leveled: bool,
 }
 
 /// The network half. It may allocate and never blocks: a full queue drops,
@@ -933,7 +960,14 @@ mod tests {
             port.talk().set(Some(key));
             for _ in 0..20 {
                 let epoch = media.shared.capture.epoch();
-                media.process(&tone, epoch, &mut [0.0; FRAME]);
+                media.process(
+                    &tone,
+                    Mic {
+                        epoch,
+                        ..Mic::default()
+                    },
+                    &mut [0.0; FRAME],
+                );
                 port.collect(|_, _| {});
             }
             assert!(media.vad.is_fresh(), "key down {key}");

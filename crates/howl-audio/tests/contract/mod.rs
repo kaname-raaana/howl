@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use howl_audio::{Boundary, Choice, Device, DeviceEvent, Direction, Duplex, SAMPLE_RATE, devices};
+use howl_audio::{
+    Boundary, Choice, Device, DeviceEvent, Direction, Duplex, Mic, SAMPLE_RATE, devices,
+};
 
 /// How the contract verifies the device stays active while open and after a
 /// callback panic, and stops on drop.
@@ -155,7 +157,7 @@ pub fn switched(events: &mpsc::Receiver<DeviceEvent>) -> (Device, Device) {
 /// after that.
 pub fn open(
     choice: Choice,
-    callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
+    callback: impl FnMut(&[f32], Mic, &mut [f32]) + Send + 'static,
 ) -> (Duplex, mpsc::Receiver<DeviceEvent>, (Device, Device)) {
     let (record, received) = recorder();
     let duplex = Duplex::open(choice, Boundary::default(), record, callback).unwrap();
