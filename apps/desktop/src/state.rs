@@ -15,6 +15,7 @@ use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
+use crate::drag::Mover;
 use crate::parts::{Face, face};
 
 /// What the dock opens above itself; one at a time.
@@ -87,6 +88,8 @@ pub struct State {
     /// their card.
     pub preview_big: Signal<bool>,
     pub updater: Updater,
+    /// A person dragged onto a channel.
+    pub mover: Mover,
 }
 
 impl Shell for State {
@@ -201,6 +204,7 @@ impl State {
             preview_big: signal(false),
             picture_source: signal(None),
             updater: Updater::new(dir),
+            mover: Mover::new(live),
         }
     }
 

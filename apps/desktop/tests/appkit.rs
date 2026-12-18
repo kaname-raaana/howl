@@ -6,13 +6,15 @@
 //! glass included: the screen must be unlocked, and the terminal allowed
 //! to record it. `HOWL_APPEARANCE=light|dark|warm` picks the appearance.
 //! AppKit runs one app per process, so each flow runs in a process of its
-//! own: the first launch, a call, then the settings window's pages.
+//! own: the first launch, a call, the settings window's pages, then an
+//! admin dragging a person onto another channel with the mouse.
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat, watch, on-top (the share's own window, 总在最前
 //! pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
-//! server never joined in view), retry, lobby and settings-<page>. The
+//! server never joined in view), retry, lobby, settings-<page>, drag (Bob
+//! held over 游戏开黑) and dropped. The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (the pointer on
@@ -37,7 +39,7 @@ fn main() -> std::process::ExitCode {
         return macos::run(&flow);
     }
     let mut failed = false;
-    for flow in ["first", "call", "settings", "network"] {
+    for flow in ["first", "call", "settings", "network", "drag"] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
             .status()
@@ -72,7 +74,9 @@ mod macos {
 
     use crate::support::path::Path;
     use crate::support::video::FakeVideo;
-    use crate::support::{Peer, named_server, server_with_history, stoppable_server};
+    use crate::support::{
+        Peer, members_only_server_with, named_server, server_with_history, stoppable_server,
+    };
 
     /// Stops the server, once the room has been checked.
     static STOP: Mutex<Option<tokio::sync::oneshot::Sender<()>>> = Mutex::new(None);
@@ -896,6 +900,94 @@ mod macos {
         app()
     }
 
+    /// The leftmost button labelled `label`, in screen points: a row of
+    /// the tree, not a card on the stage.
+    fn row(t: &[Element], label: &str) -> Option<NSRect> {
+        (t.iter())
+            .filter(|e| e.role == "AXButton" && e.label == label)
+            .min_by(|a, b| a.frame.origin.x.total_cmp(&b.frame.origin.x))
+            .map(|e| e.frame)
+    }
+
+    /// Sends the window the left button's events of `kind` at the middle
+    /// of each of `at`, in screen points, as a mouse does. Each has a
+    /// later time: the app ignores a move at the time of the last.
+    fn mouse(kind: NSEventType, at: &[NSRect]) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static EVENTS: AtomicU32 = AtomicU32::new(0);
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let w = window(mtm).expect("the window");
+        for r in at {
+            let f = w.convertRectFromScreen(*r);
+            let middle = NSPoint::new(
+                f.origin.x + f.size.width / 2.0,
+                f.origin.y + f.size.height / 2.0,
+            );
+            let n = EVENTS.fetch_add(1, Ordering::Relaxed);
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                middle,
+                NSEventModifierFlags::empty(),
+                1.0 + f64::from(n) * 0.016,
+                w.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .expect("a mouse event");
+            w.sendEvent(&event);
+        }
+    }
+
+    /// An admin drags Bob from his row in the tree onto 游戏开黑 with the
+    /// mouse: the chip follows the pointer over the channel, and Bob lands
+    /// there once the button lifts.
+    #[component]
+    fn Drag() -> impl IntoElement {
+        spawn(async {
+            until("Bob in the tree", |t| {
+                row(t, "Bob").is_some() && row(t, "游戏开黑").is_some()
+            })
+            .await;
+            // The first launch's guide dims the window: it goes first.
+            if on_main(|| press("跳过引导")).await {
+                until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+            }
+            let t = on_main(tree).await;
+            let (from, to) = (row(&t, "Bob").unwrap(), row(&t, "游戏开黑").unwrap());
+            let path: Vec<NSRect> = (1..=12)
+                .map(|i| {
+                    let k = f64::from(i) / 12.0;
+                    let mut r = from;
+                    r.origin.x += (to.origin.x - from.origin.x) * k;
+                    r.origin.y += (to.origin.y - from.origin.y) * k;
+                    r
+                })
+                .collect();
+            on_main(move || {
+                mouse(NSEventType::LeftMouseDown, &[from]);
+                mouse(NSEventType::LeftMouseDragged, &path);
+            })
+            .await;
+            shot("drag").await;
+            on_main(move || mouse(NSEventType::LeftMouseUp, &[to])).await;
+            // Screen points count up: a lower row has a smaller y.
+            until("Bob in 游戏开黑", |t| {
+                let y = |l: &str| row(t, l).map(|r| r.origin.y);
+                match (y("游戏开黑"), y("Bob"), y("自习室")) {
+                    (Some(c), Some(b), Some(n)) => c > b && b > n,
+                    _ => false,
+                }
+            })
+            .await;
+            shot("dropped").await;
+            println!("ok");
+            std::process::exit(0);
+        });
+        app()
+    }
+
     #[component]
     fn Probe() -> impl IntoElement {
         spawn(check());
@@ -1000,6 +1092,22 @@ mod macos {
                 check_updates: false,
             });
             return run_app(AppSource::Rust(Root::of::<First>()), options);
+        }
+        if flow == "drag" {
+            // This user is the admin; Bob, a member, waits in 大厅.
+            let (addr, key, admin, mut invites) = members_only_server_with(1);
+            let bob = Peer::join_with_invite(
+                &dirs.path().join("Bob"),
+                addr,
+                key,
+                "Bob",
+                0,
+                false,
+                invites.pop(),
+            );
+            std::mem::forget(bob);
+            configure(crate::support::config(dir, addr, key, Some(admin)));
+            return run_app(AppSource::Rust(Root::of::<Drag>()), options);
         }
         // Yesterday evening's chat, so the shots show a day line and one
         // name line over a person's messages close together.

@@ -37,6 +37,7 @@ pub fn dock(state: State) -> View {
     } else {
         theme::DOCK_BOTTOM
     };
+    state.mover.part(crate::drag::Part::Cover, at);
     view()
         .absolute()
         .left(px(theme::CARD_INSET))

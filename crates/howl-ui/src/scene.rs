@@ -303,15 +303,23 @@ pub fn person_menu(
     menu
 }
 
-/// The channels an admin may move `target` to, in order: anyone else
-/// online, to any channel but theirs, while the server is online.
+/// Whether this user, as an admin, may move `target` to another channel:
+/// anyone else online, while the server is online.
+pub fn can_move(server: &Server, target: UserId) -> bool {
+    server.room.as_ref().is_some_and(|room| {
+        Phase::of(Some(server)) == Phase::Online
+            && is_admin(room)
+            && target != room.me
+            && room.members.iter().any(|m| m.id == target)
+    })
+}
+
+/// The channels an admin may move `target` to, in order: any channel but
+/// theirs, when `can_move` allows it.
 pub fn move_targets(server: &Server, target: UserId) -> Vec<Channel> {
-    let Some(room) = server.room.as_ref() else {
+    let Some(room) = server.room.as_ref().filter(|_| can_move(server, target)) else {
         return Vec::new();
     };
-    if Phase::of(Some(server)) != Phase::Online || !is_admin(room) || target == room.me {
-        return Vec::new();
-    }
     let Some(m) = room.members.iter().find(|m| m.id == target) else {
         return Vec::new();
     };
@@ -319,6 +327,50 @@ pub fn move_targets(server: &Server, target: UserId) -> Vec<Channel> {
         .filter(|c| c.id != m.channel)
         .cloned()
         .collect()
+}
+
+/// What dropping a person on a channel does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// This user joins the channel, as a press on it does.
+    Join(ChannelId),
+    /// An admin moves someone else there, as 移动到 does.
+    Move(UserId, ChannelId),
+}
+
+impl Landing {
+    pub fn channel(self) -> ChannelId {
+        match self {
+            Landing::Join(c) | Landing::Move(_, c) => c,
+        }
+    }
+}
+
+/// What dropping `who` on `channel` does: this user joins it while the
+/// server is online, and an admin moves anyone else as `can_move` allows.
+/// Nothing onto the channel `who` is in already.
+pub fn landing(server: &Server, who: UserId, channel: ChannelId) -> Option<Landing> {
+    let room = server.room.as_ref()?;
+    room.channels.iter().find(|c| c.id == channel)?;
+    let m = room.members.iter().find(|m| m.id == who)?;
+    if m.channel == channel {
+        return None;
+    }
+    if who == room.me {
+        Phase::of(Some(server))
+            .can_join_channel()
+            .then_some(Landing::Join(channel))
+    } else {
+        can_move(server, who).then_some(Landing::Move(who, channel))
+    }
+}
+
+/// Whether `who` may be dragged at all: some channel would take them.
+pub fn can_drag(server: &Server, who: UserId) -> bool {
+    server
+        .room
+        .as_ref()
+        .is_some_and(|room| (room.channels.iter()).any(|c| landing(server, who, c.id).is_some()))
 }
 
 /// One item of an admin's menu on a channel.
@@ -2819,6 +2871,41 @@ mod tests {
         assert!(move_targets(&away, bob.id).is_empty());
         let s_bob = server(Status::Online, Some(room(2, vec![ann.clone(), bob])));
         assert!(move_targets(&s_bob, ann.id).is_empty(), "not an admin");
+    }
+
+    /// A drop moves someone else as the menu does, and this user joins
+    /// any channel as a press on it does; never onto their own channel.
+    #[test]
+    fn a_drop_lands_as_the_menu_and_a_press_do() {
+        let (lobby, games, nowhere) = (ChannelId(1), ChannelId(2), ChannelId(9));
+        let mut ann = member(1, 1);
+        ann.admin = true;
+        let bob = member(2, 2);
+        let r = room(1, vec![ann.clone(), bob.clone()]);
+        let s = server(Status::Online, Some(r.clone()));
+        assert_eq!(
+            landing(&s, bob.id, lobby),
+            Some(Landing::Move(bob.id, lobby))
+        );
+        assert_eq!(landing(&s, bob.id, games), None, "Bob's own channel");
+        assert_eq!(landing(&s, bob.id, nowhere), None, "no such channel");
+        assert_eq!(landing(&s, ann.id, games), Some(Landing::Join(games)));
+        assert_eq!(landing(&s, ann.id, lobby), None, "this user's own channel");
+        assert!(can_drag(&s, bob.id) && can_drag(&s, ann.id));
+        assert!(!can_drag(&s, UserId([9; 32])), "offline");
+
+        // Not an admin: only oneself.
+        let s_bob = server(
+            Status::Online,
+            Some(room(2, vec![ann.clone(), bob.clone()])),
+        );
+        assert_eq!(landing(&s_bob, ann.id, games), None);
+        assert!(!can_drag(&s_bob, ann.id));
+        assert_eq!(landing(&s_bob, bob.id, lobby), Some(Landing::Join(lobby)));
+
+        // Retrying: nothing lands.
+        let away = server(retrying(1, 500), Some(r));
+        assert!(!can_drag(&away, bob.id) && !can_drag(&away, ann.id));
     }
 
     /// The menu is an admin's, and offers 新建频道 and 删除频道 as the

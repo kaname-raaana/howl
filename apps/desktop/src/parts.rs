@@ -222,6 +222,15 @@ pub fn icon(
         .into_element()
 }
 
+/// No one's face: an empty disc, while the person is not known yet.
+pub fn blank() -> Face {
+    Face {
+        image: None,
+        initial: String::new(),
+        color: colors().fill_key,
+    }
+}
+
 /// A person's avatar: their picture, else their initial on their color.
 pub fn face_of(m: &Member) -> Face {
     face(images::member_face(m))
