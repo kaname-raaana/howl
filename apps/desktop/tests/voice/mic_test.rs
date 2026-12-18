@@ -107,12 +107,8 @@ fn the_mic_test_plays_out_of_a_call_on_headphones_until_it_ends() {
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");
     until(&mut app, "off in a call", |a| off(a, "通话中无法试音"));
-    app.press_window_close("settings").unwrap();
-
     app.press("role:button[离开]").unwrap();
     app.wait_id("role:button[加入]");
-    app.press("id:settings").unwrap();
-    app.wait_id("role:tab[语音]");
     until(&mut app, "off on the loudspeaker", |a| {
         mic.metering() && off(a, "请戴上耳机再试音")
     });
