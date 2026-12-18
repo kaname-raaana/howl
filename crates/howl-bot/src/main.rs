@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -21,7 +22,8 @@ Arguments:
   <PLUGIN>  The directory with plugin.json
 
 Options:
-      --link <LINK>    The extension link an admin made, to register with. A later run needs none
+      --link <LINK>    The extension link an admin made, to register with. A later run needs none.
+                       Give - to read it from stdin, so it stays out of the process list
       --state <STATE>  The extension's key and server; keep it private [default: <PLUGIN>/.howl-bot]
       --trace          Logs every line to and from the plugin
   -h, --help           Print help
@@ -34,7 +36,17 @@ enum Command {
     Help,
 }
 
-fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, cli::Error> {
+/// Reads the command line `args`, and the link from `stdin` for
+/// `--link -`. An error names no link, as a link may hold the token of an
+/// extension link that no one has used yet.
+fn parse(args: impl IntoIterator<Item = OsString>, stdin: impl BufRead) -> Result<Command, String> {
+    read_args(args, stdin).map_err(|e| cli::redact(&e.to_string()))
+}
+
+fn read_args(
+    args: impl IntoIterator<Item = OsString>,
+    stdin: impl BufRead,
+) -> Result<Command, cli::Error> {
     use cli::Arg::*;
     let mut args = cli::Args::new(args, &[]);
     let mut command = None;
@@ -47,9 +59,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, cli::Error
             Short('h') | Long("help") => return Ok(Command::Help),
             Value(v) if command.is_none() && (v == "run" || v == "dev") => command = Some(v),
             Value(v) if command.is_some() && plugin.is_none() => plugin = Some(v.into()),
-            Long("link") => {
-                link = Some(args.read(|l| Invite::parse(l).ok_or("not a howl:// link"))?);
-            }
+            Long("link") => link = Some(args.value()?),
             Long("state") => state = Some(args.value()?.into()),
             Long("trace") => trace = true,
             _ => return Err(arg.unexpected()),
@@ -65,6 +75,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, cli::Error
         }
         return Ok(Command::Dev { plugin, trace });
     }
+    let link = link.map(|l| read_link(l, stdin)).transpose()?;
     let state = state.unwrap_or_else(|| plugin.join(STATE));
     Ok(Command::Run(Options {
         plugin,
@@ -74,9 +85,24 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, cli::Error
     }))
 }
 
+/// The link `--link` gave, or the first line of `stdin` for `-`.
+fn read_link(value: OsString, mut stdin: impl BufRead) -> Result<Invite, cli::Error> {
+    let text = if value == "-" {
+        eprintln!("howl-bot: reading the extension link from stdin");
+        let mut line = String::new();
+        stdin
+            .read_line(&mut line)
+            .map_err(|e| format!("--link -: cannot read stdin: {e}"))?;
+        line
+    } else {
+        value.into_string().unwrap_or_default()
+    };
+    Invite::parse(&text).ok_or_else(|| "--link: not a howl:// link".into())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let command = match parse(std::env::args_os()) {
+    let command = match parse(std::env::args_os(), std::io::stdin().lock()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("howl-bot: {e}\n\n{HELP}");
@@ -110,20 +136,72 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    const LINK: &str = "howl://127.0.0.1:7900/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA?i=AAAAAAAAAAAAAAAAAAAAAA";
+
     fn parse_str(args: &[&str]) -> Result<Command, String> {
+        parse_with_stdin(args, "")
+    }
+
+    fn parse_with_stdin(args: &[&str], stdin: &str) -> Result<Command, String> {
         let args = std::iter::once("howl-bot").chain(args.iter().copied());
-        parse(args.map(OsString::from)).map_err(|e| e.to_string())
+        parse(args.map(OsString::from), stdin.as_bytes())
+    }
+
+    fn run_with(link: &str) -> Command {
+        Command::Run(Options {
+            plugin: "dice".into(),
+            state: PathBuf::from("dice").join(STATE),
+            link: Invite::parse(link),
+            trace: false,
+        })
+    }
+
+    #[test]
+    fn the_link_comes_from_stdin_for_a_dash() {
+        let given = format!("  {LINK}\n");
+        assert_eq!(
+            parse_with_stdin(&["run", "dice", "--link", "-"], &given).unwrap(),
+            run_with(LINK)
+        );
+        let e = parse_with_stdin(&["run", "dice", "--link", "-"], "").unwrap_err();
+        assert!(e.contains("not a howl:// link"), "{e}");
+        assert!(
+            parse_with_stdin(&["dev", "dice", "--link", "-"], LINK).is_err(),
+            "dev takes no link, from stdin or not"
+        );
+    }
+
+    #[test]
+    fn an_error_shows_no_token() {
+        let secret = "howl://bad?i=SYNTHETIC_TOKEN";
+        let lines = [
+            parse_str(&["run", "dice", "--link", secret]),
+            parse_str(&["run", "dice", "--link", "-"]),
+            parse_with_stdin(&["run", "dice", "--link", "-"], secret),
+            parse_str(&["run", "dice", secret]),
+            parse_str(&["run", "dice", &format!("--trace={secret}")]),
+            parse_str(&[
+                "run",
+                "dice",
+                &format!("--state={secret}"),
+                "--link",
+                secret,
+            ]),
+        ];
+        for line in lines {
+            let e = line.unwrap_err();
+            assert!(!e.contains("SYNTHETIC_TOKEN"), "{e}");
+        }
     }
 
     #[test]
     fn the_command_line_reads() {
-        let link = "howl://127.0.0.1:7900/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA?i=AAAAAAAAAAAAAAAAAAAAAA";
         assert_eq!(
-            parse_str(&["run", "dice", "--link", link, "--trace"]).unwrap(),
+            parse_str(&["run", "dice", "--link", LINK, "--trace"]).unwrap(),
             Command::Run(Options {
                 plugin: "dice".into(),
                 state: PathBuf::from("dice").join(STATE),
-                link: Invite::parse(link),
+                link: Invite::parse(LINK),
                 trace: true,
             })
         );

@@ -10,7 +10,9 @@ Its stderr is its log: the runner copies each line to its own stderr as `plugin:
 ## Run a plugin
 
 1. An admin makes an extension link in the server's settings and gives it to you.
-2. Register the plugin: `howl-bot run <plugin dir> --link 'howl://...'`.
+2. Register the plugin: `howl-bot run <plugin dir> --link -`, then paste the link and press Enter.
+   `--link -` reads the link from stdin, so it stays out of the shell history and the process list.
+   `--link 'howl://...'` also works, but other users of the machine can read the link in the process list until the runner ends.
    The bot connects at once with no scopes, so it is not in the online list yet.
 3. An admin approves the scopes it asks for. The plugin gets `granted`.
 4. Later runs need no link: `howl-bot run <plugin dir>`.
