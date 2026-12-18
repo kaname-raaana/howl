@@ -134,8 +134,8 @@ pub trait Video: Send + Sync + 'static {
         60
     }
     /// Whether the app lets the user move where a watch plays. Only then
-    /// does a watch keep the last minute, and ask for the keyframes that
-    /// bound what a seek decodes.
+    /// does a watch keep up to the last minute, and ask for the keyframes
+    /// that bound what a seek decodes.
     fn rewinds(&self) -> bool {
         false
     }
