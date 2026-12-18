@@ -12,6 +12,8 @@ mod file;
 mod held;
 #[path = "chat/history.rs"]
 mod history;
+#[path = "chat/link.rs"]
+mod link;
 #[path = "chat/mention.rs"]
 mod mention;
 #[path = "chat/notice.rs"]

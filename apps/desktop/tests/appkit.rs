@@ -834,7 +834,7 @@ mod macos {
         std::thread::sleep(Duration::from_millis(500));
         peers[0].say("今晚八点半开一局？");
         peers[1].say("可以，我九点前能到");
-        peers[1].say("小周也来");
+        peers[1].say("小周也来，房间 https://b23.tv/AbC9");
         let late = dirs.path().join("老陈");
         // The six peers took the server's own invites.
         let late_invite = peers[0].invite();
