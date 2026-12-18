@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use howl_proto::{
-    BanTarget, Candidate, ChannelId, Chat, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT, INVITE_DAYS,
-    Keypair, Link, LinkError, MANAGE_BURST, MANAGE_WINDOW, MAX_CANDIDATES, MIN_PEER_REV,
-    MOVE_BURST, MOVE_WINDOW, Open, OutOfWindow, PAGE_BURST, PAGE_WINDOW, RATE_BURST, RATE_WINDOW,
-    RENAME_BURST, RENAME_WINDOW, Reach, ServerMsg, ShareId, UserId, VERSION, WATCH_BURST,
-    WATCH_WINDOW, benchmarking_v4, global_v6, private_ip, valid_mentions, valid_name, valid_say,
+    Availability, BanTarget, Candidate, ChannelId, Chat, ClientMsg, CloseReason, Hash,
+    IDLE_TIMEOUT, INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_WINDOW,
+    MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_WINDOW, Open, OutOfWindow, PAGE_BURST,
+    PAGE_WINDOW, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, Reach, ServerMsg, ShareId,
+    UserId, VERSION, WATCH_BURST, WATCH_WINDOW, benchmarking_v4, global_v6, private_ip,
+    valid_mentions, valid_name, valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -126,17 +127,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let mut idle = Instant::now() + IDLE_TIMEOUT;
     let mut reads = Window::new(RATE_BURST, RATE_WINDOW);
-    let mut budgets = Budgets {
-        moves: Window::new(MOVE_BURST, MOVE_WINDOW),
-        renames: Window::new(RENAME_BURST, RENAME_WINDOW),
-        manage: Window::new(MANAGE_BURST, MANAGE_WINDOW),
-        watches: Window::new(WATCH_BURST, WATCH_WINDOW),
-        pages: Window::new(PAGE_BURST, PAGE_WINDOW),
-        channel: None,
-        name,
-        avatar,
-        watching: None,
-    };
+    let mut budgets = Budgets::new(name, avatar);
     // A request read but not passed on, as its own budget is spent. Reads
     // wait behind it, so the hub gets the requests in order.
     let mut held: Option<Request> = None;
@@ -280,10 +271,9 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
         ClientMsg::SetServerName(name)
         | ClientMsg::CreateChannel(name)
         | ClientMsg::RenameChannel { name, .. }
-            if !valid_name(name) =>
-        {
-            Err(CloseReason::BadMessage)
-        }
+        | ClientMsg::SetAvailability {
+            note: Some(name), ..
+        } if !valid_name(name) => Err(CloseReason::BadMessage),
         ClientMsg::SetRelayBitrate(bitrate) if !bounds.relay_bitrates.contains(bitrate) => {
             Err(CloseReason::BadMessage)
         }
@@ -408,19 +398,22 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &Serve
 /// nothing spends none: the hub answers it with nothing, so a held one
 /// would keep the link silent for a window. The link cannot tell whether a
 /// request about the server changes anything, so each one spends. An
-/// avatar goes to everyone, as a name does, so the two share a budget.
+/// avatar and an availability go to everyone, as a name does, so the
+/// three share a budget.
 struct Budgets {
     moves: Window,
     renames: Window,
     manage: Window,
     watches: Window,
     pages: Window,
-    /// The session's channel, name and avatar as the hub has them, but
-    /// for an avatar it refused. This link's requests change them, and the
-    /// channel follows the hub's word too, as an admin may move the user.
+    /// The session's channel, name, avatar and availability as the hub
+    /// has them, but for an avatar it refused. This link's requests change
+    /// them, and the channel follows the hub's word too, as an admin may
+    /// move the user.
     channel: Option<ChannelId>,
     name: String,
     avatar: Option<Hash>,
+    availability: (Availability, Option<String>),
     /// The share this link last asked to watch. The hub can refuse a watch,
     /// or end it when the sharer stops or either end moves. A watch of the
     /// same share after that goes free, but each one needs such an event
@@ -429,6 +422,22 @@ struct Budgets {
 }
 
 impl Budgets {
+    /// For a session the hub starts as `Open` asked, `Online` with no note.
+    fn new(name: String, avatar: Option<Hash>) -> Self {
+        Self {
+            moves: Window::new(MOVE_BURST, MOVE_WINDOW),
+            renames: Window::new(RENAME_BURST, RENAME_WINDOW),
+            manage: Window::new(MANAGE_BURST, MANAGE_WINDOW),
+            watches: Window::new(WATCH_BURST, WATCH_WINDOW),
+            pages: Window::new(PAGE_BURST, PAGE_WINDOW),
+            channel: None,
+            name,
+            avatar,
+            availability: (Availability::Online, None),
+            watching: None,
+        }
+    }
+
     fn of(&mut self, request: &Request) -> Option<&mut Window> {
         let Act::Msg(msg) = (match request {
             Request::Page { .. } => return Some(&mut self.pages),
@@ -440,6 +449,11 @@ impl Budgets {
             ClientMsg::Move(channel) if Some(*channel) != self.channel => Some(&mut self.moves),
             ClientMsg::Rename(name) if *name != self.name => Some(&mut self.renames),
             ClientMsg::SetAvatar(avatar) if *avatar != self.avatar => Some(&mut self.renames),
+            ClientMsg::SetAvailability { availability, note }
+                if (*availability, note) != (self.availability.0, &self.availability.1) =>
+            {
+                Some(&mut self.renames)
+            }
             msg if is_manage(msg) => Some(&mut self.manage),
             ClientMsg::Watch { share, .. } if self.watching != Some(*share) => {
                 Some(&mut self.watches)
@@ -464,6 +478,9 @@ impl Budgets {
             ClientMsg::Move(channel) => self.channel = Some(*channel),
             ClientMsg::Rename(name) => self.name.clone_from(name),
             ClientMsg::SetAvatar(avatar) => self.avatar = *avatar,
+            ClientMsg::SetAvailability { availability, note } => {
+                self.availability = (*availability, note.clone());
+            }
             ClientMsg::Watch { share, .. } => self.watching = Some(*share),
             ClientMsg::Unwatch => self.watching = None,
             _ => {}
@@ -729,17 +746,7 @@ mod tests {
     /// holds them, so a move there is free and a move away is not.
     #[test]
     fn the_channel_follows_the_user_through_a_split_welcome() {
-        let mut budgets = Budgets {
-            moves: Window::new(MOVE_BURST, MOVE_WINDOW),
-            renames: Window::new(RENAME_BURST, RENAME_WINDOW),
-            manage: Window::new(MANAGE_BURST, MANAGE_WINDOW),
-            watches: Window::new(WATCH_BURST, WATCH_WINDOW),
-            pages: Window::new(PAGE_BURST, PAGE_WINDOW),
-            channel: None,
-            name: "Ann".into(),
-            avatar: None,
-            watching: None,
-        };
+        let mut budgets = Budgets::new("Ann".into(), None);
         let user = |n: u8, channel: u32| howl_proto::User {
             availability: Default::default(),
             note: None,
@@ -817,6 +824,48 @@ mod tests {
         let at = arrivals(&mut link, &mut hub, &sent).await;
         let now = Duration::ZERO;
         assert_eq!(at, [now, now, now, WINDOW, WINDOW]);
+    }
+
+    /// An availability goes to everyone, as a name does, so it spends the
+    /// renames' budget; one the session has already spends none, the
+    /// first `Online` with no note included.
+    #[tokio::test(start_paused = true)]
+    async fn availabilities_spend_the_renames_budget() {
+        let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+        let set = |availability, note: Option<&str>| ClientMsg::SetAvailability {
+            availability,
+            note: note.map(Into::into),
+        };
+        let sent = [
+            set(Availability::Online, None),
+            set(Availability::Away, None),
+            set(Availability::Away, None),
+            set(Availability::Away, Some("lunch")),
+            set(Availability::Busy, Some("lunch")),
+            ClientMsg::Ping,
+        ];
+        let at = arrivals(&mut link, &mut hub, &sent).await;
+        let now = Duration::ZERO;
+        assert_eq!(at, [now, now, now, now, WINDOW, WINDOW]);
+    }
+
+    /// A note holds as a name does.
+    #[tokio::test(start_paused = true)]
+    async fn an_availability_with_a_bad_note_closes_with_bad_message() {
+        let long = "x".repeat(howl_proto::MAX_NAME_CHARS + 1);
+        for bad in [" lunch", "two\nlines", "", long.as_str()] {
+            let (mut link, _out, _hub) = logged_in(1 << 20).await;
+            let set = ClientMsg::SetAvailability {
+                availability: Availability::Away,
+                note: Some(bad.into()),
+            };
+            link.send(&set).await.unwrap();
+            assert_eq!(
+                link.recv::<ServerMsg>().await.unwrap(),
+                ServerMsg::Closed(CloseReason::BadMessage),
+                "{bad:?}"
+            );
+        }
     }
 
     /// Requests about the server spend their own budget, even one that
