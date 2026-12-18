@@ -20,6 +20,7 @@ use crate::view::{
 
 mod admin;
 mod conn;
+mod health;
 mod images;
 mod media;
 mod messages;

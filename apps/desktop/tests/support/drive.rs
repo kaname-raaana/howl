@@ -110,6 +110,7 @@ pub struct Node {
     pub selected: bool,
     pub checked: Option<Checked>,
     pub pressed: Option<Checked>,
+    pub expanded: Option<bool>,
     pub value: Option<String>,
     pub disabled: bool,
 }
@@ -130,6 +131,7 @@ pub fn nodes(app: &Headless) -> Vec<Node> {
             selected: n.selected,
             checked: n.checked,
             pressed: n.pressed,
+            expanded: n.expanded,
             value: n.value.clone(),
             disabled: n.disabled,
         });

@@ -1000,7 +1000,13 @@ mod tests {
     fn server(key: ServerKey, status: Status, room: bool) -> Server {
         let room = room.then(|| Room {
             version: howl_client::VERSION,
-            latency: Some(5),
+            link: [howl_client::LinkMark::Pong {
+                at_ms: 0,
+                rtt_ms: 5,
+                due: 0,
+                lost: 0,
+            }]
+            .into(),
             ..fixture::room(vec![fixture::member(1, 1)])
         });
         fixture::server(key, status, room)

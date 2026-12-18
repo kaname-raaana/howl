@@ -122,7 +122,7 @@ fn read_all(state: State) -> impl IntoElement {
 /// this user to the channel.
 fn open(state: State, e: &Entry) {
     state.live.read_inbox(Some(e.id));
-    state.inbox_open.set(false);
+    state.dock_popover.set(None);
     let place = Place {
         server: e.server,
         channel: e.channel_id,

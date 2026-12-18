@@ -12,8 +12,8 @@ pub use howl_audio::{
 };
 pub use howl_proto::{
     Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite, InviteInfo,
-    MemberInfo, Mention, RELAY_BITRATES, Reach, ServerKey, ShareId, ShareKind, Token, UserId,
-    Version, Via, VoiceQuality, relay_bitrates,
+    MemberInfo, Mention, PING_INTERVAL, RELAY_BITRATES, Reach, ServerKey, ShareId, ShareKind,
+    Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -528,6 +528,41 @@ pub struct Sample {
 /// The newest `Sample`s a share's stats keep: a minute of them.
 pub const STATS_HISTORY: usize = 60;
 
+/// What happened on a server's link, at `at_ms` by this device's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkMark {
+    /// A ping came back after `rtt_ms`. Since the mark before, the server
+    /// sent this device `due` voice datagrams, and `lost` of them never
+    /// came, before FEC restored any. Only the server's way to this
+    /// device: the server numbers what it sends each listener.
+    Pong {
+        at_ms: u64,
+        rtt_ms: u16,
+        due: u32,
+        lost: u32,
+    },
+    /// The online link dropped: it was down until the next `Pong`.
+    Dropped { at_ms: u64 },
+}
+
+impl LinkMark {
+    pub fn at_ms(self) -> u64 {
+        match self {
+            LinkMark::Pong { at_ms, .. } | LinkMark::Dropped { at_ms } => at_ms,
+        }
+    }
+
+    pub fn rtt_ms(self) -> Option<u16> {
+        match self {
+            LinkMark::Pong { rtt_ms, .. } => Some(rtt_ms),
+            LinkMark::Dropped { .. } => None,
+        }
+    }
+}
+
+/// The newest `LinkMark`s a server keeps: more than an hour of pings.
+pub const LINK_HISTORY: usize = 360;
+
 /// The share this user watches on a server, over the last second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchStats {
@@ -954,8 +989,12 @@ pub struct Room {
     pub me: UserId,
     /// The server's build, as it told it at this session's start.
     pub version: Version,
-    /// The last ping's round trip, in milliseconds.
-    pub latency: Option<u32>,
+    /// The link since it last came up from off, oldest first. Time with
+    /// no mark, as while this device slept, has no data.
+    pub link: Arc<[LinkMark]>,
+    /// When this session came online, by this device's clock; `None` while
+    /// the link is down.
+    pub online_ms: Option<u64>,
     /// The server's icon, as an admin set it.
     pub icon: Option<Img>,
     /// In the order shown.
