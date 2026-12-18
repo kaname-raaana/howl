@@ -1518,13 +1518,15 @@ fn extensions(app: &mut Headless, os: Os) {
     let link = app.screen().clipboard().unwrap().to_owned();
     assert!(app.screen().shows(&link), "{os:?}: the link copied shows");
     let invite = Invite::parse(&link).unwrap();
-    let dice = Extension::open(
+    let dice_key = howl_server::Keypair::generate();
+    let asks = howl_client::Scopes::PRESENCE | howl_client::Scopes::CHAT_WRITE;
+    let _first = Extension::open(
         invite.addr.parse().unwrap(),
         invite.key,
-        howl_server::Keypair::generate(),
+        dice_key.clone(),
         invite.token,
         "Dice",
-        howl_client::Scopes::PRESENCE | howl_client::Scopes::CHAT_WRITE,
+        asks,
     );
     app.back().unwrap();
     let waiting = "role:button[Dice，机器人，v1.0 · 待批准 · 在线]";
@@ -1541,10 +1543,35 @@ fn extensions(app: &mut Headless, os: Os) {
         named(app, "停用").is_none(),
         "{os:?}: nothing to disable yet"
     );
+    // The key's fingerprint, as its runner prints it, and the whole key
+    // to copy.
+    let print = howl_client::fingerprint(dice_key.public());
+    assert!(app.screen().shows(&print), "{os:?}: {print}");
+    app.set_clipboard(None);
+    app.tap("role:button[复制完整密钥]");
+    let full = howl_client::hex(dice_key.public());
+    until(app, "the key copied", |a| {
+        a.screen().clipboard() == Some(full.as_str())
+    });
+
+    // A switch the admin turned stays so as the program asks anew.
     app.tap("role:switch[发消息]");
     until(app, "发消息 off", |a| {
         switch(a, "发消息") == Some(Checked::False)
     });
+    // The new link takes the old one's place.
+    let dice = Extension::open(
+        invite.addr.parse().unwrap(),
+        invite.key,
+        dice_key,
+        None,
+        "Dice",
+        asks | howl_client::Scopes::CHAT_READ,
+    );
+    until(app, "读取所有消息 asked for", |a| {
+        switch(a, "读取所有消息") == Some(Checked::True)
+    });
+    assert_eq!(switch(app, "发消息"), Some(Checked::False), "{os:?}");
     app.tap("role:switch[发消息]");
     until(app, "发消息 on", |a| {
         switch(a, "发消息") == Some(Checked::True)

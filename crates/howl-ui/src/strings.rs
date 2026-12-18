@@ -672,6 +672,8 @@ words! {
     /// Its program asks for more than an admin granted; it runs on the
     /// grant.
     WANTS_NEW_SCOPES: "请求新权限", "Requests new permissions";
+    /// Its program brings a name an admin has not approved.
+    WANTS_NEW_NAME: "请求改名", "Requests a new name";
     EXTENSION_ACTIVE: "已启用", "Active";
     EXTENSION_DISABLED: "已停用", "Disabled";
     // What an extension may do, as an admin grants it.
@@ -682,6 +684,13 @@ words! {
     SCOPE_CHAT_WRITE: "发消息", "Send messages";
     /// On a permission asked for since an admin last approved.
     NEW_REQUEST: "新请求", "New request";
+    /// Before the name an extension's program asks for, which an admin
+    /// approves with its permissions.
+    NEW_NAME: "新名称", "New name";
+    /// Before the short form of an extension's key, which its runner
+    /// prints, so an admin can tell two programs apart.
+    KEY_FINGERPRINT: "密钥指纹", "Key fingerprint";
+    COPY_KEY: "复制完整密钥", "Copy full key";
     APPROVE: "批准", "Approve";
     /// Keeps the extension's permissions and refuses its connection.
     DISABLE: "停用", "Disable";

@@ -199,24 +199,34 @@ fn heading(row: impl Fn() -> ExtensionRow + Copy + 'static) -> impl IntoElement 
         )
 }
 
-/// One extension's page: its row, a switch for each permission it asks
-/// for or holds, and an admin's buttons. Anyone else reads the switches.
-/// It goes back once the extension is gone.
+/// One extension's page: its row; the name it asks for, and its key's
+/// fingerprint, which its runner prints, with the whole key to copy; a
+/// switch for each permission it asks for or holds; and an admin's
+/// buttons. Anyone else reads the switches. It goes back once the
+/// extension is gone.
 fn one(state: State, server: ServerKey, id: UserId, up: impl Fn() + Copy + 'static) -> AnyElement {
     let l = &PHONE;
     let sheet = move || state.live.extension_sheet(server, id);
-    // Where the switches stand. A grant the server sets moves them; the
-    // rest of what it tells keeps what the admin switched.
-    let start = computed(move || sheet().map(|s| s.chosen));
-    let chosen = signal(untracked(|| start.get()).unwrap_or(Scopes::NONE));
-    effect(move || match start.get() {
-        Some(c) => chosen.set(c),
+    // Where the switches stand, and the sheet they stood on: as the sheet
+    // changes, `ExtensionSheet::kept` keeps what the admin switched.
+    let chosen = signal(untracked(sheet).map_or(Scopes::NONE, |s| s.chosen));
+    let was = signal(untracked(sheet));
+    effect(move || match sheet() {
+        Some(now) => {
+            if let Some(before) = was.get_untracked() {
+                chosen.set(now.kept(&before, chosen.get_untracked()));
+            }
+            was.set(Some(now));
+        }
         None => up(),
     });
     let Some(first) = untracked(sheet).map(|s| s.row) else {
         return view().into_element();
     };
     let shown = computed(move || sheet().map_or_else(|| first.clone(), |s| s.row));
+    let new_name = move || sheet().and_then(|s| s.new_name);
+    let fingerprint = move || sheet().map(|s| s.fingerprint).unwrap_or_default();
+    let full_key = move || sheet().map(|s| s.key).unwrap_or_default();
     let scopes = move || sheet().map(|s| s.scopes).unwrap_or_default();
     let buttons = move || sheet().map(|s| s.buttons).unwrap_or_default();
     scrolled(
@@ -230,6 +240,53 @@ fn one(state: State, server: ServerKey, id: UserId, up: impl Fn() + Copy + 'stat
                     .role(AccessibilityRole::Text)
                     .label(move || shown.with(ExtensionRow::spoken))
                     .child(heading(move || shown.get())),
+            ))
+            .child(when(
+                move || new_name().is_some(),
+                move || {
+                    group(
+                        strings::NEW_NAME,
+                        item(true).child(
+                            label(move || new_name().unwrap_or_default(), l.row_title)
+                                .truncate()
+                                .flex_1()
+                                .role(AccessibilityRole::Text)
+                                .test_id("extension-new-name"),
+                        ),
+                    )
+                },
+            ))
+            .child(group(
+                strings::KEY_FINGERPRINT,
+                view()
+                    .child(
+                        item(true).child(
+                            text(fingerprint)
+                                .text_size(px(l.body))
+                                .font_family(MONO)
+                                .selectable(true)
+                                .flex_1()
+                                .role(AccessibilityRole::Text)
+                                .test_id("extension-fingerprint"),
+                        ),
+                    )
+                    .child(
+                        item(false)
+                            .row_feedback()
+                            .role(AccessibilityRole::Button)
+                            .label(strings::COPY_KEY)
+                            .text_color(|| colors().action)
+                            .on_press(move || {
+                                haptic(Haptic::Selection);
+                                drop(set_clipboard_text(full_key()));
+                            })
+                            .child(icon("copy", l.icon_row))
+                            .child(
+                                label(strings::COPY_KEY, l.row_title)
+                                    .flex_1()
+                                    .accessibility_elements_hidden(true),
+                            ),
+                    ),
             ))
             .child(when(
                 move || !scopes().is_empty(),

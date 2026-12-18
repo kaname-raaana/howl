@@ -223,22 +223,25 @@ fn add_link(state: State) -> impl IntoElement {
         ))
 }
 
-/// The page of the extension `id`: its face, name, version and state; a
-/// switch for each permission it asks for or holds, 新请求 on those asked
-/// for since an admin last approved it; then an admin's buttons. An admin
-/// approved who turns a switch changes the grant at once; else the
-/// switches wait for 批准. Anyone else reads the switches.
+/// The page of the extension `id`: its face, name, version and state;
+/// the name it asks for, and its key's fingerprint, which its runner
+/// prints, with the whole key to copy; a switch for each permission it
+/// asks for or holds, 新请求 on those asked for since an admin last
+/// approved it; then an admin's buttons. An admin approved who turns a
+/// switch changes the grant at once; else the switches wait for 批准.
+/// Anyone else reads the switches.
 pub fn sheet(state: State, id: UserId) -> impl IntoElement {
     let key = move || shown_key(state);
     let sheet = move || key().and_then(|k| state.live.extension_sheet(k, id));
-    // What the user switched, over the switches the server's state
-    // started: it shows until that state changes.
-    let draft = signal(None::<(Scopes, Scopes)>);
+    // What the user switched, and the sheet they switched it on.
+    let draft = signal(None::<(ExtensionSheet, Scopes)>);
     let chosen = move || {
-        let base = sheet().map_or(Scopes::NONE, |s| s.chosen);
+        let Some(now) = sheet() else {
+            return Scopes::NONE;
+        };
         match draft.get() {
-            Some((over, mine)) if over == base => mine,
-            _ => base,
+            Some((was, mine)) => now.kept(&was, mine),
+            None => now.chosen,
         }
     };
     let manage = move || sheet().is_some_and(|s| s.manage);
@@ -247,8 +250,8 @@ pub fn sheet(state: State, id: UserId) -> impl IntoElement {
             return;
         };
         let next = ExtensionSheet::toggled(untracked(chosen), scope, on);
-        draft.set(Some((sheet.chosen, next)));
         core(|c| c.extension_switched(key, &sheet, next));
+        draft.set(Some((sheet, next)));
     };
     let press = move |button: ExtensionButton| {
         let (Some(key), Some(sheet)) = (untracked(key), untracked(sheet)) else {
@@ -261,6 +264,8 @@ pub fn sheet(state: State, id: UserId) -> impl IntoElement {
     let scopes = move || sheet().map(|s| s.scopes).unwrap_or_default();
     let buttons = move || sheet().map(|s| s.buttons).unwrap_or_default();
     let online = move || row().is_some_and(|r| r.online);
+    let new_name = move || sheet().and_then(|s| s.new_name);
+    let fingerprint = move || sheet().map(|s| s.fingerprint).unwrap_or_default();
     view()
         .gap(px(theme::SPACE_6))
         .child(
@@ -314,6 +319,40 @@ pub fn sheet(state: State, id: UserId) -> impl IntoElement {
                             ),
                     ),
             ),
+        )
+        .child(
+            group()
+                .child(when(
+                    move || new_name().is_some(),
+                    move || {
+                        view()
+                            .child(form_row(
+                                text(strings::NEW_NAME).font(theme::FONT_BODY),
+                                text(move || new_name().unwrap_or_default())
+                                    .font(theme::FONT_BODY)
+                                    .one_line()
+                                    .test_id("extension-new-name"),
+                            ))
+                            .child(separator())
+                    },
+                ))
+                .child(form_row(
+                    view()
+                        .gap(px(theme::SPACE_1))
+                        .child(text(strings::KEY_FINGERPRINT).font(theme::FONT_BODY))
+                        .child(
+                            text(fingerprint)
+                                .font(theme::FONT_NOTE)
+                                .tabular_nums()
+                                .text_color(move || colors().text_secondary)
+                                .test_id("extension-fingerprint"),
+                        ),
+                    button(Button::Secondary, strings::COPY_KEY).on_press(move || {
+                        if let Some(sheet) = untracked(sheet) {
+                            drop(set_clipboard_text(sheet.key));
+                        }
+                    }),
+                )),
         )
         .child(when(
             move || !scopes().is_empty(),

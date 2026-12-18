@@ -76,7 +76,9 @@ fn an_admin_adds_approves_and_removes_an_extension() {
 
     // Its program registers with the link and waits for an admin: no one
     // sees it in a channel yet.
-    let dice = Extension::open(addr, key, Keypair::generate(), link.token, "Dice", ASKS);
+    let me = Keypair::generate();
+    let print = howl_client::fingerprint(me.public());
+    let _first = Extension::open(addr, key, me.clone(), link.token, "Dice", ASKS);
     until(&mut app, "Dice waits for an admin", |a| {
         named(a, "Dice，机器人，v1.0 · 待批准 · 在线").is_some()
     });
@@ -91,10 +93,26 @@ fn an_admin_adds_approves_and_removes_an_extension() {
         assert_eq!(switch(&app, scope), Some((true, true)), "{scope}");
     }
     assert_eq!(switch(&app, "读取所有消息"), None, "not asked for");
+
+    // The key's fingerprint, as its runner prints it, and the whole key
+    // to copy.
+    assert!(app.has_text(&print), "{print}");
+    app.press("role:button[复制完整密钥]").unwrap();
+    until(&mut app, "the key copied", |a| {
+        a.screen().clipboard() == Some(howl_client::hex(me.public()).as_str())
+    });
+
+    // A switch the admin turned stays so as the program asks anew.
     app.press("role:switch[读取提到它的消息]").unwrap();
     until(&mut app, "the switch off", |a| {
         switch(a, "读取提到它的消息") == Some((false, true))
     });
+    let read = Scopes(ASKS.0 | Scopes::CHAT_READ.0);
+    let _wider = Extension::open(addr, key, me.clone(), None, "Dice", read);
+    until(&mut app, "读取所有消息 asked for", |a| {
+        switch(a, "读取所有消息") == Some((true, true))
+    });
+    assert_eq!(switch(&app, "读取提到它的消息"), Some((false, true)));
     app.press("role:switch[读取提到它的消息]").unwrap();
     until(&mut app, "the switch on again", |a| {
         switch(a, "读取提到它的消息") == Some((true, true))
@@ -133,6 +151,13 @@ fn an_admin_adds_approves_and_removes_an_extension() {
     until(&mut app, "Dice enabled", |a| {
         named(a, "Dice，机器人，v1.0 · 已启用 · 离线").is_some()
     });
+
+    // A new name waits for an admin, and its page shows it.
+    let dice = Extension::open(addr, key, me, None, "Dice 2", read);
+    until(&mut app, "Dice asks for a new name", |a| {
+        named(a, "Dice，机器人，v1.0 · 请求改名 · 在线").is_some()
+    });
+    app.wait_id("text:Dice 2");
 
     // 移除扩展 asks first; then the list has none, and 返回 is gone with
     // its page.
