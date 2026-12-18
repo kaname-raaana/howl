@@ -7,8 +7,8 @@
 //! |            | 加入, the composer, the toast         |                     |
 //! | `Controls` | the dock                              | the window          |
 //! | `Cover`    | the picture viewer                    | the window          |
-//! | overlays   | popovers, menus, tooltips             | NSH's overlays, over|
-//! |            |                                       | the window's views  |
+//! | overlays   | popovers, menus, tooltips, the chip   | NSH's overlays, over|
+//! |            | of a dragged person                   | the window's views  |
 //! | windows    | settings, dialogs, the own share, the | windows of their own|
 //! |            | share picker                          |                     |
 //!

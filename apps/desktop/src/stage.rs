@@ -28,7 +28,7 @@ use crate::parts::{
     stage_you_tag,
 };
 use crate::state::State;
-use crate::{call, chat, lobby, share, volume};
+use crate::{call, chat, drag, lobby, share, volume};
 
 pub fn stage(state: State) -> impl IntoElement {
     let joins = move || state.live.phase().asks_to_join();
@@ -286,13 +286,14 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
 /// speaker's card has the accent edge and name. A press opens their
 /// popover; a right click their menu. This user's own opens nothing,
 /// but while they share it holds the preview, which a press puts big on
-/// the stage.
+/// the stage. A drag onto a channel in the column moves them there.
 fn card(
     state: State,
     m: ReadSignal<Member>,
     cell: impl Fn() -> grid::Cell + Copy + 'static,
 ) -> impl IntoElement {
     let at = element_ref();
+    let source = element_ref();
     let mark = move || state.mark(&m.get());
     let speaking = move || mark() == Mark::Speaking;
     let mine = move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id));
@@ -369,6 +370,8 @@ fn card(
         .label(label)
         .focusable(actionable)
         .test_id("member-card")
+        .element_ref(&source)
+        .map(|v| drag::draggable(v, state.mover, source, move || m.with(|m| m.id)))
         .on_press(move |event: &PressEvent| {
             if untracked(preview) {
                 state.preview_big.set(true);
