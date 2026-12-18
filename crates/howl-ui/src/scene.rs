@@ -658,6 +658,8 @@ pub fn denied_line(d: Denied) -> Word {
         Denied::TooManyChannels => strings::DENIED_TOO_MANY_CHANNELS,
         Denied::ChannelTaken => strings::DENIED_CHANNEL_TAKEN,
         Denied::NotOnline => strings::DENIED_NOT_ONLINE,
+        // Only an extension's link hears it.
+        Denied::NoScope => strings::NOT_DONE,
     }
 }
 

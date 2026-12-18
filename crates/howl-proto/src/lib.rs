@@ -3,6 +3,7 @@
 mod blob;
 #[cfg(feature = "cli")]
 pub mod cli;
+mod ext;
 mod invite;
 mod key;
 mod lane;
@@ -23,6 +24,7 @@ pub use blob::{
     MAX_SMALL, PART, PART_TIME, PUT_BURST, PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT,
     THUMB_SIDE, jpeg_dimensions,
 };
+pub use ext::{ExtAct, ExtEvent};
 pub use invite::{DEFAULT_PORT, Invite, dial_addr, host_of};
 pub use key::{Keypair, PublicKey, ServerKey, hex, load_or_create_keypair, parse_key};
 pub use lane::{
@@ -34,15 +36,16 @@ pub use lane::{
 pub use link::{Link, LinkError, accept, accept_as, connect, connect_as, server_key};
 pub use msg::{
     Ban, BanTarget, ChannelId, ChannelInfo, ChannelRead, Chat, ClientMsg, CloseReason, Color,
-    Denied, HISTORY, IDLE_TIMEOUT, INVITE_DAYS, InviteInfo, KEPT_MENTIONS, MANAGE_BURST,
-    MANAGE_WINDOW, MAX_ADMIN_INVITES, MAX_BANS, MAX_CANDIDATES, MAX_CHANNELS, MAX_CHAT_CHARS,
-    MAX_INVITES, MAX_KEPT_CHANNELS, MAX_MEMBERS, MAX_MENTIONS, MAX_NAME_CHARS, MAX_ONLINE,
-    MAX_SHARES, MAX_WATCHERS, MOVE_BURST, MOVE_WINDOW, MemberInfo, Mention, Open, PAGE, PAGE_BURST,
-    PAGE_WINDOW, PING_INTERVAL, Posted, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW,
-    SHARE_GRACE, SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind,
-    ShareRefusal, Token, UNREAD_MENTIONS, UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST,
-    WATCH_WINDOW, WELCOME_PARTS, now_ms, relay_bitrates, share_fits, valid_chat, valid_chat_within,
-    valid_mentions, valid_name, valid_say, valid_say_at,
+    Denied, EXTENSION_LINK_TIME, EXTENSIONS_REV, ExtensionInfo, HISTORY, IDLE_TIMEOUT, INVITE_DAYS,
+    InviteInfo, KEPT_MENTIONS, MANAGE_BURST, MANAGE_WINDOW, MAX_ADMIN_INVITES, MAX_BANS,
+    MAX_CANDIDATES, MAX_CHANNELS, MAX_CHAT_CHARS, MAX_EXTENSIONS, MAX_INVITES, MAX_KEPT_CHANNELS,
+    MAX_MEMBERS, MAX_MENTIONS, MAX_NAME_CHARS, MAX_ONLINE, MAX_SHARES, MAX_WATCHERS, MOVE_BURST,
+    MOVE_WINDOW, MemberInfo, Mention, Open, PAGE, PAGE_BURST, PAGE_WINDOW, PING_INTERVAL, Posted,
+    RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, SHARE_GRACE, SayId, Scopes, ServerInfo,
+    ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token, UNREAD_MENTIONS,
+    UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_WINDOW, WELCOME_PARTS, Wants,
+    now_ms, relay_bitrates, share_fits, valid_chat, valid_chat_within, valid_mentions, valid_name,
+    valid_say, valid_say_at,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

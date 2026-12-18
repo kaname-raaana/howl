@@ -5,10 +5,11 @@ use super::*;
 use crate::rev::{MIN_PEER_REV, WIRE_REV, released};
 use crate::{
     Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId, ChannelInfo,
-    ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color, Denied, Hash,
-    InviteInfo, LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Reach, Role, SayId,
-    ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token, User,
-    UserId, VoiceId, VoiceQuality, VoiceSetup, VoiceState,
+    ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color, Denied, ExtAct,
+    ExtEvent, ExtensionInfo, Hash, InviteInfo, LaneId, LaneSetup, MemberInfo, Mention, Open,
+    Picture, Posted, Reach, Role, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    ShareInfo, ShareKind, ShareRefusal, Token, User, UserId, VoiceId, VoiceQuality, VoiceSetup,
+    VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -19,6 +20,8 @@ enum Sample {
     Server(ServerMsg),
     BlobReq(BlobReq),
     BlobReply(BlobReply),
+    ExtEvent(ExtEvent),
+    ExtAct(ExtAct),
 }
 
 impl Sample {
@@ -29,6 +32,8 @@ impl Sample {
             Sample::Server(m) => to_vec(m, rev),
             Sample::BlobReq(m) => to_vec(m, rev),
             Sample::BlobReply(m) => to_vec(m, rev),
+            Sample::ExtEvent(m) => to_vec(m, rev),
+            Sample::ExtAct(m) => to_vec(m, rev),
         }
     }
 
@@ -40,6 +45,8 @@ impl Sample {
             Sample::Server(_) => Sample::Server(from_slice(bytes, rev)?),
             Sample::BlobReq(_) => Sample::BlobReq(from_slice(bytes, rev)?),
             Sample::BlobReply(_) => Sample::BlobReply(from_slice(bytes, rev)?),
+            Sample::ExtEvent(_) => Sample::ExtEvent(from_slice(bytes, rev)?),
+            Sample::ExtAct(_) => Sample::ExtAct(from_slice(bytes, rev)?),
         })
     }
 
@@ -50,6 +57,8 @@ impl Sample {
             Sample::Server(_) => "ServerMsg",
             Sample::BlobReq(_) => "BlobReq",
             Sample::BlobReply(_) => "BlobReply",
+            Sample::ExtEvent(_) => "ExtEvent",
+            Sample::ExtAct(_) => "ExtAct",
         }
     }
 }
@@ -76,6 +85,15 @@ fn user(n: u8) -> User {
         admin: n.is_multiple_of(2),
         color: Color::new(n % Color::COUNT).unwrap(),
         silenced: n.is_multiple_of(3),
+        bot: false,
+    }
+}
+
+/// An extension online, as a revision-3 link shows it.
+fn bot(n: u8) -> User {
+    User {
+        bot: true,
+        ..user(n)
     }
 }
 
@@ -104,6 +122,7 @@ fn chat(seq: u64) -> Chat {
             name: "a.zip".into(),
             size: 70_000,
         }),
+        bot: false,
     }
 }
 
@@ -138,7 +157,10 @@ fn candidates() -> Vec<SocketAddr> {
 /// corpus.
 fn samples() -> Vec<(String, Sample)> {
     use ClientMsg as C;
-    use Sample::{BlobReply as Reply, BlobReq as Req, Client, Open as O, Server};
+    use Sample::{
+        BlobReply as Reply, BlobReq as Req, Client, ExtAct as Act, ExtEvent as Event, Open as O,
+        Server,
+    };
     use ServerMsg as S;
     let codecs: Codecs = [Codec::H264, Codec::Av1].into_iter().collect();
     let v6: IpAddr = "2001:db8:1:2::".parse().unwrap();
@@ -486,6 +508,100 @@ fn samples() -> Vec<(String, Sample)> {
     ] {
         out.push(Server(S::ShareRefused(refusal)));
     }
+    // Revision 3, after the samples before it, so theirs keep their names.
+    out.extend([
+        O(Open::Extension {
+            name: "骰子".into(),
+            avatar: Some(hash(2)),
+            link: Some(Token([3; 16])),
+            wants: Wants {
+                api: 1,
+                version: "0.1.0".into(),
+                scopes: Scopes::PRESENCE | Scopes::CHAT_WRITE,
+            },
+        }),
+        Client(C::Extensions),
+        Client(C::ExtensionLink),
+        Client(C::SetExtension {
+            id: id(5),
+            scopes: Scopes::CHAT_MENTIONS,
+            enabled: false,
+        }),
+        Client(C::RemoveExtension(id(5))),
+        Server(S::Extensions(vec![ExtensionInfo {
+            id: id(5),
+            name: "骰子".into(),
+            avatar: None,
+            version: "0.1.0".into(),
+            wants: Scopes::ALL,
+            grant: Scopes::PRESENCE,
+            enabled: true,
+            online: false,
+            by: Some(id(1)),
+            at: 1_765_000_000_000,
+        }])),
+        Server(S::ExtensionLink {
+            token: Token([2; 16]),
+            expires: 1_765_000_000_000,
+            addr: None,
+        }),
+        Event(ExtEvent::Welcome {
+            me: id(5),
+            grant: Scopes::PRESENCE,
+            server: info(),
+            users: vec![user(1), bot(5)],
+            more: 1,
+        }),
+        Event(ExtEvent::Online(vec![user(2)])),
+        Event(ExtEvent::Joined(bot(3))),
+        Event(ExtEvent::Left(id(3))),
+        Event(ExtEvent::Moved {
+            id: id(3),
+            channel: ChannelId(70_000),
+        }),
+        Event(ExtEvent::Renamed {
+            id: id(3),
+            name: "Cy".into(),
+        }),
+        Event(ExtEvent::Server(info())),
+        Event(ExtEvent::Chat {
+            channel: ChannelId(1),
+            chat: Chat {
+                bot: true,
+                ..chat(43)
+            },
+        }),
+        Event(ExtEvent::Done {
+            re: 7,
+            seq: Some(1_765_000_000_000),
+        }),
+        Event(ExtEvent::Done { re: 8, seq: None }),
+        Event(ExtEvent::Denied {
+            re: u32::MAX,
+            why: Denied::NoScope,
+        }),
+        Event(ExtEvent::Granted(Scopes::ALL)),
+        Event(ExtEvent::Pong),
+        Event(ExtEvent::Closed(CloseReason::Disabled)),
+        Act(ExtAct::Ping),
+        Act(ExtAct::Say {
+            re: 1,
+            channel: ChannelId(1),
+            say_id: SayId([9; 6]),
+            text: "@Ann 4".into(),
+            mentions: vec![Mention {
+                user: id(1),
+                start: 0,
+                end: 4,
+            }],
+        }),
+        Act(ExtAct::Move {
+            re: 2,
+            channel: ChannelId(70_000),
+        }),
+        Server(S::Closed(R::Disabled)),
+        Server(S::Denied(D::NoScope)),
+    ]);
     let mut named = Vec::new();
     for sample in out {
         let n = named
@@ -508,22 +624,20 @@ fn variants(root: &str, rev: u16) -> BTreeSet<u32> {
         .collect()
 }
 
+/// At each revision, the samples that revision holds cover every variant
+/// it has of every root it carries.
 #[test]
 fn the_samples_hold_every_variant_of_every_root() {
     let samples = samples();
-    for root in ROOTS.map(|(name, _)| name) {
-        let seen: BTreeSet<u32> = (samples.iter())
-            .filter(|(_, s)| s.root() == root)
-            .map(|(_, s)| {
-                Reader {
-                    buf: &s.wire(1).unwrap(),
-                    rev: 1,
-                }
-                .variant()
-                .unwrap()
-            })
-            .collect();
-        assert_eq!(seen, variants(root, 1), "{root}");
+    for rev in MIN_PEER_REV..=WIRE_REV {
+        for (root, _, since) in ROOTS.into_iter().filter(|(.., since)| *since <= rev) {
+            let seen: BTreeSet<u32> = (samples.iter())
+                .filter(|(_, s)| s.root() == root)
+                .filter_map(|(_, s)| s.wire(rev).ok())
+                .map(|bytes| Reader { buf: &bytes, rev }.variant().unwrap())
+                .collect();
+            assert_eq!(seen, variants(root, rev), "{root} at {rev}, since {since}");
+        }
     }
 }
 
@@ -555,20 +669,25 @@ fn bytes_past_the_value_are_refused() {
     assert_eq!(from_slice::<ClientMsg>(&[], 1), Err(WireError::End));
 }
 
-type Root = (&'static str, fn(&mut Schema) -> String);
+/// A root's name, its schema, and the first revision a link carries it.
+type Root = (&'static str, fn(&mut Schema) -> String, u16);
 
-const ROOTS: [Root; 5] = [
-    ("Open", <Open as Wire>::schema),
-    ("ClientMsg", <ClientMsg as Wire>::schema),
-    ("ServerMsg", <ServerMsg as Wire>::schema),
-    ("BlobReq", <BlobReq as Wire>::schema),
-    ("BlobReply", <BlobReply as Wire>::schema),
+const ROOTS: [Root; 7] = [
+    ("Open", <Open as Wire>::schema, 1),
+    ("ClientMsg", <ClientMsg as Wire>::schema, 1),
+    ("ServerMsg", <ServerMsg as Wire>::schema, 1),
+    ("BlobReq", <BlobReq as Wire>::schema, 1),
+    ("BlobReply", <BlobReply as Wire>::schema, 1),
+    ("ExtEvent", <ExtEvent as Wire>::schema, 3),
+    ("ExtAct", <ExtAct as Wire>::schema, 3),
 ];
 
 fn schema(rev: u16) -> Schema {
     let mut s = Schema::new(rev);
-    for (_, root) in ROOTS {
-        root(&mut s);
+    for (_, root, since) in ROOTS {
+        if since <= rev {
+            root(&mut s);
+        }
     }
     s
 }

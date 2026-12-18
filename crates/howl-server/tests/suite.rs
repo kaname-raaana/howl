@@ -10,6 +10,8 @@ mod channel_admin;
 mod channels;
 #[path = "suite/chat.rs"]
 mod chat;
+#[path = "suite/extensions.rs"]
+mod extensions;
 #[path = "suite/images.rs"]
 mod images;
 #[path = "suite/link.rs"]

@@ -1065,6 +1065,8 @@ impl Model {
             | ServerMsg::Online(_)
             | ServerMsg::Pong
             | ServerMsg::Closed(_) => {}
+            // The client keeps no extension list yet.
+            ServerMsg::Extensions(_) | ServerMsg::ExtensionLink { .. } => {}
             msg @ (ServerMsg::ShareStarted(_)
             | ServerMsg::ShareChanged { .. }
             | ServerMsg::ShareEnded { .. }
