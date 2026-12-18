@@ -1,7 +1,7 @@
 //! The video device the client shares and watches with, behind a trait so
 //! tests run lanes with no hardware.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use howl_proto::{Codec, Codecs, MAX_FRAGMENT, MAX_FRAGMENTS};
 
@@ -101,7 +101,8 @@ pub trait Video: Send + Sync + 'static {
     fn camera(&self, _lens: Lens, done: Picked) {
         done(Err(ShareProblem::Unsupported));
     }
-    /// Learning it may take as long as `encodes`.
+    /// Asked as the app starts, so it starts an encoder only where the
+    /// system cannot tell without one.
     fn can_share(&self) -> CanShare {
         CanShare::default()
     }
@@ -240,10 +241,6 @@ impl DeviceVideo {
         show: impl Fn(Shows, howl_video::Picture) + Send + Sync + 'static,
         clear: impl Fn(Shows) + Send + Sync + 'static,
     ) -> Self {
-        // The first `encodes` starts an encoder of each codec to learn
-        // which this device has, some 200 ms. Done now, it does not hold
-        // up the link that asks first.
-        std::thread::spawn(|| howl_video::encodes(howl_video::Codec::H264));
         Self {
             screens: Screens::new(show, clear),
             only: None,
@@ -511,8 +508,21 @@ fn from_pick(pick: howl_video::Pick) -> Option<Pick> {
     })
 }
 
+/// Starts learning, once, which codecs this device encodes: `encodes`
+/// starts an encoder of each, some 200 ms in all. Started as the user
+/// begins a share, it does not hold up the link that asks next. Not
+/// started before: on a Mac what it starts stays in memory until the app
+/// ends.
+fn learn_encoders() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| Codec::BEST_FIRST.map(|c| howl_video::encodes(to_device(c))));
+    });
+}
+
 impl Video for DeviceVideo {
     fn pick(&self, done: Picked) {
+        learn_encoders();
         howl_video::pick(move |picked| {
             done(
                 picked
@@ -523,6 +533,7 @@ impl Video for DeviceVideo {
     }
 
     fn camera(&self, lens: Lens, done: Picked) {
+        learn_encoders();
         howl_video::allow_camera(move |allowed| {
             done(
                 allowed
@@ -541,7 +552,7 @@ impl Video for DeviceVideo {
     }
 
     fn can_share(&self) -> CanShare {
-        let encodes = howl_video::encodes(howl_video::Codec::H264);
+        let encodes = howl_video::has_encoder(howl_video::Codec::H264);
         // A system without a picker of its own lists what to share.
         let screen = encodes && (howl_video::picks_screen() || howl_video::sources().is_ok());
         CanShare {
@@ -554,6 +565,7 @@ impl Video for DeviceVideo {
 
     /// Where the system has no picker of its own.
     fn sources(&self) -> Option<Result<Vec<Shareable>, ShareProblem>> {
+        learn_encoders();
         let listed = (!howl_video::picks_screen()).then(howl_video::sources)?;
         let all = listed.map_err(|e| problem(e, None)).map(|all| {
             (all.into_iter())
@@ -621,6 +633,10 @@ impl Video for DeviceVideo {
     }
 
     fn hold(&self, goal: Option<&ShareSource>, stopped: Stopped) {
+        // A share without a pick, as the command line's.
+        if goal.is_some() {
+            learn_encoders();
+        }
         let shows = goal.cloned();
         howl_video::hold(goal.map(to_source).as_ref(), move |e| {
             stopped(problem(e, shows.as_ref()));
@@ -749,11 +765,13 @@ mod tests {
 
     use super::*;
 
+    /// The command line shares without a pick.
     #[test]
-    fn a_link_that_asks_what_the_device_encodes_does_not_wait() {
+    fn a_link_that_asks_what_the_device_encodes_once_a_share_begins_does_not_wait() {
         use std::time::{Duration, Instant};
 
         let video = DeviceVideo::new(|_, _| {}, |_| {});
+        video.hold(Some(&ShareSource::Window(1)), Box::new(|_| {}));
         // Far longer than the probe takes.
         std::thread::sleep(Duration::from_secs(2));
         let asked = Instant::now();
