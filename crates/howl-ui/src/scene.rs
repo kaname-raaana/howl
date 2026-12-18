@@ -101,6 +101,16 @@ pub fn spoken_member(name: &str, admin: bool, mark: Mark) -> String {
     strings::spoken(&parts)
 }
 
+/// What assistive technology reads for `m` in a channel: their name
+/// whole, 你 on this user's, a bot's mark, then as `spoken_member`.
+pub fn spoken_person(m: &Member, you: bool, mark: Mark) -> String {
+    let mut name = full_name(&m.name, m.suffix.as_deref(), you);
+    if m.bot {
+        name = strings::spoken(&[&name, strings::BOT.get()]);
+    }
+    spoken_member(&name, m.admin, mark)
+}
+
 /// The one character an avatar shows: the first, upper case, except that a
 /// two-character Chinese name led by a familiar prefix shows its second.
 /// Spaces around a name being typed show nothing.
@@ -1722,6 +1732,24 @@ mod tests {
         settings.talking_to = Some(ServerKey([2; 32]));
         assert_eq!(Mark::of(&m, Some((&settings, here))), Mark::MicOff);
         assert_eq!(spoken_member("m1", false, Mark::MicOff), "m1，已闭麦");
+    }
+
+    /// A bot is heard with its mark after its name, before its state.
+    #[test]
+    fn a_bot_is_heard_with_its_mark() {
+        let bot = Member {
+            name: "Dice".into(),
+            ..fixture::bot(5, 1)
+        };
+        assert_eq!(
+            spoken_person(&bot, false, Mark::MicOff),
+            "Dice，机器人，已闭麦"
+        );
+        let me = Member {
+            admin: true,
+            ..member(1, 1)
+        };
+        assert_eq!(spoken_person(&me, true, Mark::None), "m1（你），管理员");
     }
 
     #[test]

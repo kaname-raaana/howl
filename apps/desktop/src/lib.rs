@@ -6,6 +6,7 @@ mod chat;
 mod column;
 mod controls;
 mod dock;
+mod extensions;
 mod inbox;
 mod invites;
 mod kept;

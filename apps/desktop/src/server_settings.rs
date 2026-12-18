@@ -4,9 +4,11 @@
 //! its icon, the relay's bitrate, 允许凭地址加入 and 服务器版本; 频道 the channels in
 //! order, each with its name, place, voice quality and icon, and
 //! 新建频道; 成员 the full member list (online and offline) with the
-//! admin actions; 封禁列表 the bans, each with 解除封禁.
+//! admin actions, and the server's extensions apart; 扩展 the extensions
+//! with 添加扩展, on a server that has them; 封禁列表 the bans, each with
+//! 解除封禁. An extension pressed on 成员 or 扩展 opens its page in place.
 
-use howl_ui::core::{Channel, ChannelId, DEFAULT_RELAY_BITRATE, ServerKey, VoiceQuality};
+use howl_ui::core::{Channel, ChannelId, DEFAULT_RELAY_BITRATE, ServerKey, UserId, VoiceQuality};
 use howl_ui::images::{self, Target};
 use howl_ui::language::Word;
 use howl_ui::live::core;
@@ -22,8 +24,10 @@ use nsh_core::prelude::*;
 
 use crate::column::{delete_channel, name_channel};
 use crate::controls::{
-    Button, Field, banner, button, choice_popup, empty_note, nav_tab, separator, switch,
+    Button, Field, banner, button, choice_popup, empty_note, form_row, group, nav_tab, separator,
+    switch,
 };
+use crate::extensions;
 use crate::look::bare_key;
 use crate::parts::{
     Face, ICON_WORDS, Typeset, admin_badge, avatar, bad_image, face, icon, image_menu,
@@ -36,28 +40,38 @@ enum Page {
     Overview,
     Channels,
     Members,
+    Extensions,
     Bans,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Overview, Page::Channels, Page::Members, Page::Bans];
+    const ALL: [Page; 5] = [
+        Page::Overview,
+        Page::Channels,
+        Page::Members,
+        Page::Extensions,
+        Page::Bans,
+    ];
 
     fn label(self) -> Word {
         match self {
             Page::Overview => strings::OVERVIEW,
             Page::Channels => strings::CHANNELS,
             Page::Members => strings::MEMBERS,
+            Page::Extensions => strings::EXTENSIONS,
             Page::Bans => strings::BANS,
         }
     }
 
-    /// The pages this user may open on the server shown: every one for
-    /// an admin, else 成员.
-    fn allowed(state: State) -> &'static [Page] {
-        if state.live.kept_open().server_settings {
-            &Page::ALL
-        } else {
-            &[Page::Members]
+    /// Whether this user may open the page on the server shown: an admin
+    /// every one, 扩展 only on a server that has extensions; anyone else
+    /// 成员.
+    fn allowed(self, state: State) -> bool {
+        let menu = state.live.kept_open();
+        match self {
+            Page::Members => true,
+            Page::Extensions => menu.server_settings && menu.extensions,
+            _ => menu.server_settings,
         }
     }
 
@@ -66,6 +80,7 @@ impl Page {
             Page::Overview => "info",
             Page::Channels => "speaker",
             Page::Members => "users",
+            Page::Extensions => "plug",
             Page::Bans => "ban",
         }
     }
@@ -77,8 +92,7 @@ pub fn dialog(state: State) -> impl IntoElement {
         .kind(WindowKind::Dialog)
         .parent("main")
         .title(move || {
-            let admin = Page::allowed(state).len() > 1;
-            let title = if admin {
+            let title = if state.live.kept_open().server_settings {
                 strings::SERVER_SETTINGS_TITLE
             } else {
                 strings::MEMBERS
@@ -97,16 +111,14 @@ fn content(state: State) -> impl IntoElement {
         menu.server_settings || menu.members
     };
     let chosen = signal(Page::Overview);
+    // The extension whose page shows in place of the page chosen.
+    let open = signal(None::<UserId>);
     // A page this user may not open, as after a demotion, shows 成员. A
     // memo, so the pane is made again only for another page: each update
     // of the server would else drop what the user typed there.
     let page = computed(move || {
         let p = chosen.get();
-        if Page::allowed(state).contains(&p) {
-            p
-        } else {
-            Page::Members
-        }
+        if p.allowed(state) { p } else { Page::Members }
     });
     let page = move || page.get();
     view()
@@ -118,8 +130,8 @@ fn content(state: State) -> impl IntoElement {
             view()
                 .flex_1()
                 .flex_row()
-                .child(nav(state, chosen, page))
-                .child(pane(state, page))
+                .child(nav(state, chosen, open, page))
+                .child(pane(state, page, open))
         }))
 }
 
@@ -127,6 +139,7 @@ fn content(state: State) -> impl IntoElement {
 fn nav(
     state: State,
     chosen: Signal<Page>,
+    open: Signal<Option<UserId>>,
     page: impl Fn() -> Page + Copy + 'static,
 ) -> impl IntoElement {
     let label = move || state.live.server().map(|s| s.label).unwrap_or_default();
@@ -155,14 +168,17 @@ fn nav(
         .child(crate::controls::tabs(
             Page::ALL,
             page,
-            move |p| Page::allowed(state).contains(&p),
+            move |p| p.allowed(state),
             move |p| {
                 nav_tab(
                     theme::ROW_CHANNEL,
                     p.icon(),
                     p.label(),
                     move || page() == p,
-                    move || chosen.set(p),
+                    move || {
+                        chosen.set(p);
+                        open.set(None);
+                    },
                 )
             },
         ))
@@ -206,8 +222,21 @@ fn server_tile(state: State) -> impl IntoElement {
         )
 }
 
-/// The page's title, why the server refused a change, and the page.
-fn pane(state: State, page: impl Fn() -> Page + Copy + 'static) -> impl IntoElement {
+/// The page's title, why the server refused a change, and the page; or
+/// the open extension's name after 返回, and its page.
+fn pane(
+    state: State,
+    page: impl Fn() -> Page + Copy + 'static,
+    open: Signal<Option<UserId>>,
+) -> impl IntoElement {
+    // The open extension while the server lists it: a removed one leaves
+    // its page.
+    let extension = move || {
+        let (id, server) = (open.get()?, state.live.server()?);
+        let sheet = state.live.extension_sheet(server.key, id)?;
+        Some((id, sheet.row.name))
+    };
+    let opened = computed(move || extension().map(|(id, _)| id));
     let denied = move || state.live.server().as_ref().and_then(scene::denied);
     let count = move || {
         let server = state.live.server()?;
@@ -230,13 +259,25 @@ fn pane(state: State, page: impl Fn() -> Page + Copy + 'static) -> impl IntoElem
                 .flex_none()
                 .pl(px(theme::SPACE_12))
                 .pr(px(theme::SPACE_8))
+                .child(when(
+                    move || opened.get().is_some(),
+                    move || {
+                        bare_key(|| "chevron-left", || strings::BACK, || false)
+                            .test_id("extension-back")
+                            .on_press(move || open.set(None))
+                    },
+                ))
                 .child(
-                    text(move || page().label().get())
-                        .role(AccessibilityRole::Header)
-                        .font(theme::FONT_PANE_TITLE),
+                    text(move || match extension() {
+                        Some((_, name)) => name,
+                        None => page().label().get().to_owned(),
+                    })
+                    .role(AccessibilityRole::Header)
+                    .font(theme::FONT_PANE_TITLE)
+                    .one_line(),
                 )
                 .child(when(
-                    move || page() == Page::Members,
+                    move || page() == Page::Members && opened.get().is_none(),
                     move || {
                         text(move || count().unwrap_or_default())
                             .font(theme::FONT_NOTE)
@@ -264,35 +305,19 @@ fn pane(state: State, page: impl Fn() -> Page + Copy + 'static) -> impl IntoElem
                     .px(px(theme::SPACE_12))
                     .pb(px(theme::SPACE_12))
                     .gap(px(theme::SPACE_6))
-                    .child(crate::controls::page(page, &Page::ALL, move |p| match p {
-                        Page::Overview => overview(state).into_element(),
-                        Page::Channels => channels(state).into_element(),
-                        Page::Members => members(state).into_element(),
-                        Page::Bans => bans(state).into_element(),
+                    .child(dynamic(move || match opened.get() {
+                        Some(id) => extensions::sheet(state, id).into_element(),
+                        None => crate::controls::page(page, &Page::ALL, move |p| match p {
+                            Page::Overview => overview(state).into_element(),
+                            Page::Channels => channels(state).into_element(),
+                            Page::Members => members(state, open).into_element(),
+                            Page::Extensions => extensions::page(state, open).into_element(),
+                            Page::Bans => bans(state).into_element(),
+                        })
+                        .into_element(),
                     })),
             ),
         )
-}
-
-/// A box of rows, as the system's grouped form draws it.
-pub(crate) fn group() -> View {
-    view()
-        .py(px(theme::SPACE_1))
-        .rounded(px(theme::RADIUS_GROUP))
-        .bg(move || colors().fill_pressed)
-}
-
-/// A row of a group: what it sets on the left, the control at the right.
-fn form_row(label: impl IntoElement, control: impl IntoElement) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(theme::SPACE_6))
-        .min_h(px(theme::ROW_FORM))
-        .px(px(theme::SPACE_8))
-        .child(label)
-        .child(control)
 }
 
 /// 概览: the server's name, its icon and the relay's bitrate, then
@@ -740,8 +765,8 @@ fn menu_button(
 }
 
 /// 成员: everyone on the server, online first, with what this user may do
-/// to each.
-fn members(state: State) -> impl IntoElement {
+/// to each; then the server's extensions.
+fn members(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
     let rows = move || -> Vec<MemberRow> {
         state
             .live
@@ -749,7 +774,9 @@ fn members(state: State) -> impl IntoElement {
             .map(|s| state.live.member_rows(s.key))
             .unwrap_or_default()
     };
-    group().child(each(rows, |r| r.id, move |r, _| member_row(state, r)))
+    view()
+        .child(group().child(each(rows, |r| r.id, move |r, _| member_row(state, r))))
+        .child(extensions::members_group(state, open))
 }
 
 /// A member: their avatar, dimmed while offline, their name over whether

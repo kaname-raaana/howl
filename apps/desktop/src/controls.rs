@@ -101,6 +101,27 @@ pub fn setting_row(label: impl IntoReactive<SharedString>, control: impl IntoEle
         .child(control)
 }
 
+/// A box of rows, as the system's grouped form draws it.
+pub fn group() -> View {
+    view()
+        .py(px(theme::SPACE_1))
+        .rounded(px(theme::RADIUS_GROUP))
+        .bg(move || colors().fill_pressed)
+}
+
+/// A row of a group: what it sets on the left, the control at the right.
+pub fn form_row(label: impl IntoElement, control: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(theme::SPACE_6))
+        .min_h(px(theme::ROW_FORM))
+        .px(px(theme::SPACE_8))
+        .child(label)
+        .child(control)
+}
+
 pub fn separator() -> View {
     view()
         .h(px(theme::SPACE_HAIRLINE))

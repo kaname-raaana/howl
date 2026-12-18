@@ -193,6 +193,19 @@ pub fn members_only_server() -> (SocketAddr, ServerKey, Token) {
 /// link passes on only `MANAGE_BURST` such requests in any
 /// `MANAGE_WINDOW`.
 pub fn members_only_server_with(invites: usize) -> (SocketAddr, ServerKey, Token, Vec<Token>) {
+    members_only_server_granting(invites, None)
+}
+
+/// An extension the server's operator registers before it starts: its
+/// key, its name and what it may do. Its link needs no extension link,
+/// and members see it as no admin approved it.
+pub type Granted = (howl_server::PublicKey, &'static str, howl_client::Scopes);
+
+/// `members_only_server_with`, with `granted` registered.
+pub fn members_only_server_granting(
+    invites: usize,
+    granted: Option<Granted>,
+) -> (SocketAddr, ServerKey, Token, Vec<Token>) {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     std::mem::forget(stop);
     let keys = Keypair::generate();
@@ -208,6 +221,9 @@ pub fn members_only_server_with(invites: usize) -> (SocketAddr, ServerKey, Token
                     .unwrap();
             let admin = server.admin_invite(false).unwrap().unwrap();
             let members = server.member_invites(invites).unwrap();
+            if let Some((id, name, scopes)) = granted {
+                server.grant_extension(id, name, scopes).unwrap();
+            }
             tx.send((server.local_addr().unwrap(), admin, members))
                 .unwrap();
             run_or_exit(server, async {
