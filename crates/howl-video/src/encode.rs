@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use objc2_core_foundation::{
@@ -48,10 +48,11 @@ fn codec_type(codec: Codec) -> Option<CMVideoCodecType> {
     }
 }
 
-/// Whether the system lists a hardware encoder of `codec`, learned without
-/// starting one. The first session a process starts keeps VideoToolbox's
-/// encoder service up, 7-12 MiB, and 5-7 MiB in the process, until the
-/// process ends, so only a share starts one.
+/// Whether this device has a hardware encoder of `codec`, from the
+/// system's list where it tells. The first session a process starts keeps
+/// VideoToolbox's encoder service up, 7-12 MiB, and 5-7 MiB in the
+/// process, until the process ends. So only a share starts one, or this
+/// where the list cannot tell.
 pub fn has_encoder(codec: Codec) -> bool {
     let Some(kind) = codec_type(codec) else {
         return false;
@@ -59,17 +60,24 @@ pub fn has_encoder(codec: Codec) -> bool {
     let mut list = null();
     // SAFETY: the out pointer lives for the call.
     let status = unsafe { VTCopyVideoEncoderList(None, NonNull::from(&mut list)) };
-    let Some(list) = NonNull::new(list.cast_mut()).filter(|_| status == 0) else {
-        return false;
-    };
-    // SAFETY: the list came retained, and each entry is a dictionary with
-    // CFString keys.
-    let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
-        unsafe { CFRetained::from_raw(list.cast()) };
-    // The hardware key is optional: an encoder of `codec` listed without
-    // it leaves only a session to tell.
+    // SAFETY: a list that came is retained, and each entry is a
+    // dictionary with CFString keys.
+    let list: Option<CFRetained<CFArray<CFDictionary<CFString, CFType>>>> =
+        NonNull::new(list.cast_mut())
+            .filter(|_| status == 0)
+            .map(|list| unsafe { CFRetained::from_raw(list.cast()) });
+    listed(list.as_deref(), kind).unwrap_or_else(|| encodes(codec))
+}
+
+/// Whether `list`, the system's encoders, has a hardware encoder of
+/// `kind`; `None` where it cannot tell: no list came, or an encoder of
+/// `kind` lacks the optional hardware key.
+fn listed(
+    list: Option<&CFArray<CFDictionary<CFString, CFType>>>,
+    kind: CMVideoCodecType,
+) -> Option<bool> {
     let mut unstated = false;
-    for encoder in list.iter() {
+    for encoder in list?.iter() {
         let field = |name| encoder.get(name);
         let is_kind = field(key!(kVTVideoEncoderList_CodecType))
             .and_then(|v| v.downcast::<CFNumber>().ok())
@@ -81,20 +89,20 @@ pub fn has_encoder(codec: Codec) -> bool {
         match field(key!(kVTVideoEncoderList_IsHardwareAccelerated))
             .and_then(|v| v.downcast::<CFBoolean>().ok())
         {
-            Some(hardware) if hardware.as_bool() => return true,
+            Some(hardware) if hardware.as_bool() => return Some(true),
             Some(_) => {}
             None => unstated = true,
         }
     }
-    unstated && encodes(codec)
+    (!unstated).then_some(false)
 }
 
 /// Whether this device encodes `codec` in hardware, learned by starting
-/// a session of each codec once. A share never falls back to a software
+/// a session of each codec. A share never falls back to a software
 /// encoder.
 pub fn encodes(codec: Codec) -> bool {
-    static FOUND: OnceLock<[bool; 3]> = OnceLock::new();
-    let found = FOUND.get_or_init(|| {
+    static FOUND: Found = Found::new();
+    let found = FOUND.get(|| {
         [Codec::H264, Codec::H265, Codec::Av1].map(|c| {
             let probe = Output::new(c, |_| {});
             // SAFETY: the probe session encodes nothing, so no callback
@@ -105,6 +113,30 @@ pub fn encodes(codec: Codec) -> bool {
         })
     });
     found[codec as usize]
+}
+
+/// What a probe found of each codec, kept once it found one. One that
+/// found none may have met the hardware busy for a moment, so the next
+/// share probes again.
+struct Found(Mutex<Option<[bool; 3]>>);
+
+impl Found {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// What was found, or what `probe` finds: one probe at a time.
+    fn get(&self, probe: impl FnOnce() -> [bool; 3]) -> [bool; 3] {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = *kept {
+            return found;
+        }
+        let found = probe();
+        if found.contains(&true) {
+            *kept = Some(found);
+        }
+        found
+    }
 }
 
 pub(crate) struct Compressor {
@@ -737,6 +769,55 @@ mod tests {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
             assert_eq!(has_encoder(codec), encodes(codec), "{codec:?}");
         }
+    }
+
+    /// Where the list cannot tell, a session does.
+    #[test]
+    fn a_list_tells_only_of_encoders_it_marks() {
+        let h264 = kCMVideoCodecType_H264;
+        let entry = |kind: CMVideoCodecType, hardware: Option<bool>| {
+            let kind = num(kind as i32);
+            let mut pairs = vec![(key!(kVTVideoEncoderList_CodecType), kind.as_ref())];
+            if let Some(hardware) = hardware {
+                let hardware = CFBoolean::new(hardware).as_ref();
+                pairs.push((key!(kVTVideoEncoderList_IsHardwareAccelerated), hardware));
+            }
+            dict(&pairs)
+        };
+        let of = |entries: &[CFRetained<CFDictionary<CFString, CFType>>]| {
+            listed(Some(&CFArray::from_retained_objects(entries)), h264)
+        };
+        assert_eq!(listed(None, h264), None, "no list");
+        let soft = entry(h264, Some(false));
+        let hard = entry(h264, Some(true));
+        let unmarked = entry(h264, None);
+        let other = entry(kCMVideoCodecType_HEVC, Some(true));
+        assert_eq!(of(&[soft.clone(), hard]), Some(true));
+        assert_eq!(of(&[soft.clone(), other]), Some(false));
+        assert_eq!(of(&[soft, unmarked]), None);
+    }
+
+    /// A probe that found no encoder, as of hardware busy for a moment,
+    /// runs again; one that found one is kept.
+    #[test]
+    fn a_probe_that_found_no_encoder_runs_again() {
+        let found = Found::new();
+        let mut probes = 0;
+        let mut probe = |found: [bool; 3]| {
+            probes += 1;
+            found
+        };
+        assert_eq!(found.get(|| probe([false; 3])), [false; 3]);
+        assert_eq!(
+            found.get(|| probe([true, false, false])),
+            [true, false, false]
+        );
+        assert_eq!(
+            found.get(|| probe([false; 3])),
+            [true, false, false],
+            "kept"
+        );
+        assert_eq!(probes, 2);
     }
 
     #[test]
