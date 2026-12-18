@@ -12,7 +12,8 @@
 //! pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
-//! server never joined in view), retry, lobby and settings-<page>.
+//! server never joined in view), retry, lobby, settings-<page> and
+//! settings-identity-export (身份文件's export form).
 
 #[cfg(target_os = "macos")]
 mod support;
@@ -718,6 +719,21 @@ mod macos {
                 assert!(pressed, "AXPress on {page}");
                 shot_of(|mtm| titled(mtm, howl_ui::strings::SETTINGS.get()), state).await;
             }
+            // 身份文件's export form, under the identity page's rows.
+            let export = howl_ui::strings::EXPORT_IDENTITY.get();
+            let pressed = on_main(move || {
+                let mtm = MainThreadMarker::new().unwrap();
+                let w = titled(mtm, howl_ui::strings::SETTINGS.get()).unwrap();
+                find(&w.contentView().unwrap(), export)
+                    .is_some_and(|v| v.accessibilityPerformPress())
+            })
+            .await;
+            assert!(pressed, "AXPress on {export}");
+            while !on_main(move || shown(howl_ui::strings::PASSPHRASE_AGAIN.get())).await {
+                timer(Duration::from_millis(100)).await;
+            }
+            let titled_settings = |mtm| titled(mtm, howl_ui::strings::SETTINGS.get());
+            shot_of(titled_settings, "settings-identity-export").await;
             println!("ok");
             std::process::exit(0);
         });
