@@ -128,6 +128,11 @@ define_flows! {
     /// In 语音激活, 激活阈值's meter follows the microphone, and a drag on
     /// its mark sets the threshold and turns 自动 off.
     VOICE_THRESHOLD = "voice_threshold",
+    /// 试音, beside the meter out of voice: it starts, its label turns to
+    /// 停止试音, and a press or closing the page ends it. On an output
+    /// whose type does not say where it plays, a press asks first. In
+    /// voice, or on the loudspeaker, it is off and says why.
+    MIC_TEST = "mic_test",
     /// The menu of the macOS menu bar icon or the Windows tray icon: where
     /// the call is, 闭麦 and 关闭声音 as the call bar does them, 断开连接 of
     /// the call's server, or out of voice of the server in view, 打开
@@ -149,6 +154,11 @@ define_flows! {
     /// 检查更新 in settings and the new-version banner: checks signed release
     /// metadata, downloads with SHA-256 verification, and starts install.
     CHECK_UPDATE = "check_update",
+    /// 身份: 导出身份… seals this user's key with a passphrase typed twice
+    /// into a file the user keeps; 导入身份… opens one with its passphrase
+    /// and, once confirmed, makes this device that user, which signs out
+    /// the other device. The identity in use already changes nothing.
+    IDENTITY_FILE = "identity_file",
     /// The signal in the dock, or on the phone the room page's title,
     /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
     /// the loss, and the span's numbers.

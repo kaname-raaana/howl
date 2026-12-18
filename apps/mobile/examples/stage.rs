@@ -55,7 +55,7 @@ fn main() {
     let invites = [&link, &weekend].map(|l| howl_ui::invite::Invite::parse(l).unwrap());
     for (who, text) in [
         (0, "今晚八点半开一局？"),
-        (1, "我可以，先在大厅等"),
+        (1, "我可以，房间 https://b23.tv/AbC9"),
         (0, "好，人齐了就切过去"),
     ] {
         peers[who].say(text);

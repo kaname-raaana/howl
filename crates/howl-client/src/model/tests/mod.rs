@@ -100,6 +100,30 @@ fn welcome(channels: Vec<String>, mut others: Vec<User>) -> LinkEvent {
     }
 }
 
+/// The identity an import makes this device.
+const OTHER: UserId = UserId([7; 32]);
+
+/// The welcome of `T::online` with no one else online, to `me`.
+fn welcome_of(me: UserId) -> LinkEvent {
+    let channels = vec!["Lobby".into(), "Side".into()];
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+        rev,
+    } = welcome(channels, vec![])
+    else {
+        unreachable!()
+    };
+    users.last_mut().unwrap().id = me;
+    LinkEvent::Welcome {
+        users,
+        server,
+        version,
+        rev,
+    }
+}
+
 /// The model as the client's loop drives it, its writes kept in `store`.
 struct T {
     m: Model,
@@ -113,11 +137,16 @@ struct T {
 
 impl T {
     fn new() -> Self {
-        Self::with(Store::open(":memory:".as_ref()).unwrap())
+        Self::with(Store::open(":memory:".as_ref(), ME).unwrap())
     }
 
     fn with(store: Store) -> Self {
-        let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+        Self::with_me(store, ME)
+    }
+
+    /// The model of a device that is `me`, as a start after an import.
+    fn with_me(store: Store, me: UserId) -> Self {
+        let mut m = Model::new(me, store.load(me).unwrap(), Cache::empty("/images".into()));
         // This user's shares take 1, 2 and on.
         m.shares.number_from(ShareId(1));
         let mut t = Self {
@@ -348,6 +377,16 @@ impl T {
         self.event(key, link, welcome)
     }
 
+    /// This device becomes `OTHER`, as an import makes it, and `key`'s
+    /// next session welcomes it; returns that link's generation.
+    fn become_other(&mut self, key: ServerKey) -> u64 {
+        self.m.set_me(OTHER);
+        let link = T::dialed(&self.step(), key);
+        self.event(key, link, welcome_of(OTHER));
+        self.msg(key, link, ServerMsg::Shares(Vec::new()));
+        link
+    }
+
     fn active(&mut self) -> Option<ServerKey> {
         self.settings().active
     }
@@ -473,7 +512,7 @@ fn read(key: ServerKey, channel: ChannelId, seq: u64) -> Out {
 impl T {
     /// The lines kept for `key`, as the next start reads them.
     fn kept(&mut self, key: ServerKey) -> Vec<(String, Delivery)> {
-        let lines = self.store.load().unwrap().lines.into_iter();
+        let lines = self.store.load(ME).unwrap().lines.into_iter();
         (lines.filter(|(server, ..)| *server == key))
             .map(|(_, _, l)| (l.text, l.delivery))
             .collect()

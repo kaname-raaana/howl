@@ -18,7 +18,7 @@ use howl_ui::drafts::Place;
 use howl_ui::images::Face;
 use howl_ui::inbox::NoteTarget;
 use howl_ui::language::Word;
-use howl_ui::live::{self, Live, Shell, core};
+use howl_ui::live::{self, Kept, Live, Shell, core};
 use howl_ui::media::Voice;
 use howl_ui::onboarding::Guide;
 use howl_ui::scene::{self, Phase};
@@ -361,6 +361,10 @@ impl Shell for State {
 
     fn hand_off(self, path: PathBuf) -> impl Future<Output = bool> + 'static {
         platform::hand_off(path)
+    }
+
+    fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
+        platform::keep_file(path)
     }
 }
 

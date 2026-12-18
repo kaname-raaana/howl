@@ -14,7 +14,7 @@ use howl_proto::{
 use tokio::time::Instant;
 
 use howl_audio::Choice;
-use howl_audio::trigger::{Report, Trigger};
+use howl_audio::trigger::{Bindings, Report};
 
 use crate::cache::Content;
 use crate::cache::{Cache, FileDone, FileJob};
@@ -114,6 +114,8 @@ pub enum Out {
     Threshold(Threshold),
     /// Whether a meter reads the microphone, muted too.
     Meter(bool),
+    /// 试音: whether the output plays the microphone as it would go out.
+    Loopback(bool),
     /// The voice's Opus bitrate from the next frame on.
     Bitrate(u32),
     /// The audio path the user chose. Emitted only while a call is online
@@ -126,10 +128,10 @@ pub enum Out {
     /// Who decides when the open microphone sends: `None` the voice gate,
     /// `Some(down)` the talk key.
     Talk(Option<bool>),
-    /// Starts or ends the talk key's listener. One that cannot start
-    /// goes to `Model::key_busy`; its reports go to `Model::on_key`.
+    /// Starts or ends the hotkeys' listener. One that cannot start goes
+    /// to `Model::key_busy`; its reports go to `Model::on_key`.
     Listen(bool),
-    Bind(Option<Trigger>),
+    Bind(Bindings),
     /// The listener's capture request; `None` ends one.
     Capture(Option<u64>),
     AskKeyAccess,
@@ -249,7 +251,7 @@ struct Later {
 pub struct Model {
     me: UserId,
     lines: messages::LineIds,
-    /// The user's settings. `transmit` and `talk_key` live in `keys`, and
+    /// The user's settings. `transmit` and `keys` live in `keys`, and
     /// `active` is only the user's choice: while it is not online the mic
     /// goes nowhere, never to another server, so no one hears the user
     /// who was not chosen.
@@ -294,7 +296,7 @@ impl Model {
             images: images::Images::new(cache),
             media,
             voices: media::Voices::new(kept.volumes),
-            keys: talk::Keys::new(prefs.transmit, prefs.talk_key),
+            keys: talk::Keys::new(prefs.transmit, prefs.keys),
             servers,
             links: conn::LinkIds::default(),
             next_notice: 0,
@@ -598,7 +600,7 @@ impl Model {
                 let Some(e) = entry(&mut self.servers, server) else {
                     return;
                 };
-                e.messages.mark_read(server, channel, seq, &mut self.fx);
+                (e.messages).mark_read((server, self.me), channel, seq, &mut self.fx);
             }
             Action::FetchFile { server, file } => {
                 let Some(e) = entry(&mut self.servers, server) else {
@@ -617,7 +619,12 @@ impl Model {
                 self.images.touch(file, &mut self.fx);
             }
             Action::NetworkChanged => self.dial_each(Entry::redial),
-            Action::Background(background) => self.shares.set_background(background),
+            Action::Background(background) => {
+                if background {
+                    self.media.background();
+                }
+                self.shares.set_background(background);
+            }
             Action::SetInputDevice(uid) => {
                 let uid = uid.filter(|u| !u.is_empty());
                 self.set_pref(|p| &mut p.input_device, uid);
@@ -645,6 +652,7 @@ impl Model {
                 self.set_pref(|p| &mut p.threshold, threshold.clamped());
             }
             Action::Meter(on) => self.media.meter(on),
+            Action::MicTest(on) => self.media.mic_test(on),
             Action::SetCues(on) => {
                 self.set_pref(|p| &mut p.cues, on);
             }
@@ -683,12 +691,12 @@ impl Model {
                     self.save_settings();
                 }
             }
-            Action::SetTalkKey(key) => {
-                if self.keys.set_key(key) {
+            Action::SetKey(hotkey, key) => {
+                if self.keys.set_key(hotkey, key) {
                     self.save_settings();
                 }
             }
-            Action::CaptureTalkKey(on) => self.keys.capture(on),
+            Action::CaptureKey(hotkey) => self.keys.capture(hotkey),
             Action::RequestKeyAccess => self.fx.extend(self.keys.ask()),
             Action::Talk(down) => self.keys.button(down),
             Action::CreateInvite {
@@ -764,15 +772,21 @@ impl Model {
         self.fx.answer(Update::Added { request, server });
     }
 
-    /// A report from the talk key's listener.
+    /// A report from the hotkeys' listener. The mute and deafen keys
+    /// toggle what the call bar's buttons toggle, by the same actions.
     pub fn on_key(&mut self, report: Report) {
-        if self.keys.report(report) {
-            self.save_settings();
+        match self.keys.report(report) {
+            talk::Heard::Nothing => {}
+            talk::Heard::Bound => self.save_settings(),
+            talk::Heard::Mute => return self.act(Action::SetMuted(!self.prefs.mic.muted())),
+            talk::Heard::Deafen => {
+                return self.act(Action::SetSoundOff(!self.prefs.mic.sound_off()));
+            }
         }
         self.reconcile();
     }
 
-    /// The talk key's listener could not start.
+    /// The hotkeys' listener could not start.
     pub fn key_busy(&mut self) {
         self.keys.busy();
     }
@@ -1236,7 +1250,8 @@ impl Model {
             return Ok(());
         };
         let key = e.saved.key;
-        if e.messages.resend(key, id, room, c, &mut self.fx)? {
+        let mine = (key, room.me_id());
+        if e.messages.resend(mine, id, room, c, &mut self.fx)? {
             self.flush(key);
         }
         Ok(())
@@ -1496,6 +1511,37 @@ impl Model {
         self.reconcile();
     }
 
+    /// This device is user `me` from now on. Each server's session and
+    /// dial ends as the user's own leave does, so the old user says
+    /// `Bye`, and each server that was not off dials again as `me`. A
+    /// refusal was the old user's, so its server dials too. An import is
+    /// no choice about voice: unlike a leave, it keeps the user in or out
+    /// of each server's voice.
+    pub fn set_me(&mut self, me: UserId) {
+        if me == self.me {
+            return;
+        }
+        self.me = me;
+        for e in &mut self.servers {
+            let again = !matches!(e.conn, Conn::Off);
+            let voice = e.saved.voice;
+            e.end(Conn::Off, &mut self.shares, &mut self.fx);
+            e.saved.voice = voice;
+            e.forget_identity(&mut self.fx);
+            if again {
+                let tries = conn::Tries::default();
+                e.dial(
+                    tries,
+                    &self.prefs,
+                    &mut self.links,
+                    &mut self.shares,
+                    &mut self.fx,
+                );
+            }
+        }
+        self.reconcile();
+    }
+
     /// Dials each server `tries` gives one for, with those tries.
     fn dial_each(&mut self, tries: impl Fn(&Entry) -> Option<conn::Tries>) {
         for e in &mut self.servers {
@@ -1644,7 +1690,7 @@ impl Model {
     fn save_settings(&mut self) {
         self.fx.write(Write::Settings(Prefs {
             transmit: self.keys.transmit,
-            talk_key: self.keys.talk_key,
+            keys: self.keys.bindings,
             ..self.prefs.clone()
         }));
     }
@@ -1804,6 +1850,15 @@ impl Entry {
             started: shares::Starts::default(),
             health: health::Health::default(),
         }
+    }
+
+    /// The device is another identity: what the server told the old one
+    /// of itself goes, its read marks, its mentions and its color there.
+    /// The next login tells the new one's.
+    fn forget_identity(&mut self, fx: &mut Fx) {
+        self.messages.forget_identity();
+        self.saved.color = None;
+        fx.write(Write::Server(self.saved.clone()));
     }
 
     /// Who this user may mention: everyone online, by the name they have

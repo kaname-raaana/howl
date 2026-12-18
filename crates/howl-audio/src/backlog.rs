@@ -56,7 +56,7 @@ impl Backlog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FRAME;
+    use crate::{FRAME, Mic};
 
     fn ramp(from: usize, len: usize) -> Vec<f32> {
         (from..from + len).map(|i| i as f32).collect()
@@ -166,7 +166,16 @@ mod tests {
         let mut backlog = Backlog::new(4096, 1920);
         let mut period = [0.0; FRAME];
         backlog.pull(&mut period, boundary.epoch());
-        media.process(&period, boundary.epoch(), &mut [0.0; FRAME]);
+        let epoch = boundary.epoch();
+        media.process(
+            &period,
+            Mic {
+                epoch,
+                ..Mic::default()
+            },
+            &mut [0.0; FRAME],
+            None,
+        );
         let vowel = (0..2 * FRAME).map(|n| 0.5 * (n as f32 * 0.06).sin());
         backlog.push(vowel);
         mute.set(false);
@@ -175,7 +184,15 @@ mod tests {
             backlog.push(std::iter::repeat_n(0.0, FRAME));
             let epoch = boundary.epoch();
             backlog.pull(&mut period, epoch);
-            media.process(&period, epoch, &mut [0.0; FRAME]);
+            media.process(
+                &period,
+                Mic {
+                    epoch,
+                    ..Mic::default()
+                },
+                &mut [0.0; FRAME],
+                None,
+            );
             port.collect(|_, packet| sent.push(packet.to_vec()));
         }
         assert!(!sent.is_empty(), "nothing was sent after the unmute");

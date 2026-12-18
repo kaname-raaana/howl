@@ -7,8 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use howl_audio::{
-    Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, Media as AudioMedia,
-    devices,
+    Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, LoopbackStop,
+    Media as AudioMedia, Mic, devices,
 };
 
 use crate::view::AudioEvent;
@@ -42,7 +42,7 @@ impl DeviceHandle for Duplex {
 }
 
 pub(super) type EventCb = Box<dyn FnMut(DeviceEvent) + Send>;
-pub(super) type AudioCb = Box<dyn FnMut(&[f32], u64, &mut [f32]) + Send>;
+pub(super) type AudioCb = Box<dyn FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send>;
 pub(super) type Opener = Box<
     dyn FnMut(Choice, Boundary, EventCb, AudioCb) -> Result<Box<dyn DeviceHandle>, DeviceError>
         + Send,
@@ -171,14 +171,16 @@ struct CallbackGuard {
 }
 
 impl CallbackGuard {
-    fn call(&mut self, input: &[f32], epoch: u64, output: &mut [f32]) {
+    fn call(&mut self, input: &[f32], mic: Mic, output: &mut [f32], mut own: Option<&mut [f32]>) {
         let Some((media, tap)) = &mut self.state else {
             return;
         };
         if let Some(tap) = tap {
-            tap(input, output, &mut |i, o| media.process(i, epoch, o));
+            tap(input, output, &mut |i, o| {
+                media.process(i, mic, o, own.as_deref_mut())
+            });
         } else {
-            media.process(input, epoch, output);
+            media.process(input, mic, output, own);
         }
     }
 }
@@ -219,6 +221,7 @@ pub(super) struct WorkerInit {
     pub(super) media: Box<AudioMedia>,
     pub(super) tap: Option<ProcessTap>,
     pub(super) boundary: Boundary,
+    pub(super) loopback: LoopbackStop,
     pub(super) events: mpsc::Sender<Tagged>,
 }
 
@@ -256,6 +259,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
         media,
         tap,
         boundary,
+        loopback,
         events,
     } = init;
     let (back, returned) = mpsc::channel();
@@ -338,12 +342,16 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                     state: Some((media, tap)),
                     ret: back.clone(),
                 };
-                let (to, tag) = (events.clone(), Arc::clone(&tag));
+                let (to, tag, loopback) = (events.clone(), Arc::clone(&tag), loopback.clone());
                 let on_event: EventCb = Box::new(move |event| {
+                    // 试音 waits for the core to see where it would play.
+                    if matches!(event, DeviceEvent::Switched { .. } | DeviceEvent::Failed(_)) {
+                        loopback.stop();
+                    }
                     let _ = to.send((tag.load(Relaxed), event));
                 });
                 let callback: AudioCb =
-                    Box::new(move |input, epoch, output| guard.call(input, epoch, output));
+                    Box::new(move |input, mic, output, own| guard.call(input, mic, output, own));
                 match open(choice, boundary.clone(), on_event, callback) {
                     Ok(handle) => duplex = Some(handle),
                     Err(error) => {

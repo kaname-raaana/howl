@@ -383,7 +383,7 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                                         }
                                     })
                                     .child(
-                                        said_text(move || scene::mention_runs(&get()))
+                                        said_text(move || scene::text_runs(&get()))
                                             .font(theme::FONT_MESSAGE_BODY)
                                             .text_color(move || {
                                                 if mention() {
@@ -472,12 +472,12 @@ fn failed_line(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl
         .test_id("resend")
         // The row is the keyboard's stop; its menu holds 重新发送.
         .focusable(false)
-        .on_press(move || resend(state, untracked(get).id))
+        .on_press(move || resend(state, &untracked(get)))
 }
 
-fn resend(state: State, id: i64) {
+fn resend(state: State, m: &Message) {
     let server = untracked(|| state.live.server());
-    state.live.resend(server.as_ref(), id);
+    state.live.resend(server.as_ref(), m);
 }
 
 /// The keys over a message's top right while the pointer is on it: 复制
@@ -518,7 +518,7 @@ fn tools(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             move || get().delivery == Delivery::Failed,
             move || {
                 key("rotate", strings::RESEND, "resend-key")
-                    .on_press(move || resend(state, untracked(get).id))
+                    .on_press(move || resend(state, &untracked(get)))
             },
         ))
 }
@@ -536,11 +536,12 @@ fn message_menu(state: State, m: Message, at: Option<Point<Points>>) {
     if m.delivery == Delivery::Failed {
         let id = m.id;
         let server = move || untracked(|| state.live.server());
+        let can = scene::can_resend(server().as_ref(), &m);
         items.push(
             MenuItem::new(strings::RESEND.get())
-                .disabled(!scene::can_resend(server().as_ref()))
+                .disabled(!can)
                 .on_select(move || {
-                    core(|c| c.resend(server().as_ref(), id));
+                    core(|c| c.resend(server().as_ref(), &m));
                 }),
         );
         items.push(
@@ -976,10 +977,10 @@ fn invite_copied(state: State) -> bool {
         .is_some_and(|(key, until)| key == shown && state.live.now.get() < until)
 }
 
-/// A message's text, each mention bold on its own fill, as
-/// `scene::mention_runs` cuts it for the phone too.
+/// A message's text, each mention bold on its own fill and each link
+/// underlined, as `scene::text_runs` cuts it for the phone too.
 fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
-    howl_ui::widgets::mention_spans(
+    howl_ui::widgets::text_spans(
         runs,
         theme::weight(theme::WEIGHT_STRONG),
         theme::RADIUS_MENTION,

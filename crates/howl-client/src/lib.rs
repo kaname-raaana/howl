@@ -9,6 +9,7 @@ mod blobs;
 mod cache;
 mod chat;
 mod client;
+mod identity;
 mod link;
 mod model;
 mod platform;
@@ -25,6 +26,7 @@ pub use audio::VoiceControl;
 pub use client::{Chime, Client, IDENTITY_FILE, Media};
 pub use howl_audio::trigger;
 pub use howl_audio::{CallNotice, Choice, set_call_notice};
+pub use identity::{IdentityError, Imported, MIN_PASSPHRASE, Opened, passphrase_fits};
 // Keys as people read and type them, the rules a front end checks
 // before it sends, and the clock of the wire's times, so an app needs no
 // howl-proto.

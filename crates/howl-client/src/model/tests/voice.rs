@@ -178,8 +178,8 @@ fn a_restart_keeps_a_server_the_user_left_out_of_voice() {
     let mut t = T::new();
     t.online(A, vec![]);
     t.act(Action::LeaveVoice(A));
-    let store = std::mem::replace(&mut t.store, Store::open(":memory:".as_ref()).unwrap());
-    let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+    let store = std::mem::replace(&mut t.store, Store::open(":memory:".as_ref(), ME).unwrap());
+    let mut m = Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into()));
     assert_eq!(dialed_off(&m.take_out(), A), Some(true));
     let mut t = T::with(store);
     let link = t.link(A);
@@ -193,9 +193,72 @@ fn a_restart_keeps_a_server_the_user_left_out_of_voice() {
         server: A,
         channel: LOBBY,
     });
-    let store = std::mem::replace(&mut t.store, Store::open(":memory:".as_ref()).unwrap());
-    let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+    let store = std::mem::replace(&mut t.store, Store::open(":memory:".as_ref(), ME).unwrap());
+    let mut m = Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into()));
     assert_eq!(dialed_off(&m.take_out(), A), Some(false));
+}
+
+/// An import keeps each server's choice of voice: the new identity dials
+/// a server the user left out of voice and one they are in into it, at
+/// once and at the next start. The chat chosen to see goes with the
+/// session, as at any end.
+#[test]
+fn an_import_keeps_each_servers_voice_and_forgets_the_chat_chosen() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.online(B, vec![]);
+    t.act(Action::LeaveVoice(A));
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    t.m.set_me(OTHER);
+    let out = t.step();
+    assert_eq!(
+        (dialed_off(&out, A), dialed_off(&out, B)),
+        (Some(true), Some(false))
+    );
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+        rev,
+    } = welcome_off(&["Lobby", "Side"])
+    else {
+        unreachable!()
+    };
+    for u in users.iter_mut().filter(|u| u.id == ME) {
+        u.id = OTHER;
+    }
+    let link = t.link(A);
+    let welcome = LinkEvent::Welcome {
+        users,
+        server,
+        version,
+        rev,
+    };
+    let out = t.event(A, link, welcome);
+    assert!(sends(&out).is_empty(), "{out:?}");
+    let room = t.room(A);
+    let other = room.members.iter().find(|m| m.id == OTHER).unwrap();
+    assert!(!other.in_voice);
+    assert_eq!(room.viewing, None);
+    assert_eq!(t.chat(A).unwrap().channel, LOBBY);
+
+    let store = std::mem::replace(
+        &mut t.store,
+        Store::open(":memory:".as_ref(), OTHER).unwrap(),
+    );
+    let mut m = Model::new(
+        OTHER,
+        store.load(OTHER).unwrap(),
+        Cache::empty("/images".into()),
+    );
+    let out = m.take_out();
+    assert_eq!(
+        (dialed_off(&out, A), dialed_off(&out, B)),
+        (Some(true), Some(false))
+    );
 }
 
 /// Leaving voice stops its sound here at once, before the server's echo:

@@ -34,6 +34,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.snow]
 opt-level = 3
+# An identity file's Argon2id derivation, at its real cost of 64 MiB,
+# would take seconds per test unoptimized.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 # The cipher's generic code compiles in the crate that instantiates it,
 # howl-proto, at that crate's level. The share simulation tests encrypt
 # every datagram of minutes of simulated video: unoptimized, one took

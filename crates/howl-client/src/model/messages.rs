@@ -54,13 +54,13 @@ pub(super) struct Messages {
     /// The channel whose chat the user chose to see, one the room has;
     /// `None` is this user's own.
     viewing: Option<ChannelId>,
-    /// By channel: the seq of the newest message this user read there, on
-    /// any device.
+    /// By channel: the seq of the newest message this identity read
+    /// there, on any device.
     reads: HashMap<ChannelId, u64>,
     /// By channel: the seq of the newest message there, as the last login
     /// and the messages since told it.
     lasts: HashMap<ChannelId, u64>,
-    /// The messages from others that mention this user, by seq, the
+    /// The messages from others that mention this identity, by seq, the
     /// newest `KEPT_MENTIONS`; their read state is `reads`'.
     mentions: VecDeque<Mentioned>,
     /// A login's `Unread` came since the link last ended for good, so the
@@ -265,11 +265,25 @@ impl Messages {
         true
     }
 
-    pub(super) fn mark_read(&mut self, key: ServerKey, channel: ChannelId, seq: u64, fx: &mut Fx) {
+    /// The device is another identity: `reads` and `mentions` were the old
+    /// one's, and the next login's `Unread` brings the new one's.
+    pub(super) fn forget_identity(&mut self) {
+        self.reads.clear();
+        self.mentions.clear();
+    }
+
+    pub(super) fn mark_read(
+        &mut self,
+        (key, me): (ServerKey, UserId),
+        channel: ChannelId,
+        seq: u64,
+        fx: &mut Fx,
+    ) {
         let seq = seq.min(self.last(channel));
         if self.read(channel) < seq {
             self.reads.insert(channel, seq);
             fx.write(Write::Read {
+                user: me,
                 server: key,
                 channel,
                 seq,
@@ -324,14 +338,15 @@ impl Messages {
         self.add_line(key, channel, line, fx);
     }
 
-    /// Sends a failed message again, in the channel it was written for,
-    /// if the room has it, on a server before wire revision 3 only while
-    /// the user is there, and if its file fits the room's `max_file`.
-    /// Returns whether it went to the outbox; a file too large stays
-    /// failed.
+    /// Sends a failed message of `me`'s again, in the channel it was
+    /// written for, if the room has it, on a server before wire revision
+    /// 3 only while the user is there, and if its file fits the room's
+    /// `max_file`. Returns whether it went to the outbox; a file too large
+    /// stays failed, as does a message of another identity, which `me`
+    /// cannot send as its author.
     pub(super) fn resend(
         &mut self,
-        key: ServerKey,
+        (key, me): (ServerKey, UserId),
         id: i64,
         room: &RoomState,
         s: &mut Session,
@@ -344,7 +359,7 @@ impl Messages {
             true => room.channel(channel).is_some(),
             false => s.presence.channel() == channel,
         };
-        if line.delivery != Delivery::Failed || !there {
+        if line.delivery != Delivery::Failed || line.author != me || !there {
             return Ok(false);
         }
         let max = room.max_file;
@@ -463,7 +478,7 @@ impl Messages {
     /// gap after them, so they go, and pages bring them back.
     fn unread(
         &mut self,
-        key: ServerKey,
+        (key, me): (ServerKey, UserId),
         channels: Vec<ChannelRead>,
         mentions: Vec<Posted>,
         s: &mut Sent,
@@ -480,6 +495,7 @@ impl Messages {
             if self.reads.get(&r.channel).is_none_or(|s| *s < r.read) {
                 self.reads.insert(r.channel, r.read);
                 fx.write(Write::Read {
+                    user: me,
                     server: key,
                     channel: r.channel,
                     seq: r.read,
@@ -557,6 +573,7 @@ impl Messages {
                 sent.insert(channel, said.seq);
             }
             fx.write(Write::Read {
+                user: me,
                 server: key,
                 channel,
                 seq: said.seq,
@@ -698,7 +715,7 @@ impl Entry {
                 fx.chat_changed(key);
             }
             ServerMsg::Unread { channels, mentions } => {
-                messages.unread(key, channels, mentions, &mut s.messages, fx);
+                messages.unread((key, me), channels, mentions, &mut s.messages, fx);
             }
             ServerMsg::Page {
                 channel,

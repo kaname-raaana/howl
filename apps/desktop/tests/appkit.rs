@@ -14,11 +14,12 @@
 //! pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
-//! server never joined in view), retry, lobby, settings-<page>, drag (Bob
-//! held over 游戏开黑), dropped, status (暂离 and 请勿打扰 dots),
-//! status-menu (the dock's menu, with the screen whole), status-tooltip (a
-//! status text on hover), voice-off (离开语音) and voice-off-view (another
-//! channel's chat out of voice). The
+//! server never joined in view), retry, lobby, settings-<page>,
+//! settings-identity-export (身份文件's export form), drag (Bob held over
+//! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots), status-menu (the
+//! dock's menu, with the screen whole), status-tooltip (a status text on
+//! hover), voice-off (离开语音) and voice-off-view (another channel's chat
+//! out of voice). The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (the pointer on
@@ -739,6 +740,21 @@ mod macos {
                 assert!(pressed, "AXPress on {page}");
                 shot_of(|mtm| titled(mtm, howl_ui::strings::SETTINGS.get()), state).await;
             }
+            // 身份文件's export form, under the identity page's rows.
+            let export = howl_ui::strings::EXPORT_IDENTITY.get();
+            let pressed = on_main(move || {
+                let mtm = MainThreadMarker::new().unwrap();
+                let w = titled(mtm, howl_ui::strings::SETTINGS.get()).unwrap();
+                find(&w.contentView().unwrap(), export)
+                    .is_some_and(|v| v.accessibilityPerformPress())
+            })
+            .await;
+            assert!(pressed, "AXPress on {export}");
+            while !on_main(move || shown(howl_ui::strings::PASSPHRASE_AGAIN.get())).await {
+                timer(Duration::from_millis(100)).await;
+            }
+            let titled_settings = |mtm| titled(mtm, howl_ui::strings::SETTINGS.get());
+            shot_of(titled_settings, "settings-identity-export").await;
             println!("ok");
             std::process::exit(0);
         });
@@ -1249,7 +1265,7 @@ mod macos {
         std::thread::sleep(Duration::from_millis(500));
         peers[0].say("今晚八点半开一局？");
         peers[1].say("可以，我九点前能到");
-        peers[1].say("小周也来");
+        peers[1].say("小周也来，房间 https://b23.tv/AbC9");
         let late = dirs.path().join("老陈");
         // The six peers took the server's own invites.
         let late_invite = peers[0].invite();

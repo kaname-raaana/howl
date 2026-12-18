@@ -163,6 +163,7 @@ impl Voice {
                 media: Box::new(media),
                 tap,
                 boundary: port.boundary(),
+                loopback: port.loopback_stop(),
                 events,
             },
         );
@@ -346,6 +347,10 @@ impl Media for Voice {
 
     fn set_metering(&mut self, on: bool) {
         self.port.set_metering(on);
+    }
+
+    fn set_loopback(&mut self, on: bool) {
+        self.port.set_loopback(on);
     }
 
     /// What the last frames read, while the callbacks run.

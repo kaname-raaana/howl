@@ -4,7 +4,7 @@
 //! chosen output by its id, which cannot bring up Bluetooth's call link, so
 //! only built-in, wired and USB outputs are offered there.
 
-use crate::{Device, DeviceKind, DeviceName};
+use crate::{Device, DeviceKind, DeviceName, Playback};
 
 const EARPIECE: i32 = 1;
 const SPEAKER: i32 = 2;
@@ -100,6 +100,21 @@ impl Record {
         DeviceName::Kind(kind)
     }
 
+    /// Where it plays, by AudioDeviceInfo's type. Bluetooth SCO and A2DP
+    /// serve car kits and speakers as well as headsets, and USB, HDMI and
+    /// docks may be either.
+    fn playback(&self) -> Playback {
+        match self.kind {
+            // TYPE_BUILTIN_SPEAKER_SAFE, TYPE_BLE_SPEAKER
+            SPEAKER | 24 | 27 => Playback::Loudspeaker,
+            // TYPE_HEARING_AID, TYPE_BLE_HEADSET, TYPE_BLE_HEARING_AID
+            EARPIECE | WIRED_HEADSET | WIRED_HEADPHONES | USB_HEADSET | 23 | 26 | 33 => {
+                Playback::Ear
+            }
+            _ => Playback::Unknown,
+        }
+    }
+
     /// Whether a user can choose it as the output.
     fn offered(&self, listing: &Listing) -> bool {
         self.output && (listing.communication || BY_ID.contains(&self.kind))
@@ -112,10 +127,12 @@ pub(crate) fn outputs(listing: &Listing) -> Vec<Device> {
     for record in listing.records.iter().filter(|r| r.offered(listing)) {
         let uid = record.uid();
         if devices.iter().all(|device| device.uid != uid) {
+            let name = record.name();
             devices.push(Device {
                 uid,
-                name: record.name(),
+                name,
                 default: record.current,
+                playback: record.playback(),
             });
         }
     }
@@ -186,6 +203,7 @@ pub(crate) fn running(listing: &Listing, output: bool, id: i32, wanted: Option<i
             uid: String::new(),
             name: DeviceName::Given(String::new()),
             default,
+            playback: Playback::Unknown,
         };
     }
     let found = listing
@@ -197,11 +215,13 @@ pub(crate) fn running(listing: &Listing, output: bool, id: i32, wanted: Option<i
             uid: record.uid(),
             name: record.name(),
             default,
+            playback: record.playback(),
         },
         None => Device {
             uid: id.to_string(),
             name: DeviceName::Kind(DeviceKind::Other),
             default,
+            playback: Playback::Unknown,
         },
     }
 }
@@ -254,6 +274,43 @@ mod tests {
         ];
         assert_eq!(rows(&outputs(&unnamed)), want);
         assert_eq!(parse(""), Listing::default());
+    }
+
+    /// A Bluetooth LE speaker is a loudspeaker though it carries a
+    /// product's name; SCO, A2DP and USB devices may be headsets or
+    /// speakers.
+    #[test]
+    fn where_an_output_plays_follows_its_type_not_its_name() {
+        let listing = parse(
+            "c\n\
+            o\t1\t1\t0\t\t\n\
+            o\t2\t2\t1\t\t\n\
+            o\t3\t27\t0\tCC:DD\tSoundCore\n\
+            o\t4\t26\t0\tEE:FF\tBuds\n\
+            o\t5\t4\t0\t\t\n\
+            o\t6\t7\t0\tAA:BB\tCar Kit\n\
+            o\t7\t8\t0\tAA:BB\tWH-1000XM5\n\
+            o\t8\t11\t0\tcard=1\t\n\
+            o\t9\t24\t0\t\t\n",
+        );
+        let plays: Vec<_> = (outputs(&listing).into_iter())
+            .map(|d| (d.uid, d.playback))
+            .collect();
+        let want = [
+            ("1:", Playback::Ear),
+            ("2:", Playback::Loudspeaker),
+            ("27:CC:DD", Playback::Loudspeaker),
+            ("26:EE:FF", Playback::Ear),
+            ("4:", Playback::Ear),
+            ("7:AA:BB", Playback::Unknown),
+            ("8:AA:BB", Playback::Unknown),
+            ("11:card=1", Playback::Unknown),
+            ("24:", Playback::Loudspeaker),
+        ];
+        let want: Vec<_> = want.iter().map(|&(u, p)| (u.to_owned(), p)).collect();
+        assert_eq!(plays, want);
+        let running = running(&listing, true, 3, None);
+        assert_eq!(running.playback, Playback::Loudspeaker);
     }
 
     #[test]

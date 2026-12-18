@@ -34,7 +34,7 @@ fn a_choice_of_a_device_nothing_lists_keeps_the_streams_and_the_callback() {
             Choice::default(),
             Boundary::default(),
             record,
-            move |_, _, output| {
+            move |_, _, output, _| {
                 seen.fetch_add(output.len() as u64, Relaxed);
             },
         )
@@ -102,7 +102,7 @@ fn a_duplex_dropped_in_on_event_never_calls_back_again() {
                         thread::sleep(Duration::from_millis(500));
                     }
                 },
-                move |_, _, _| {
+                move |_, _, _, _| {
                     seen.fetch_add(1, Relaxed);
                 },
             )

@@ -66,7 +66,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
 fn a_channel_is_unread_by_the_servers_order_and_its_mark_reaches_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(2, 1)]);
     let bob = UserId([2; 32]);
     t.msg(A, link, unread([10, 0], [10, 0], vec![]));
@@ -96,7 +96,7 @@ fn a_channel_is_unread_by_the_servers_order_and_its_mark_reaches_the_server() {
     assert_eq!(t.pass(READ_GAP), [read(A, LOBBY, 21)]);
     assert_eq!(t.m.deadline(), None);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![user(2, 1)]);
     assert_eq!(t.pass(Duration::ZERO), [], "none before the server's");
     // Another device read Side; this one's Lobby mark never reached it.
@@ -476,7 +476,7 @@ fn a_page_with_a_failed_message_shows_it_once_as_sent() {
 fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     let (top, at) = (2_000, 1_000);
     let mine = echo(&t.say("mine").1, at);
@@ -508,7 +508,7 @@ fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
     assert_eq!(mine(t.said(A)), [Delivery::Sent]);
     assert_eq!(mine(t.kept(A)), [], "past the window");
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     assert_eq!(mine(t.said(A)), []);
 }
@@ -520,11 +520,11 @@ fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
 fn a_message_sending_as_the_app_stops_shows_once_as_sent_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     let mine = echo(&t.say("mine").1, 1);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     assert_eq!(t.said(A), [s("mine", Delivery::Failed)]);
     let history = ServerMsg::History {
@@ -553,17 +553,17 @@ fn replayed_history_repaints_a_kept_message_in_the_servers_color() {
         let messages = &t.chat(A).unwrap().messages;
         messages.iter().map(|m| m.color).collect()
     };
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     t.msg(A, link, history(Color::default()));
     drop(t);
     let assigned = Color::new(2).unwrap();
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     t.msg(A, link, history(assigned));
     assert_eq!(colors(&mut t), [assigned]);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     assert_eq!(colors(&mut t), [assigned], "kept on disk");
 }
@@ -802,12 +802,12 @@ fn a_channel_keeps_its_last_500_messages() {
 fn a_message_still_sending_when_the_client_stopped_shows_as_failed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     t.say("late");
     assert_eq!(t.said(A), [s("late", Delivery::Sending)]);
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     assert_eq!(t.said(A), [s("late", Delivery::Failed)]);
 }
@@ -873,7 +873,7 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
 fn a_message_id_is_never_used_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     t.act(Action::Disconnect(A));
     t.online(A, vec![]);
@@ -883,7 +883,7 @@ fn a_message_id_is_never_used_again() {
     let first = t.chat(A).unwrap().messages[0].id;
     t.act(Action::Discard(first));
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let link = t.online(A, vec![]);
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     t.say("second");
@@ -1400,4 +1400,74 @@ fn a_picture_on_an_older_page_the_server_evicted_shows_as_gone() {
     );
     t.blob(A, link, BlobEvent::Missing(picture(1).thumb));
     assert_eq!(t.image(A, 0).thumb.state, ImgState::Gone);
+}
+
+/// Read marks and mentions are the identity's that made them. Another
+/// identity starts with none and takes the server's: the old one's
+/// newer mark never goes as its own, and the old one's mentions go.
+#[test]
+fn another_identity_takes_the_servers_reads_and_mentions_not_the_old_ones() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let to_me = howl_proto::Chat {
+        mentions: vec![Mention {
+            user: ME,
+            start: 0,
+            end: 3,
+        }],
+        ..chat(UserId([2; 32]), 100, "@me hi")
+    };
+    t.msg(A, link, unread([99, 0], [99, 0], vec![]));
+    t.msg(A, link, heard(1, to_me));
+    t.act(Action::Read {
+        server: A,
+        channel: LOBBY,
+        seq: 100,
+    });
+    assert_eq!(t.pass(Duration::ZERO), [read(A, LOBBY, 100)]);
+    assert_eq!(t.room(A).mentions.len(), 1);
+
+    let link = t.become_other(A);
+    t.msg(A, link, unread([100, 0], [20, 0], vec![]));
+    assert_eq!(t.pass(READ_GAP), [], "the old identity's 100");
+    assert_eq!(t.unread(A), [true, false], "OTHER read up to 20");
+    assert_eq!(t.room(A).mentions, [], "the old identity's mention");
+}
+
+/// The store keeps each mark under the identity that made it, so a start
+/// after an import neither shows nor sends the old identity's.
+#[test]
+fn a_start_after_an_import_never_sends_the_old_identitys_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![]);
+    t.msg(A, link, unread([100, 0], [100, 0], vec![]));
+    drop(t);
+    let mut t = T::with_me(Store::open(&path, OTHER).unwrap(), OTHER);
+    t.act(Action::Connect(A));
+    let link = t.link(A);
+    t.event(A, link, welcome_of(OTHER));
+    t.msg(A, link, unread([100, 0], [20, 0], vec![]));
+    assert_eq!(t.unread(A), [true, false], "OTHER read up to 20");
+    assert_eq!(t.pass(READ_GAP), [], "the old identity's 100");
+}
+
+/// A failed message goes again only as its author: another identity
+/// cannot send it, and it stays for the user to discard.
+#[test]
+fn a_failed_message_of_the_old_identity_never_goes_as_the_new_one() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    t.say("as ME");
+    let id = t.chat(A).unwrap().messages[0].id;
+    t.become_other(A);
+    let out = t.resend(id);
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, Out::Send(_, ClientMsg::Say { .. }))),
+        "{out:?}"
+    );
+    assert_eq!(t.said(A), [s("as ME", Delivery::Failed)]);
 }
