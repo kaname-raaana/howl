@@ -254,7 +254,10 @@ fn veil(
     effect(move || {
         let target = target();
         if previous.replace(target) != target && !reduce_motion() {
-            holder.animate_layout(LayoutTransition::new(LayoutCurve::EaseInEaseOut, 365.0));
+            // `Easing::EaseInOut`'s curve: Android draws
+            // `LayoutCurve::EaseInEaseOut` with another one.
+            let curve = LayoutCurve::bezier(0.42, 0.0, 0.58, 1.0);
+            holder.animate_layout(LayoutTransition::new(curve, 365.0));
         }
     });
     // Views, not a canvas: on macOS and iOS a canvas draws into CPU
