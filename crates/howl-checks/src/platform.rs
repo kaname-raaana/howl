@@ -19,6 +19,7 @@ const PLATFORM: &[&str] = &[
     "apps/desktop/src/mac/login.rs",
     "apps/desktop/src/main.rs",
     "apps/desktop/src/win.rs",
+    "apps/desktop/src/win/idle.rs",
     "apps/desktop/src/win/login.rs",
     "apps/desktop/tests/appkit.rs",
     "apps/mobile/src/android.rs",
@@ -80,6 +81,7 @@ const PLATFORM: &[&str] = &[
 const UNSAFE: &[&str] = &[
     "apps/desktop/Cargo.toml",
     "apps/desktop/src/mac.rs mod login",
+    "apps/desktop/src/win.rs mod idle",
     "apps/desktop/src/win.rs mod login",
     "apps/mobile/Cargo.toml",
     "apps/mobile/src/ios.rs mod menu",
