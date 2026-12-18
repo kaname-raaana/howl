@@ -71,8 +71,8 @@ pub fn page(state: State) -> impl IntoElement {
         )
 }
 
-/// The channel's name and the link's signal; the signal's word, as the
-/// latency, is in its spoken name.
+/// The channel's name and the link's signal, which open 网络; the
+/// signal's word, as the latency, is in its spoken name.
 pub fn title(state: State) -> impl IntoElement {
     let l = &PHONE;
     let name = move || channel(state).map(|(_, n)| n).unwrap_or_default();
@@ -81,21 +81,25 @@ pub fn title(state: State) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
+        .min_h(px(l.hit))
         .gap(px(l.title_gap))
-        .role(AccessibilityRole::Header)
+        .role(AccessibilityRole::Button)
         .label(move || strings::spoken(&[&name(), &signal().label()]))
+        .hint(strings::NETWORK_DETAILS)
+        .key_feedback()
         .test_id("room-title")
+        .on_press(move || {
+            if let Some(s) = state.live.server() {
+                state.sheet.set(Some(Sheet::Network(s.key)));
+            }
+        })
         .child(
             label(name, l.nav_title)
                 .font_weight(weight(styled(l.semibold, l.regular)))
                 .truncate()
                 .accessibility_elements_hidden(true),
         )
-        .child(
-            view()
-                .text_color(move || colors().text_secondary)
-                .child(signal_icon(signal, l.icon_row)),
-        )
+        .child(signal_icon(signal, l.icon_row))
 }
 
 /// The chat holds what this user has not seen. Until the move to the

@@ -809,6 +809,51 @@ fn flows(os: Os) -> Vec<&'static str> {
             && named(a, "林舟（你）").is_some()
     });
 
+    // The room page's title says the latency and opens 网络: the latency
+    // now with its grade, the span's numbers and the server's address.
+    // 1 小时 switches the span; the close closes the sheet.
+    covered.push(flows::NETWORK);
+    until(&mut app, "the latency in the title", |a| {
+        let title = room_title(a);
+        title.starts_with("游戏开黑，延迟 ") && title.ends_with(" ms")
+    });
+    app.tap("id:room-title");
+    let address = howl_ui::invite::Invite::parse(&hangzhou).unwrap().addr;
+    let stat = |a: &Headless, name: &str, unit: &str| {
+        nodes(a)
+            .iter()
+            .any(|n| n.name.starts_with(&format!("{name}，")) && n.name.ends_with(unit))
+    };
+    until(&mut app, "the network sheet", |a| {
+        let now = a.screen().accessibility(Some("id:net-now")).ok().flatten();
+        let now = now.map(|n| n.name).unwrap_or_default();
+        now.starts_with("延迟 ")
+            && now.contains(" ms，良好")
+            && stat(a, "平均延迟", " ms")
+            && stat(a, "抖动", " ms")
+            && stat(a, "丢包", " %")
+            && named(a, "重连，0 次").is_some()
+            && named(a, &format!("服务器，{address}")).is_some()
+            && nodes(a).iter().any(|n| {
+                n.role == Some(AccessibilityRole::Image) && n.name.starts_with("近期：平均延迟 ")
+            })
+    });
+    let span = |a: &Headless, name: &str| {
+        nodes(a)
+            .into_iter()
+            .find(|n| n.role == Some(AccessibilityRole::Radio) && n.name == name)
+            .and_then(|n| n.checked)
+    };
+    assert_eq!(span(&app, "10 分钟"), Some(Checked::True), "{os:?}");
+    app.tap("role:radio[1 小时]");
+    until(&mut app, "the hour's span", |a| {
+        span(a, "1 小时") == Some(Checked::True) && span(a, "10 分钟") == Some(Checked::False)
+    });
+    app.tap("role:button[关闭]");
+    until(&mut app, "the network sheet closed", |a| {
+        a.count("id:page-network") == 0 && a.count("id:page-channel") == 1
+    });
+
     // The mic says what a tap does; the button keeps its place.
     covered.push(flows::MUTE);
     assert_eq!(pressed(&app, "闭麦"), Some(Checked::False));
@@ -3946,14 +3991,23 @@ fn note_id(server: howl_client::ServerKey, channel: howl_client::ChannelId) -> S
 
 /// Whether this user, 林舟, is in `channel`: its row on the channel list
 /// is theirs, or its page shows with their card.
+/// What the room page's title says: the channel and the link's signal.
+fn room_title(app: &Headless) -> String {
+    let node = app
+        .screen()
+        .accessibility(Some("id:room-title"))
+        .ok()
+        .flatten();
+    node.map(|n| n.name).unwrap_or_default()
+}
+
 fn in_channel(app: &Headless, channel: &str) -> bool {
     let all = nodes(app);
     let row = all
         .iter()
         .any(|n| n.role == Some(AccessibilityRole::Button) && n.name == channel && n.selected);
-    let page = all.iter().any(|n| {
-        n.role == Some(AccessibilityRole::Header) && n.name.starts_with(&format!("{channel}，"))
-    }) && all.iter().any(|n| n.name.starts_with("林舟（你）"));
+    let page = room_title(app).starts_with(&format!("{channel}，"))
+        && all.iter().any(|n| n.name.starts_with("林舟（你）"));
     row || page
 }
 
@@ -4465,12 +4519,8 @@ fn a_move_that_lands_before_a_later_tap_never_shows_its_chat() {
     to_channels(&mut app);
     app.tap("role:button[自习室]");
     let wrong = |a: &Headless| {
-        let page = |n: &Node| {
-            n.role == Some(AccessibilityRole::Header) && n.name.starts_with("游戏开黑，")
-        };
-        nodes(a)
-            .iter()
-            .any(|n| n.name.contains("只在游戏开黑") || page(n))
+        room_title(a).starts_with("游戏开黑，")
+            || nodes(a).iter().any(|n| n.name.contains("只在游戏开黑"))
     };
     // Both moves land within the window, a second apart.
     let window = std::time::Instant::now() + Duration::from_secs(4);
@@ -4479,12 +4529,7 @@ fn a_move_that_lands_before_a_later_tap_never_shows_its_chat() {
         app.tick(20);
     }
     assert!(gamer.sees_in("林舟") == Some(support::id_of(2)) && in_channel(&app, "自习室"));
-    assert!(
-        nodes(&app)
-            .iter()
-            .any(|n| n.role == Some(AccessibilityRole::Header) && n.name.starts_with("自习室，")),
-        "自习室's page"
-    );
+    assert!(room_title(&app).starts_with("自习室，"), "自习室's page");
 }
 
 /// A link to the server of `link` whose requests reach the server `up`
