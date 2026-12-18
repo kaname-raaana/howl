@@ -1666,7 +1666,7 @@ fn each_cue_is_short_quiet_and_unlike_the_others() {
             "{cue:?}: {} samples",
             s.len()
         );
-        // Between -30 and -18 dBFS: heard, and below speech.
+        // Keep peak levels between -30 and -18 dBFS.
         let top = peak(s);
         assert!((0.0316..=0.126).contains(&top), "{cue:?} peaks at {top}");
         let step = s
@@ -1683,6 +1683,42 @@ fn each_cue_is_short_quiet_and_unlike_the_others() {
             let apart = distortion(&x[..n], &y[..n]);
             assert!(apart > 0.5, "{a:?} and {b:?} sound alike: {apart}");
         }
+    }
+}
+
+#[test]
+fn cues_rise_on_join_or_enable_and_fall_on_exit_or_disable() {
+    // Compare the attack with the final pitch before the tail fades to silence.
+    let crossings = |frame: &[f32]| {
+        frame
+            .windows(2)
+            .filter(|w| w[0].is_sign_negative() != w[1].is_sign_negative())
+            .count()
+    };
+    for cue in Cue::ALL {
+        let sound = cue_samples(cue);
+        let late = sound.len() * 2 / 3;
+        let first = crossings(&sound[..FRAME]);
+        let last = crossings(&sound[late..late + FRAME]);
+        let correct = match cue {
+            Cue::Join | Cue::Unmute | Cue::Undeafen => first < last,
+            Cue::Leave | Cue::Drop | Cue::Mute | Cue::Deafen => first > last,
+        };
+        assert!(correct, "{cue:?}: {first} to {last} zero crossings");
+    }
+}
+
+#[test]
+fn mic_cues_stay_short_and_light() {
+    // Frequent mic switches should use less energy even with similar peak levels.
+    let energy = |cue| cue_samples(cue).iter().map(|x| x * x).sum::<f32>();
+    let quietest = [Cue::Join, Cue::Leave, Cue::Drop]
+        .map(energy)
+        .into_iter()
+        .fold(f32::INFINITY, f32::min);
+    for mic in [Cue::Mute, Cue::Unmute] {
+        assert!(mic.duration() <= Duration::from_millis(100), "{mic:?}");
+        assert!(energy(mic) * 2.0 < quietest, "{mic:?} has too much energy");
     }
 }
 
@@ -1784,9 +1820,9 @@ fn a_cue_asked_again_goes_on_and_another_takes_its_place() {
     process(&mut media, &port.boundary(), &[], &mut heard[1000..]);
     assert_eq!(heard, cue_samples(Cue::Join)[..2000]);
 
-    // Leave comes as Join is at its loudest.
+    // A cut at the peak would cause the largest jump.
     let (join, leave) = (cue_samples(Cue::Join), cue_samples(Cue::Leave));
-    let at = (1000..3000)
+    let at = (0..join.len())
         .max_by(|&a, &b| join[a].abs().total_cmp(&join[b].abs()))
         .unwrap();
     assert!(join[at].abs() > 0.05, "Join peaks at {}", join[at]);
