@@ -35,6 +35,7 @@ pub fn sf_symbol(name: &str) -> Option<&'static str> {
         "pin" => "pin",
         "pin-fill" => "pin.fill",
         "chevron-left" => "chevron.left",
+        "chevron-right" => "chevron.right",
         "file" => "doc",
         "channel" => "speaker.wave.1",
         "sliders" => "slider.horizontal.3",
