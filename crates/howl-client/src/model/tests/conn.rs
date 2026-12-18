@@ -534,7 +534,6 @@ fn a_redial_before_its_welcome_leaves_the_old_room_as_it_was() {
 /// refused the old user dials too; one the user left stays off.
 #[test]
 fn another_identity_dials_each_server_again_as_it() {
-    const OTHER: UserId = UserId([7; 32]);
     let mut t = T::new();
     let link = t.online(A, vec![user(2, 1)]);
     t.act(Action::Join {

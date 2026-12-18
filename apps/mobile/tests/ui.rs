@@ -3333,6 +3333,11 @@ fn identity_file(os: Os) {
     let files = shared_files(&mut app);
     assert_eq!(files.len(), 1, "{os:?}: {files:?}");
     assert!(files[0].ends_with(".howlid"), "{files:?}");
+    // Android answers once the user picked the app, which reads the file
+    // after.
+    if os == Os::Android {
+        assert!(std::path::Path::new(&files[0]).exists(), "{files:?}");
+    }
 
     let file = Keypair::from_private(
         std::fs::read(peer_dir.join(howl_client::IDENTITY_FILE))

@@ -1318,3 +1318,73 @@ fn a_picture_on_an_older_page_the_server_evicted_shows_as_gone() {
     t.blob(A, link, BlobEvent::Missing(picture(1).thumb));
     assert_eq!(t.image(A, 0).thumb.state, ImgState::Gone);
 }
+
+/// Read marks and mentions are the identity's that made them. Another
+/// identity starts with none and takes the server's: the old one's
+/// newer mark never goes as its own, and the old one's mentions go.
+#[test]
+fn another_identity_takes_the_servers_reads_and_mentions_not_the_old_ones() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let to_me = howl_proto::Chat {
+        mentions: vec![Mention {
+            user: ME,
+            start: 0,
+            end: 3,
+        }],
+        ..chat(UserId([2; 32]), 100, "@me hi")
+    };
+    t.msg(A, link, unread([99, 0], [99, 0], vec![]));
+    t.msg(A, link, heard(1, to_me));
+    t.act(Action::Read {
+        server: A,
+        channel: LOBBY,
+        seq: 100,
+    });
+    assert_eq!(t.pass(Duration::ZERO), [read(A, LOBBY, 100)]);
+    assert_eq!(t.room(A).mentions.len(), 1);
+
+    let link = t.become_other(A);
+    t.msg(A, link, unread([100, 0], [20, 0], vec![]));
+    assert_eq!(t.pass(READ_GAP), [], "the old identity's 100");
+    assert_eq!(t.unread(A), [true, false], "OTHER read up to 20");
+    assert_eq!(t.room(A).mentions, [], "the old identity's mention");
+}
+
+/// The store keeps each mark under the identity that made it, so a start
+/// after an import neither shows nor sends the old identity's.
+#[test]
+fn a_start_after_an_import_never_sends_the_old_identitys_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let mut t = T::with(Store::open(&path).unwrap());
+    let link = t.online(A, vec![]);
+    t.msg(A, link, unread([100, 0], [100, 0], vec![]));
+    drop(t);
+    let mut t = T::with_me(Store::open(&path).unwrap(), OTHER);
+    t.act(Action::Connect(A));
+    let link = t.link(A);
+    t.event(A, link, welcome_of(OTHER));
+    t.msg(A, link, unread([100, 0], [20, 0], vec![]));
+    assert_eq!(t.unread(A), [true, false], "OTHER read up to 20");
+    assert_eq!(t.pass(READ_GAP), [], "the old identity's 100");
+}
+
+/// A failed message goes again only as its author: another identity
+/// cannot send it, and it stays for the user to discard.
+#[test]
+fn a_failed_message_of_the_old_identity_never_goes_as_the_new_one() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    t.say("as ME");
+    let id = t.chat(A).unwrap().messages[0].id;
+    t.become_other(A);
+    let out = t.resend(id);
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, Out::Send(_, ClientMsg::Say { .. }))),
+        "{out:?}"
+    );
+    assert_eq!(t.said(A), [s("as ME", Delivery::Failed)]);
+}
