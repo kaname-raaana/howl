@@ -45,6 +45,10 @@ pub fn stage(state: State) -> impl IntoElement {
         )
         .child(when(move || state.call_here(), move || call::bar(state)))
         .child(when(move || state.joins_here(), move || join(state)))
+        .child(when(
+            move || !state.call_here() && !state.joins_here(),
+            move || call::link_strip(state),
+        ))
         .child(chat::toast(state))
 }
 
@@ -177,16 +181,9 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
         )
     });
     let people = computed(move || {
-        let Some(room) = state.live.room() else {
-            return Vec::new();
-        };
-        if scene::in_voice(&room) {
-            scene::stage(&room)
-        } else {
-            (state.stage_channel())
-                .map(|c| scene::people_in(&room, c))
-                .unwrap_or_default()
-        }
+        (state.live.room())
+            .map(|room| scene::stage(&room))
+            .unwrap_or_default()
     });
     let viewport = signal(size(px(0.0), px(0.0)));
     let count = computed(move || people.with(Vec::len));

@@ -411,15 +411,9 @@ impl State {
         Place::of(&self.live.server()?)
     }
 
-    /// The channel the stage shows: this user's while in voice; out of it,
-    /// the one whose chat shows, whose voice 加入语音 joins.
+    /// The channel the stage shows, as `scene::stage_channel` tells.
     pub fn stage_channel(&self) -> Option<ChannelId> {
-        let room = self.live.room()?;
-        if scene::in_voice(&room) {
-            scene::destination(&room)
-        } else {
-            scene::viewed(&room)
-        }
+        scene::stage_channel(&self.live.room()?)
     }
 
     /// The name of `stage_channel`.

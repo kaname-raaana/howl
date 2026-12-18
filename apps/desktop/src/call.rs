@@ -42,6 +42,31 @@ pub fn bar(state: State) -> impl IntoElement {
     )
 }
 
+/// The strip alone, for the server in view while its link is down and no
+/// call bar or 加入 stands on the stage, such as one out of voice: the
+/// state word, why the last try failed, and 立即重试.
+pub fn link_strip(state: State) -> impl IntoElement {
+    each(
+        move || {
+            let down = |s: &Server| Phase::of(Some(s)).dims_room();
+            let shown = state.live.server().map(|s| state.live.shown(s));
+            shown.filter(down).into_iter().collect::<Vec<_>>()
+        },
+        |s| s.key,
+        move |s, _| {
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(theme::CALL_BAR_BOTTOM))
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .test_id("link-strip")
+                .child(waiting(state, s, true))
+        },
+    )
+}
+
 pub fn bar_height() -> f32 {
     if fluent() {
         theme::CALL_BAR_FLUENT

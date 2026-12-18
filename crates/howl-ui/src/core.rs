@@ -258,8 +258,8 @@ impl Core {
         /// 离开语音: this user stays online on `server`, in their channel, to
         /// read and write the chat, and leaves its voice: they neither talk
         /// nor hear there, and their share and watch end. It holds through
-        /// dropped links; a later 加入 of the server starts in voice. Only
-        /// while `scene::can_leave_voice`.
+        /// dropped links and restarts; connecting again by hand starts in
+        /// voice. Only while `scene::can_leave_voice`.
         pub fn leave_voice(server: ServerKey) => Action::LeaveVoice(server);
         /// 在线, 暂离 or 请勿打扰 on every server that knows it, kept on this
         /// device. 请勿打扰 also shows no message notifications here.

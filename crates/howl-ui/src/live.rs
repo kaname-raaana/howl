@@ -953,6 +953,14 @@ impl Live {
         self.connected(server) && channel.is_some_and(|c| c.unread)
     }
 
+    /// Whether the status and its text show for this user to set, as
+    /// `scene::shows_status` tells.
+    pub fn shows_status(&self) -> bool {
+        let settings = self.settings.get();
+        self.servers
+            .with(|all| scene::shows_status(all, settings.as_ref()))
+    }
+
     /// The chat that shows for `server` has a message newer than this user
     /// read, as for `unread`.
     pub fn chat_unread(&self, server: &Server) -> bool {

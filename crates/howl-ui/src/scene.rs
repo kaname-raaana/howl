@@ -683,10 +683,26 @@ pub fn people_in(room: &Room, channel: ChannelId) -> Vec<Member> {
     people
 }
 
-/// The people in the voice of this user's channel, this user among them
-/// while in it, as `people_in` lists them.
+/// The channel the stage shows: this user's while in voice, the one a
+/// move of theirs goes to first; out of it, the one whose chat shows,
+/// whose voice 加入语音 joins.
+pub fn stage_channel(room: &Room) -> Option<ChannelId> {
+    if in_voice(room) {
+        destination(room)
+    } else {
+        viewed(room)
+    }
+}
+
+/// The people in the voice of the channel the stage shows, this user
+/// among them while in it, as `people_in` lists them: in voice, of the
+/// channel the server holds them in.
 pub fn stage(room: &Room) -> Vec<Member> {
-    me(room).map_or_else(Vec::new, |me| people_in(room, me.channel))
+    let channel = match me(room) {
+        Some(me) if me.in_voice => Some(me.channel),
+        _ => viewed(room),
+    };
+    channel.map_or_else(Vec::new, |c| people_in(room, c))
 }
 
 /// The people online on the server who are in no voice, this user among
@@ -730,12 +746,13 @@ pub fn can_view_chat(server: &Server, channel: ChannelId) -> bool {
 }
 
 /// Whether the availability and its text show for this user to set: some
-/// server of theirs knows of them. A server before that shows everyone
-/// online.
-pub fn shows_status(servers: &[Server]) -> bool {
-    servers
-        .iter()
-        .any(|s| s.room.as_ref().is_some_and(|r| r.presence))
+/// server of theirs knows of them, as one before that shows everyone
+/// online; or the user chose other than 在线, which then still holds on
+/// this device, such as 请勿打扰 keeping notifications away, so they can
+/// undo it.
+pub fn shows_status(servers: &[Server], settings: Option<&Settings>) -> bool {
+    let chosen = settings.is_some_and(|s| s.availability != Availability::Online);
+    chosen || (servers.iter()).any(|s| s.room.as_ref().is_some_and(|r| r.presence))
 }
 
 /// The dot on a person's avatar that tells whether to reach them. Online
@@ -2062,6 +2079,10 @@ mod tests {
         assert!(!in_voice(&out));
         assert_eq!(names(stage(&out)), Vec::<String>::new());
         assert_eq!(names(out_of_voice(&out)), ["m1", "m2", "m3"]);
+        // Out of voice the stage shows the channel whose chat shows.
+        out.viewing = Some(ChannelId(2));
+        assert_eq!(stage_channel(&out), Some(ChannelId(2)));
+        assert_eq!(names(stage(&out)), ["m4"]);
     }
 
     /// 暂离 and 请勿打扰 show a dot in their tokens' colors, 在线 none; the
@@ -2155,8 +2176,17 @@ mod tests {
         let old = server(Status::Online, Some(old));
         assert!(!can_leave_voice(&old));
         assert!(!can_view_chat(&old, ChannelId(2)));
-        assert!(!shows_status(std::slice::from_ref(&old)));
-        assert!(shows_status(&[old, online]));
+        let here = fixture::settings();
+        assert!(!shows_status(std::slice::from_ref(&old), Some(&here)));
+        assert!(shows_status(&[old.clone(), online], Some(&here)));
+        // 请勿打扰 chosen where a server knew it holds back notifications
+        // here, so it shows to undo with only older servers left.
+        let busy = Settings {
+            availability: Availability::Busy,
+            ..here
+        };
+        assert!(shows_status(&[old], Some(&busy)));
+        assert!(shows_status(&[], Some(&busy)));
     }
 
     #[test]

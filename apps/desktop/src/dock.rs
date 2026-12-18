@@ -205,7 +205,7 @@ fn face(state: State) -> impl IntoElement {
         }
     };
     let speaking = move || state.live.call_phase().connected() && state.live.sending();
-    let status = move || state.live.servers.with(|all| scene::shows_status(all));
+    let status = move || state.live.shows_status();
     view()
         .absolute()
         .left(px(-theme::DOCK_RING))

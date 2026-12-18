@@ -129,7 +129,8 @@ define_flows! {
     /// its mark sets the threshold and turns 自动 off.
     VOICE_THRESHOLD = "voice_threshold",
     /// The menu of the macOS menu bar icon or the Windows tray icon: where
-    /// the call is, 闭麦, 关闭声音 and 离开 as the call bar does them, 打开
+    /// the call is, 闭麦 and 关闭声音 as the call bar does them, 断开连接 of
+    /// the call's server, or out of voice of the server in view, 打开
     /// Howl, 设置… and 退出 Howl. In a call the icon is a microphone, red
     /// while muted or with the sound off. Desktop only.
     TRAY_MENU = "tray_menu",

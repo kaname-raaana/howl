@@ -972,7 +972,7 @@ fn identity(state: State) -> impl IntoElement {
             .map(state.guide.anchor(GuideTarget::Identity)),
         )
         .child(when(
-            move || state.live.servers.with(|all| scene::shows_status(all)),
+            move || state.live.shows_status(),
             move || {
                 view()
                     .child(separator())

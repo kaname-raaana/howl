@@ -127,7 +127,7 @@ pub fn page(state: State) -> impl IntoElement {
     let [status, identity, rest @ ..] = Setting::ALL;
     // A server before wire revision 3 shows everyone online: no status to
     // set there.
-    let shows_status = computed(move || state.live.servers.with(|all| scene::shows_status(all)));
+    let shows_status = computed(move || state.live.shows_status());
     let groups = view()
         .child(profile(state, name))
         .child(bad_image(state))
