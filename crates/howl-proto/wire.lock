@@ -952,6 +952,8 @@ ClientMsg = enum
     id: UserId
     scopes: Scopes
     enabled: bool
+    wants: Scopes
+    name: String
   42 RemoveExtension
     0: UserId
 CloseReason = enum
@@ -1046,6 +1048,7 @@ ExtensionInfo = struct
   online: bool
   by: Option<UserId>
   at: u64
+  new_name: Option<String>
 Hash = struct
   0: [u8; 32]
 InviteInfo = struct

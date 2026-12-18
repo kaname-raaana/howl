@@ -32,6 +32,7 @@ fn extension(n: u8, name: &str) -> ExtensionInfo {
         online: false,
         by: None,
         at: 0,
+        new_name: None,
     }
 }
 
@@ -171,6 +172,8 @@ fn a_server_before_extensions_is_never_asked_about_them() {
                 id,
                 scopes: Scopes::PRESENCE,
                 enabled: true,
+                wants: Scopes::ALL,
+                name: String::new(),
             },
         },
         Action::Admin {
@@ -227,11 +230,15 @@ fn an_admin_sets_and_removes_an_extension() {
         id,
         scopes: Scopes::PRESENCE | Scopes::CHAT_MENTIONS,
         enabled: false,
+        wants: Scopes::ALL,
+        name: String::new(),
     }));
     let set = ClientMsg::SetExtension {
         id,
         scopes: Scopes::PRESENCE | Scopes::CHAT_MENTIONS,
         enabled: false,
+        wants: Scopes::ALL,
+        name: String::new(),
     };
     assert_eq!(asked(&out, A), [set]);
     let out = t.act(change(AdminChange::RemoveExtension(id)));

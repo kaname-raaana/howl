@@ -229,10 +229,14 @@ pub(super) fn change(change: AdminChange, room: Option<&RoomState>) -> Change {
             id,
             scopes,
             enabled,
+            wants,
+            name,
         } => ClientMsg::SetExtension {
             id,
             scopes,
             enabled,
+            wants,
+            name,
         },
         AdminChange::RemoveExtension(id) => ClientMsg::RemoveExtension(id),
     };

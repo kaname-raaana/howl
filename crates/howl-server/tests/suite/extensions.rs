@@ -292,6 +292,8 @@ async fn only_admins_manage_extensions_and_every_member_sees_them() {
                 id: bot.id,
                 scopes: Scopes::ALL,
                 enabled: true,
+                wants: Scopes::ALL,
+                name: String::new(),
             },
             ClientMsg::RemoveExtension(bot.id),
         ] {
@@ -367,6 +369,8 @@ async fn a_disabled_extension_is_refused_and_a_removed_one_needs_a_new_link() {
             id: id(&me),
             scopes: PRESENCE,
             enabled,
+            wants: Scopes::ALL,
+            name: String::new(),
         };
         s.ann.send(set(false)).await;
         assert_eq!(bot.closed().await, CloseReason::Disabled);
@@ -550,6 +554,8 @@ async fn a_bot_disabled_and_hidden_at_once_leaves_the_list() {
                 id: bot.id,
                 scopes: WRITE,
                 enabled: false,
+                wants: Scopes::ALL,
+                name: String::new(),
             })
             .await;
         assert_eq!(bot.closed().await, CloseReason::Disabled);
@@ -613,6 +619,50 @@ async fn a_say_sent_again_on_a_new_link_is_stored_once() {
             }
         }
         assert_eq!(from_dice, 0, "no second message");
+    })
+    .await;
+}
+
+/// No extension takes a member's name or a suffix's form. An approved bot
+/// that comes back with a new name shows by the approved one, with the new
+/// one waiting, until an admin decides on it.
+#[tokio::test(start_paused = true)]
+async fn a_bot_takes_no_members_name_and_a_new_name_waits_for_an_admin() {
+    held(async {
+        let mut s = setup().await;
+        for taken in ["ann", "Dice#3f2a"] {
+            let link = s.ann.extension_link().await;
+            let me = Keypair::generate();
+            let refused = s.connect(&me, taken, Some(link), PRESENCE).await;
+            assert_eq!(refused.err(), Some(CloseReason::BadName), "{taken}");
+        }
+        let (_bot, me) = s.bot("Dice", PRESENCE, PRESENCE).await;
+        let mut bob = s.member("Bob").await;
+        let again = s.connect(&me, "Dice 2", None, PRESENCE).await.unwrap();
+        let shown = joined(&mut bob, again.id).await;
+        assert_eq!(shown.name, "Dice", "the approved name");
+        let e = listed(&mut bob, |e| e.new_name.is_some()).await;
+        assert_eq!(
+            (e.name.as_str(), e.new_name.as_deref()),
+            ("Dice", Some("Dice 2"))
+        );
+        s.ann
+            .send(ClientMsg::SetExtension {
+                id: again.id,
+                scopes: PRESENCE,
+                enabled: true,
+                wants: PRESENCE,
+                name: "Dice 2".into(),
+            })
+            .await;
+        loop {
+            if let ServerMsg::Renamed { id, name } = bob.next().await {
+                assert_eq!((id, name.as_str()), (again.id, "Dice 2"));
+                break;
+            }
+        }
+        let e = listed(&mut bob, |e| e.new_name.is_none()).await;
+        assert_eq!(e.name, "Dice 2");
     })
     .await;
 }

@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::index::Index;
-use crate::members::Book;
+use crate::members::{Book, Decision};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
@@ -915,10 +915,19 @@ impl Hub {
                 id,
                 scopes,
                 enabled,
+                wants,
+                name,
             } => {
                 let before = self.scopes(id);
-                (self.book.set_extension(by, id, scopes, enabled, now)).map(|changed| {
+                let d = Decision {
+                    scopes,
+                    enabled,
+                    wants,
+                    name: &name,
+                };
+                (self.book.set_extension(by, id, d, now)).map(|changed| {
                     if changed {
+                        self.renamed_extension(id);
                         self.regranted(id, before);
                         self.send(To::All, self.extensions());
                     }
@@ -1570,6 +1579,8 @@ impl Hub {
         if let Some(hash) = avatar {
             self.touch(hash);
         }
+        // The name an admin approved, whatever the link brought.
+        let name = self.book.extensions[&id].name.clone();
         // An id no voice session holds, which the relay never learns: an
         // extension sends and hears no voice.
         let voice = VoiceId(self.new_id());
@@ -1620,6 +1631,25 @@ impl Hub {
             self.send(To::AllBut(id), ServerMsg::Joined(me));
         }
         self.send(To::All, self.extensions());
+    }
+
+    /// The link of the extension `id`, if any, takes the name the book
+    /// holds now, and everyone shown it hears of it.
+    fn renamed_extension(&mut self, id: UserId) {
+        let Some(e) = self.book.extensions.get(&id) else {
+            return;
+        };
+        let Some(s) = self.online.get_mut(&id) else {
+            return;
+        };
+        if s.name == e.name {
+            return;
+        }
+        s.name.clone_from(&e.name);
+        if s.shown {
+            let name = s.name.clone();
+            self.send(To::All, ServerMsg::Renamed { id, name });
+        }
     }
 
     /// The extension `id`'s grant changed from `before`: its link ends if

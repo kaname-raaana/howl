@@ -642,6 +642,8 @@ impl Session {
             id,
             scopes,
             enabled: true,
+            wants: Scopes::ALL,
+            name: String::new(),
         };
         self.send(set).await;
         loop {

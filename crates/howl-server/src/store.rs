@@ -673,10 +673,11 @@ fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
     db.execute_batch(
         "-- wants, granted and decided hold Scopes bits. approver is NULL
          -- until an admin sets the grant; at is when one did, or when it
-         -- registered.
+         -- registered. new_name is a name that waits for an admin.
          CREATE TABLE extension (
              user BLOB PRIMARY KEY,
              name TEXT NOT NULL,
+             new_name TEXT,
              avatar BLOB,
              version TEXT NOT NULL,
              wants INTEGER NOT NULL,
@@ -804,7 +805,8 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
         })?;
         let extensions = query_all(
             db,
-            "SELECT user, name, avatar, version, wants, granted, decided, enabled, approver, at
+            "SELECT user, name, avatar, version, wants, granted, decided, enabled, approver, at,
+                 new_name
              FROM extension",
             |row| {
                 let extension = Extension {
@@ -817,6 +819,7 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
                     enabled: row.get(7)?,
                     by: row.get::<_, Option<[u8; 32]>>(8)?.map(UserId),
                     at: row.get::<_, i64>(9)? as u64,
+                    new_name: row.get(10)?,
                 };
                 Ok((UserId(row.get(0)?), extension))
             },
@@ -1312,8 +1315,9 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
     )?;
     let mut extension = tx.prepare_cached(
         "INSERT INTO extension
-             (user, name, avatar, version, wants, granted, decided, enabled, approver, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (user, name, avatar, version, wants, granted, decided, enabled, approver, at,
+              new_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     for (id, e) in &book.extensions {
         extension.execute(params![
@@ -1326,7 +1330,8 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
             e.decided.0,
             e.enabled,
             e.by.map(|b| b.0),
-            e.at as i64
+            e.at as i64,
+            e.new_name
         ])?;
     }
     let mut link = tx.prepare_cached(
@@ -2151,6 +2156,7 @@ mod tests {
         live.info.channels = vec![ChannelInfo::new(ChannelId(1), "Lobby")];
         let extension = Extension {
             name: "骰子".into(),
+            new_name: Some("Dice".into()),
             avatar: Some(Hash([4; 32])),
             version: "0.1.0".into(),
             wants: Scopes::ALL,

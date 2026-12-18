@@ -78,6 +78,8 @@ fn members_see_the_extensions_an_admin_manages() {
         id,
         scopes: Scopes::PRESENCE,
         enabled: true,
+        wants: Scopes::ALL,
+        name: String::new(),
     };
     ann.act(Action::Admin {
         server: key,

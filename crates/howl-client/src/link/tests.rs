@@ -519,6 +519,7 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         online: false,
         by: None,
         at: 0,
+        new_name: None,
     };
     let bad = [
         ServerMsg::Moved {

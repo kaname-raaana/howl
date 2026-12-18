@@ -662,7 +662,8 @@ pub struct Wants {
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct ExtensionInfo {
     pub id: UserId,
-    /// The name and avatar of its last link.
+    /// The name it registered with, or the one an admin last approved. It
+    /// shows by this name and says by it.
     pub name: String,
     pub avatar: Option<Hash>,
     pub version: String,
@@ -685,6 +686,9 @@ pub struct ExtensionInfo {
     /// When the grant was last set, or the extension registered, in
     /// milliseconds since the Unix epoch.
     pub at: u64,
+    /// The name its last link brought, when not `name`: it waits for an
+    /// admin's decision.
+    pub new_name: Option<String>,
 }
 
 /// A chat message and the channel it is in.
@@ -934,6 +938,12 @@ pub enum ClientMsg {
         id: UserId,
         scopes: Scopes,
         enabled: bool,
+        /// What the admin saw it ask for: its `wants`, which become
+        /// `decided` within what it asks for now.
+        wants: Scopes,
+        /// The name the admin saw it ask for: its `new_name`, or its
+        /// `name`. It takes that name if it still asks for it.
+        name: String,
     },
     /// Removes an extension and its grant: its key registers again only
     /// with a new link. Admins only; the news is `Extensions`.
@@ -2017,6 +2027,7 @@ mod tests {
             online: true,
             by: Some(UserId([0xff; 32])),
             at: u64::MAX,
+            new_name: Some("\u{1F600}".repeat(MAX_NAME_CHARS)),
         };
         let list = ServerMsg::Extensions(vec![extension; MAX_EXTENSIONS]);
         assert!(fits_at(&list, EXTENSIONS_REV));

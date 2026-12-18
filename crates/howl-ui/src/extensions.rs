@@ -3,7 +3,7 @@
 //! the link 添加扩展 makes. Every member sees each extension and its
 //! grant; only an online admin changes them.
 
-use howl_client::{Denied, Server, ServerKey, Update, UserId};
+use howl_client::{AdminChange, Denied, Server, ServerKey, Update, UserId};
 pub use howl_client::{ExtensionInfo, Scopes};
 
 use crate::language::Word;
@@ -213,6 +213,10 @@ pub struct ExtensionSheet {
     pub buttons: Vec<ExtensionButton>,
     grant: Scopes,
     enabled: bool,
+    /// What it asks for as the sheet shows it, which a decision names, so
+    /// the server records what the admin saw.
+    wants: Scopes,
+    asked_name: String,
 }
 
 /// The sheet of the extension `id` in `list` on `server`, while the page
@@ -257,6 +261,8 @@ pub fn extension_sheet(
         buttons,
         grant: e.grant,
         enabled: e.enabled,
+        wants: e.wants,
+        asked_name: e.new_name.clone().unwrap_or_else(|| e.name.clone()),
     })
 }
 
@@ -288,6 +294,18 @@ impl ExtensionSheet {
 
     pub fn id(&self) -> UserId {
         self.row.id
+    }
+
+    /// The request that grants `scopes` and enables it or not, on what the
+    /// sheet showed it ask for.
+    pub(crate) fn decision(&self, scopes: Scopes, enabled: bool) -> AdminChange {
+        AdminChange::SetExtension {
+            id: self.row.id,
+            scopes,
+            enabled,
+            wants: self.wants,
+            name: self.asked_name.clone(),
+        }
     }
 }
 
@@ -371,6 +389,7 @@ mod tests {
             online: false,
             by: None,
             at: 0,
+            new_name: None,
         }
     }
 

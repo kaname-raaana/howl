@@ -15,6 +15,7 @@ howl-proto = { path = "../howl-proto", features = ["cli", "update-http", "update
 rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "fs"] }
+unicode-normalization = "0.1.26"
 
 [lints]
 workspace = true
