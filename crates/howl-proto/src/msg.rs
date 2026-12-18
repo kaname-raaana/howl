@@ -149,6 +149,11 @@ pub const EXTENSION_LINK_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// pace of reads stays with the key, not the link.
 pub const EXTENSION_LOGINS: usize = 4;
 pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
+/// A server remembers the `say_id` of each extension's last `KEPT_SAYS`
+/// messages while it runs, apart from the chat. A `Say` sent again with
+/// one of them, as on a new link after the last one dropped its answer,
+/// gets the first message's `Done` and stores nothing.
+pub const KEPT_SAYS: usize = 256;
 
 // A held request holds the link's later Pings, so the client can hear no
 // Pong for a window and a ping interval, and must not time out.

@@ -6,8 +6,8 @@ use std::path::Path;
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
 use howl_proto::{
     ChannelId, ClientMsg, CloseReason, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
-    ExtEvent, ExtensionInfo, Keypair, Mention, PublicKey, SayId, Scopes, ServerMsg, Token, User,
-    UserId,
+    ExtEvent, ExtensionInfo, HISTORY, Keypair, Mention, PublicKey, RATE_BURST, RATE_WINDOW, SayId,
+    Scopes, ServerMsg, Token, User, UserId,
 };
 use tokio::time::advance;
 
@@ -573,6 +573,46 @@ async fn a_key_that_links_too_often_waits_for_its_window() {
         assert_eq!(refused, Some(CloseReason::TooOften));
         advance(EXTENSION_LOGIN_WINDOW).await;
         s.connect(&me, "Dice", None, Scopes::ALL).await.unwrap();
+    })
+    .await;
+}
+
+/// A `Say` sent again on a new link, as the runner does with one it heard
+/// no answer to, is stored once, however many messages came between.
+#[tokio::test(start_paused = true)]
+async fn a_say_sent_again_on_a_new_link_is_stored_once() {
+    held(async {
+        let mut s = setup().await;
+        let (mut dice, me) = s.bot("Dice", WRITE, WRITE).await;
+        let said = say(1, LOBBY, "4", Vec::new());
+        dice.act(said.clone()).await;
+        let ExtEvent::Done { seq: Some(seq), .. } = dice.answer().await else {
+            panic!("no Done")
+        };
+        for n in 0..=HISTORY {
+            if n % RATE_BURST == 0 {
+                advance(RATE_WINDOW).await;
+            }
+            member_says(&mut s.ann, &format!("{n}"), Vec::new()).await;
+            while !matches!(s.ann.next().await, ServerMsg::Chat { chat, .. } if chat.from == s.ann.id) {}
+        }
+        let mut again = s.connect(&me, "Dice", None, WRITE).await.unwrap();
+        again.act(said).await;
+        let done = ExtEvent::Done {
+            re: 1,
+            seq: Some(seq),
+        };
+        assert_eq!(again.answer().await, done, "the first message's seq");
+        s.ann.send(ClientMsg::Ping).await;
+        let mut from_dice = 0;
+        loop {
+            match s.ann.next().await {
+                ServerMsg::Chat { chat, .. } if chat.from == dice.id => from_dice += 1,
+                ServerMsg::Pong => break,
+                _ => {}
+            }
+        }
+        assert_eq!(from_dice, 0, "no second message");
     })
     .await;
 }

@@ -5,10 +5,10 @@
 use howl_proto::{
     BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
     CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct, ExtEvent,
-    GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS, LaneId, MAX_CHANNELS, MAX_FILE,
-    MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture, Posted, Purpose,
-    RELAY_BITRATES, Scopes, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS, User, UserId,
-    VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, now_ms,
+    GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS, KEPT_SAYS, LaneId,
+    MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture,
+    Posted, Purpose, RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, Token,
+    UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -292,6 +292,9 @@ struct Hub {
     /// The links each extension's key opened lately, kept while it is
     /// registered.
     ext_logins: HashMap<UserId, Window>,
+    /// The say_id and seq of each extension's last `KEPT_SAYS` messages,
+    /// oldest first, so one sent again is stored once.
+    ext_said: HashMap<UserId, VecDeque<(SayId, u64)>>,
     voice: mpsc::UnboundedSender<ToVoice>,
     writes: Writes,
     book: Book,
@@ -389,6 +392,7 @@ impl Hub {
             online: HashMap::new(),
             budgets: HashMap::new(),
             ext_logins: HashMap::new(),
+            ext_said: HashMap::new(),
             voice,
             writes,
             book,
@@ -922,6 +926,7 @@ impl Hub {
             }
             ClientMsg::RemoveExtension(id) => (self.book.remove_extension(by, id)).map(|()| {
                 self.ext_logins.remove(&id);
+                self.ext_said.remove(&id);
                 self.end(id, Ending::Closed(CloseReason::Removed));
                 self.send(To::All, self.extensions());
             }),
@@ -1673,10 +1678,10 @@ impl Hub {
                 text,
                 mut mentions,
             } => {
-                let recent = self.recent.get(&channel).into_iter().flatten();
-                let taken = recent.rev().find(|c| c.from == id && c.say_id == say_id);
+                let said = self.ext_said.get(&id).into_iter().flatten();
+                let taken = said.rev().find(|(s, _)| *s == say_id);
                 let seq = match taken {
-                    Some(chat) => Some(chat.seq),
+                    Some((_, seq)) => Some(*seq),
                     None => {
                         self.keep_known(&mut mentions);
                         let s = &self.online[&id];
@@ -1698,6 +1703,11 @@ impl Hub {
                         let said = self.say(channel, chat);
                         if said {
                             self.next_seq += 1;
+                            let kept = self.ext_said.entry(id).or_default();
+                            if kept.len() == KEPT_SAYS {
+                                kept.pop_front();
+                            }
+                            kept.push_back((say_id, seq));
                         }
                         said.then_some(seq)
                     }
@@ -1772,7 +1782,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, SayId, ShareId, ShareKind, VoiceQuality, VoiceState};
+    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality, VoiceState};
 
     use super::*;
     use crate::index::Meta;
