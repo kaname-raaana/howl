@@ -66,17 +66,27 @@ pub fn has_encoder(codec: Codec) -> bool {
     // CFString keys.
     let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
         unsafe { CFRetained::from_raw(list.cast()) };
-    list.iter().any(|encoder| {
+    // The hardware key is optional: an encoder of `codec` listed without
+    // it leaves only a session to tell.
+    let mut unstated = false;
+    for encoder in list.iter() {
         let field = |name| encoder.get(name);
         let is_kind = field(key!(kVTVideoEncoderList_CodecType))
             .and_then(|v| v.downcast::<CFNumber>().ok())
             .and_then(|n| n.as_i32())
             .is_some_and(|n| n as u32 == kind);
-        let hardware = field(key!(kVTVideoEncoderList_IsHardwareAccelerated))
+        if !is_kind {
+            continue;
+        }
+        match field(key!(kVTVideoEncoderList_IsHardwareAccelerated))
             .and_then(|v| v.downcast::<CFBoolean>().ok())
-            .is_some_and(|b| b.as_bool());
-        is_kind && hardware
-    })
+        {
+            Some(hardware) if hardware.as_bool() => return true,
+            Some(_) => {}
+            None => unstated = true,
+        }
+    }
+    unstated && encodes(codec)
 }
 
 /// Whether this device encodes `codec` in hardware, learned by starting
