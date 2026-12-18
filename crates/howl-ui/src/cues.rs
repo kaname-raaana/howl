@@ -39,7 +39,12 @@ impl Call {
                 let channel = me.channel;
                 Some(Call::In { channel, others })
             }
-            Phase::Retrying { room: true, .. } => Some(Call::Down),
+            // Only a call this user was in drops: one out of voice was
+            // no call, and its return is none either.
+            Phase::Retrying { room: true, .. } => {
+                let room = server.room.as_ref()?;
+                scene::in_voice(room).then_some(Call::Down)
+            }
             _ => None,
         }
     }
@@ -323,6 +328,26 @@ mod tests {
                 Some(Cue::Drop),
                 Some(Cue::Join)
             ]
+        );
+    }
+
+    /// A link out of voice that drops and comes back plays nothing, while
+    /// another server's call plays on: it was no call.
+    #[test]
+    fn a_drop_out_of_voice_plays_nothing() {
+        let out = |status| {
+            let mut s = server(A, status, 1, &[(2, 1)]);
+            s.room.as_mut().unwrap().members[0].in_voice = false;
+            s
+        };
+        let call = server(B, Status::Online, 1, &[]);
+        assert_eq!(
+            heard(vec![
+                vec![out(Status::Online), call.clone()],
+                vec![out(retrying()), call.clone()],
+                vec![out(Status::Online), call],
+            ]),
+            [Some(Cue::Join), None, None]
         );
     }
 

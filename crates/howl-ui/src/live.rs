@@ -150,6 +150,14 @@ where
     });
 }
 
+/// How far the chat shown is read: its newest message the server
+/// numbered. A chat that shows none of the server's marks nothing, as its
+/// page may still be on its way.
+fn read_mark(chat: &Chat) -> Option<(ChannelId, u64)> {
+    let newest = chat.messages.iter().filter_map(|m| m.seq).max()?;
+    Some((chat.channel, newest))
+}
+
 /// The server whose chat this user reads now: on screen with nothing
 /// over it, in the app's main window while the app is in front with the
 /// focus. Notes and read marks both go by it.
@@ -911,10 +919,11 @@ impl Live {
     }
 
     /// Marks the chat of `reading`, the server whose chat this user reads,
-    /// read, as each of its messages comes.
+    /// read up to its newest message shown, as each of its messages comes.
     fn mark_read(self, reading: Option<ServerKey>) {
         let Some(key) = reading else { return };
-        let Some(channel) = self.chats.with(|c| c.get(&key).map(|c| c.channel)) else {
+        let shown = self.chats.with(|c| c.get(&key).and_then(read_mark));
+        let Some((channel, newest)) = shown else {
             return;
         };
         let unread = self.servers.with(|all| {
@@ -924,7 +933,7 @@ impl Live {
                 .is_some_and(|c| c.unread)
         });
         if unread {
-            core(|c| c.read(key, channel, u64::MAX));
+            core(|c| c.read(key, channel, newest));
         }
     }
 
@@ -1653,6 +1662,26 @@ mod tests {
                 .set(vec![fixture::server(A, Status::Off, None)]);
             assert_eq!(call(), None, "a server off has no call");
         });
+    }
+
+    /// A chat is read up to its newest message shown: none while it shows
+    /// nothing of the server's, as its page is on its way, and not past a
+    /// message this user still sends.
+    #[test]
+    fn a_chat_is_read_up_to_its_newest_message_shown() {
+        let chat = |messages| Chat {
+            channel: ChannelId(2),
+            older: Default::default(),
+            messages,
+        };
+        assert_eq!(read_mark(&chat(Vec::new())), None);
+        let sending = Message {
+            seq: None,
+            ..fixture::message(9, 1)
+        };
+        assert_eq!(read_mark(&chat(vec![sending.clone()])), None);
+        let shown = vec![fixture::message(4, 2), fixture::message(6, 2), sending];
+        assert_eq!(read_mark(&chat(shown)), Some((ChannelId(2), 6)));
     }
 
     /// A server shows what this user missed there only while connected:

@@ -174,6 +174,7 @@ pub fn settings() -> Settings {
 pub fn message(id: i64, author: u8) -> Message {
     Message {
         id,
+        seq: Some(id as u64),
         author: UserId([author; 32]),
         name: format!("m{author}"),
         color: color(author),
