@@ -51,6 +51,7 @@ fn user(n: u8, channel: u32) -> User {
         admin: false,
         avatar: None,
         silenced: false,
+        bot: false,
     }
 }
 
@@ -340,6 +341,7 @@ fn chat(from: UserId, at: u64, text: &str) -> howl_proto::Chat {
         mentions: Vec::new(),
         image: None,
         file: None,
+        bot: false,
     }
 }
 

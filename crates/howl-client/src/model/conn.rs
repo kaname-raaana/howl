@@ -176,7 +176,8 @@ fn closed(reason: CloseReason) -> Result<Refusal, Failure> {
         CloseReason::Banned => Ok(Refusal::Banned),
         CloseReason::Kicked => Ok(Refusal::Kicked),
         CloseReason::TooSlow => Err(Failure::TooSlow),
-        CloseReason::BadMessage => Err(Failure::Protocol),
+        // Only an extension's link closes for this.
+        CloseReason::BadMessage | CloseReason::Disabled => Err(Failure::Protocol),
     }
 }
 

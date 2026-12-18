@@ -181,6 +181,7 @@ fn pictured(width: u16, height: u16) -> howl_proto::Chat {
             height,
         }),
         file: None,
+        bot: false,
     }
 }
 
@@ -201,6 +202,7 @@ fn me_user() -> howl_proto::User {
         admin: false,
         avatar: None,
         silenced: false,
+        bot: false,
     }
 }
 
@@ -497,6 +499,7 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         admin: false,
         avatar: None,
         silenced: false,
+        bot: false,
     };
     let ban = |target, name: &str| howl_proto::Ban {
         target,
@@ -537,6 +540,7 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
                 mentions: Vec::new(),
                 image: None,
                 file: None,
+                bot: false,
             },
         },
         // A picture's box needs sides a server keeps.

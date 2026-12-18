@@ -431,7 +431,9 @@ impl Rules {
             | ServerMsg::LaneClosed(_)
             | ServerMsg::Relayed(_)
             | ServerMsg::RelayFull(_)
-            | ServerMsg::ShareRefused(_) => true,
+            | ServerMsg::ShareRefused(_)
+            | ServerMsg::Extensions(_)
+            | ServerMsg::ExtensionLink { .. } => true,
         }
     }
 }
