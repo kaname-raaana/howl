@@ -502,3 +502,56 @@ async fn an_older_session_sees_a_bot_as_a_user() {
     })
     .await;
 }
+
+/// Reads up to the answer to a ping, and says whether `id` left meanwhile.
+async fn left_before_pong(session: &mut Session, id: UserId) -> bool {
+    session.send(ClientMsg::Ping).await;
+    let mut left = false;
+    loop {
+        match session.next().await {
+            ServerMsg::Left(gone) if gone == id => left = true,
+            ServerMsg::Pong => return left,
+            _ => {}
+        }
+    }
+}
+
+/// A shown bot replaced by a link of its key that wants no `PRESENCE`
+/// leaves the list for everyone who saw it.
+#[tokio::test(start_paused = true)]
+async fn a_bot_replaced_by_a_link_that_wants_less_leaves_the_list() {
+    held(async {
+        let mut s = setup().await;
+        let (mut bot, me) = s.bot("Dice", Scopes::ALL, PRESENCE).await;
+        let mut bob = s.member("Bob").await;
+        assert!(bob.users.iter().any(|u| u.id == bot.id), "shown");
+        let _second = s.connect(&me, "Dice", None, WRITE).await.unwrap();
+        assert_eq!(bot.closed().await, CloseReason::Replaced);
+        assert!(left_before_pong(&mut bob, bot.id).await, "Bob saw it leave");
+        let cy = s.member("Cy").await;
+        assert!(cy.users.iter().all(|u| u.id != bot.id), "Cy sees no bot");
+    })
+    .await;
+}
+
+/// A bot disabled and stripped of `PRESENCE` by one request leaves the
+/// list for everyone who saw it.
+#[tokio::test(start_paused = true)]
+async fn a_bot_disabled_and_hidden_at_once_leaves_the_list() {
+    held(async {
+        let mut s = setup().await;
+        let (mut bot, _) = s.bot("Dice", Scopes::ALL, PRESENCE | WRITE).await;
+        let mut bob = s.member("Bob").await;
+        assert!(bob.users.iter().any(|u| u.id == bot.id), "shown");
+        s.ann
+            .send(ClientMsg::SetExtension {
+                id: bot.id,
+                scopes: WRITE,
+                enabled: false,
+            })
+            .await;
+        assert_eq!(bot.closed().await, CloseReason::Disabled);
+        assert!(left_before_pong(&mut bob, bot.id).await, "Bob saw it leave");
+    })
+    .await;
+}

@@ -202,6 +202,10 @@ struct Session {
     /// Where the link comes from.
     ip: IpAddr,
     out: Out,
+    /// Everyone was told it is online: set with its `Joined`, cleared with
+    /// its `Left`. Its `Left` goes by this, not by its scopes now, which
+    /// may have changed before it ends.
+    shown: bool,
     place: Place,
     /// Where the other end of each of its lanes may punch it.
     candidates: Vec<Candidate>,
@@ -534,6 +538,7 @@ impl Hub {
             rev,
             ip,
             out: Out::Session(out),
+            shown: true,
             place,
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
@@ -910,16 +915,9 @@ impl Hub {
                     }
                 })
             }
-            ClientMsg::RemoveExtension(id) => (self.admin(by)).and_then(|()| {
-                if !self.book.extensions.contains_key(&id) {
-                    return Err(Denied::NotMember);
-                }
-                // While the book still has it, so its link's end tells
-                // whether it was shown.
+            ClientMsg::RemoveExtension(id) => (self.book.remove_extension(by, id)).map(|()| {
                 self.end(id, Ending::Closed(CloseReason::Removed));
-                self.book.remove_extension(by, id)?;
                 self.send(To::All, self.extensions());
-                Ok(())
             }),
             _ => Ok(()),
         };
@@ -1489,10 +1487,7 @@ impl Hub {
     /// Whether `id` is online in the list everyone sees: a member's
     /// session, or an extension with `PRESENCE`.
     fn shown(&self, id: UserId) -> bool {
-        self.online.get(&id).is_some_and(|s| match s.out {
-            Out::Session(_) => true,
-            Out::Extension(_) => self.scopes(id).contains(Scopes::PRESENCE),
-        })
+        self.online.get(&id).is_some_and(|s| s.shown)
     }
 
     /// Every user `shown` online.
@@ -1590,6 +1585,7 @@ impl Hub {
             rev,
             ip,
             out: Out::Extension(out),
+            shown: present,
             place,
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
@@ -1615,27 +1611,29 @@ impl Hub {
             return;
         };
         if !e.enabled {
-            // As it was, so everyone hears it leave.
+            // Everyone who was shown it hears it leave.
             return self.end(id, Ending::Closed(CloseReason::Disabled));
         }
         let now = e.scopes();
-        if now == before {
+        if now != before {
+            self.tell(id, ExtEvent::Granted(now));
+        }
+        let first = self.book.info.channels[0].id;
+        // The tell may have ended its link.
+        let Some(s) = self.online.get_mut(&id) else {
+            return;
+        };
+        let present = now.contains(Scopes::PRESENCE);
+        if s.shown == present {
             return;
         }
-        self.tell(id, ExtEvent::Granted(now));
-        let presence = |s: Scopes| s.contains(Scopes::PRESENCE);
-        match (presence(before), presence(now)) {
-            (false, true) => {
-                let first = self.book.info.channels[0].id;
-                let Some(s) = self.online.get_mut(&id) else {
-                    return;
-                };
-                s.place.channel = first;
-                let me = self.user(id, &self.online[&id]);
-                self.send(To::All, ServerMsg::Joined(me));
-            }
-            (true, false) => self.send(To::All, ServerMsg::Left(id)),
-            _ => {}
+        s.shown = present;
+        if present {
+            s.place.channel = first;
+            let me = self.user(id, &self.online[&id]);
+            self.send(To::All, ServerMsg::Joined(me));
+        } else {
+            self.send(To::All, ServerMsg::Left(id));
         }
     }
 
