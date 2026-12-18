@@ -789,9 +789,9 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.latency) {
-                Some(ms) if ms <= GOOD_LATENCY_MS => Signal::Good(ms),
-                Some(ms) => Signal::Poor(ms),
+            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()?.rtt_ms) {
+                Some(ms) if u32::from(ms) <= GOOD_LATENCY_MS => Signal::Good(ms.into()),
+                Some(ms) => Signal::Poor(ms.into()),
                 None => Signal::Measuring,
             },
             Status::Connecting { attempt: 0 } => Signal::Connecting,
@@ -1874,14 +1874,27 @@ mod tests {
     fn the_signal_names_each_connection_state_and_the_latency() {
         let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
         assert_eq!(Signal::of(&s).label(), "延迟测量中");
-        s.room.as_mut().unwrap().latency = Some(0);
+        let pinged = |s: &mut Server, rtt_ms| {
+            let sample = howl_client::LinkSample {
+                rtt_ms,
+                loss_permille: None,
+            };
+            s.room.as_mut().unwrap().link = [Default::default(), sample].into();
+        };
+        pinged(&mut s, Some(0));
         assert_eq!(Signal::of(&s).label(), "延迟 0 ms");
-        s.room.as_mut().unwrap().latency = Some(32);
+        pinged(&mut s, Some(32));
         assert_eq!(Signal::of(&s).label(), "延迟 32 ms");
-        s.room.as_mut().unwrap().latency = Some(150);
+        pinged(&mut s, Some(150));
         assert_eq!(Signal::of(&s), Signal::Good(150));
-        s.room.as_mut().unwrap().latency = Some(151);
+        pinged(&mut s, Some(151));
         assert_eq!(Signal::of(&s), Signal::Poor(151));
+        pinged(&mut s, None);
+        assert_eq!(
+            Signal::of(&s),
+            Signal::Measuring,
+            "back before its first ping"
+        );
         s.status = retrying(1, 500);
         assert_eq!(Signal::of(&s).label(), "正在重连");
         s.room = None;

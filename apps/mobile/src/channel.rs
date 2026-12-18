@@ -71,23 +71,19 @@ pub fn page(state: State) -> impl IntoElement {
         )
 }
 
-/// The channel's name and the link's signal; the latency is in its
-/// spoken name.
+/// The channel's name and the link's signal; the signal's word, as the
+/// latency, is in its spoken name.
 pub fn title(state: State) -> impl IntoElement {
     let l = &PHONE;
     let name = move || channel(state).map(|(_, n)| n).unwrap_or_default();
     let shown = move || state.live.server().map(|s| state.live.shown(s));
     let signal = move || shown().map_or(scene::Signal::Off, |s| scene::Signal::of(&s));
-    let latency = move || {
-        let ms = state.live.room().and_then(|r| r.latency);
-        ms.map_or_else(|| strings::MEASURING.get().to_owned(), strings::latency)
-    };
     view()
         .flex_row()
         .items_center()
         .gap(px(l.title_gap))
         .role(AccessibilityRole::Header)
-        .label(move || strings::spoken(&[&name(), &latency()]))
+        .label(move || strings::spoken(&[&name(), &signal().label()]))
         .test_id("room-title")
         .child(
             label(name, l.nav_title)

@@ -646,7 +646,12 @@ fn a_call_down_for_30_s_closes_the_device_until_it_is_back() {
     let link = T::dialed(&out, A);
     let out = t.pass(Duration::from_millis(1));
     assert!(out.contains(&Out::CloseDevice), "{out:?}");
-    assert_eq!(t.m.deadline(), None, "nothing more to wake for");
+    let next = t.m.deadline().map(|at| at - t.now);
+    assert_eq!(
+        next,
+        Some(howl_proto::PING_INTERVAL),
+        "only the link's next down interval"
+    );
     let out = t.event(A, link, welcome(vec!["Lobby".into()], vec![user(2, 1)]));
     let opened = out.iter().any(|o| matches!(o, Out::Devices(_)));
     assert!(opened, "{out:?}");

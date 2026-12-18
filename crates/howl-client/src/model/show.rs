@@ -122,7 +122,8 @@ impl Model {
         let room = e.room.as_ref().map(|r| Room {
             me: r.me_id(),
             version: r.version,
-            latency: (r.latency).map(|rtt| rtt.as_millis().min(u32::MAX.into()) as u32),
+            link: e.health.samples(),
+            online_ms: e.conn.session().map(|c| c.since_ms),
             icon: r.icon.map(|h| self.img(e, h)),
             channels: (r.channels.iter())
                 .map(|c| Channel {

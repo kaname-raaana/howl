@@ -31,6 +31,7 @@ use crate::view::{
 mod admin;
 mod conn;
 mod fx;
+mod health;
 mod images;
 mod media;
 mod messages;
@@ -201,6 +202,8 @@ struct Session {
     tries: conn::Tries,
     /// When it came up.
     since: Instant,
+    /// `since` by this device's clock, for the front end.
+    since_ms: u64,
     presence: presence::Sent,
     messages: messages::Sent,
     pending: admin::Pending,
@@ -224,6 +227,8 @@ struct Entry {
     /// while it comes back. Read only while the link is down.
     device_until: Option<Instant>,
     started: shares::Starts,
+    /// The link since it last came up from off.
+    health: health::Health,
 }
 
 /// The hold of a drop, `conn::ASKED_HOLD` from the drop: until when what
@@ -784,11 +789,7 @@ impl Model {
                 }
             }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
-            LinkEvent::Rtt(rtt) => {
-                if let Some(room) = e.room.as_mut() {
-                    room.set_latency(rtt);
-                }
-            }
+            LinkEvent::Rtt(rtt) => e.health.pong(rtt.as_millis()),
             LinkEvent::Closed(reason) => e.closed(reason, now, &mut self.shares, &mut self.fx),
             LinkEvent::KeyChanged => {
                 let refused = Conn::Refused(Refusal::KeyChanged);
@@ -1417,6 +1418,9 @@ impl Model {
             if let Some(c) = e.conn.session_mut() {
                 c.outbox.retry_due(now);
             }
+            if e.health.tick(now) {
+                self.fx.server_changed();
+            }
         }
         self.dial_each(|e| e.retry_due(now));
         self.reconcile();
@@ -1449,7 +1453,9 @@ impl Model {
         let holds = self.servers.iter().filter_map(Entry::hold_until);
         let later = (self.servers.iter()).filter_map(|e| Some(e.later.as_ref()?.until));
         let waits = self.shares.wait_until();
+        let down = self.servers.iter().filter_map(|e| e.health.deadline());
         (notices
+            .chain(down)
             .chain(problems)
             .chain(retries)
             .chain(holds)
@@ -1488,6 +1494,22 @@ impl Model {
             .iter()
             .find(|m| m.user.voice == voice)?;
         (m.speaker != MIC).then_some(m.speaker)
+    }
+
+    /// A voice datagram of `voice`'s frame `frame` came on this link: it
+    /// counts toward the link's loss. The media's speaker for it.
+    pub fn voice_in(
+        &mut self,
+        key: ServerKey,
+        link: u64,
+        voice: VoiceId,
+        frame: u32,
+    ) -> Option<u32> {
+        let speaker = self.speaker(key, link, voice)?;
+        if let Some(e) = entry(&mut self.servers, key) {
+            e.health.voice(voice, frame);
+        }
+        Some(speaker)
     }
 
     /// The media's speaker for the sound of the share this link watches.
@@ -1704,6 +1726,7 @@ impl Entry {
             later: None,
             device_until: None,
             started: shares::Starts::default(),
+            health: health::Health::default(),
         }
     }
 

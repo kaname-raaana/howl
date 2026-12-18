@@ -12,8 +12,8 @@ pub use howl_audio::{
 };
 pub use howl_proto::{
     Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite, InviteInfo,
-    MemberInfo, Mention, RELAY_BITRATES, Reach, ServerKey, ShareId, ShareKind, Token, UserId,
-    Version, Via, VoiceQuality, relay_bitrates,
+    MemberInfo, Mention, PING_INTERVAL, RELAY_BITRATES, Reach, ServerKey, ShareId, ShareKind,
+    Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -528,6 +528,21 @@ pub struct Sample {
 /// The newest `Sample`s a share's stats keep: a minute of them.
 pub const STATS_HISTORY: usize = 60;
 
+/// One `PING_INTERVAL` of a server's link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkSample {
+    /// The ping's round trip; `None` while the link was down.
+    pub rtt_ms: Option<u16>,
+    /// Of the voice packets from others that this device was due, those
+    /// that never came, before FEC restored any; `None` when no voice came.
+    /// Only the server's way to this device: what it lost on the way up
+    /// the server alone could tell.
+    pub loss_permille: Option<u16>,
+}
+
+/// The newest `LinkSample`s a server keeps: an hour of them.
+pub const LINK_HISTORY: usize = 360;
+
 /// The share this user watches on a server, over the last second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchStats {
@@ -954,8 +969,14 @@ pub struct Room {
     pub me: UserId,
     /// The server's build, as it told it at this session's start.
     pub version: Version,
-    /// The last ping's round trip, in milliseconds.
-    pub latency: Option<u32>,
+    /// The link since it last came up from off, oldest first: one per
+    /// `PING_INTERVAL` while online, as each ping returns, and one with no
+    /// round trip per interval while it is down and retries, so a run of
+    /// those is one reconnect, as long as it lasted.
+    pub link: Arc<[LinkSample]>,
+    /// When this session came online, by this device's clock; `None` while
+    /// the link is down.
+    pub online_ms: Option<u64>,
     /// The server's icon, as an admin set it.
     pub icon: Option<Img>,
     /// In the order shown.
