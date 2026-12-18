@@ -54,7 +54,8 @@ fn the_dock_keeps_the_servers_avatar_after_the_call() {
     until(&mut app, "the dock shows the server's avatar", |a| {
         dock(a) == 1
     });
-    app.press("role:button[离开]").unwrap();
+    app.press("id:server").unwrap();
+    app.choose_menu_item("断开连接").unwrap();
     app.wait_for_within("role:button[加入]", crate::support::drive::WAIT)
         .unwrap();
     assert_eq!(dock(&app), 1, "the avatar stays");

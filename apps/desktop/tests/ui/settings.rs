@@ -113,7 +113,7 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
         crate::support::config(dir.clone(), addr, key, Some(crate::support::invite(addr))),
         fake.clone(),
     );
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     until(&mut app, "the cue of joining", |_| {
         fake.cues() == [Cue::Join]
     });
@@ -315,7 +315,7 @@ fn the_identity_page_follows_a_server_name() {
         key,
         Some(boss.invite()),
     ));
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app.press("id:settings").unwrap();
     app.press("role:tab[身份]").unwrap();
     // Unnamed, the server goes by its host.

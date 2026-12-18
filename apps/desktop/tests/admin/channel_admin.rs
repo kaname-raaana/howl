@@ -42,12 +42,13 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
         named(a, "林舟（你），管理员").is_some()
     });
 
-    // An admin's channel menu: 重命名, 新建频道 and 删除频道.
+    // In voice a channel's menu shows its chat; an admin's goes on with
+    // 重命名, 新建频道 and 删除频道.
     app.right_click("id:tree >> role:button[闲聊]").unwrap();
     let items: Vec<_> = (app.menu().expect("the channel's menu").into_iter())
         .map(|e| e.label)
         .collect();
-    assert_eq!(items, ["重命名", "新建频道", "删除频道"]);
+    assert_eq!(items, ["查看消息", "重命名", "新建频道", "删除频道"]);
 
     // 新建频道 edits a name at the column's end; a name another channel
     // has comes back as the server's notice.

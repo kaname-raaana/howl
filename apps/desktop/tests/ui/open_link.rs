@@ -73,7 +73,7 @@ fn an_external_link_waits_for_join_on_both_forms() {
     app.type_text("id:name", "林舟").unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the room", |a| {
-        named(a, "大厅").is_some() && named(a, "离开").is_some()
+        named(a, "大厅").is_some() && named(a, "离开语音").is_some()
     });
 
     let second = link();
@@ -83,6 +83,6 @@ fn an_external_link_waits_for_join_on_both_forms() {
     });
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the second server's room", |a| {
-        a.screen().layout("id:address").unwrap().is_none() && named(a, "离开").is_some()
+        a.screen().layout("id:address").unwrap().is_none() && named(a, "离开语音").is_some()
     });
 }

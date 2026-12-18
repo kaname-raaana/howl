@@ -66,7 +66,8 @@ fn why_the_list_failed_goes_after_its_while_across_a_rejoin() {
     until(&mut app, "the problem", |a| {
         named(a, "没有屏幕录制权限").is_some()
     });
-    app.press("role:button[离开]").unwrap();
+    app.press("id:server").unwrap();
+    app.choose_menu_item("断开连接").unwrap();
     app.wait_id("role:button[加入]");
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the call again", |a| {
@@ -127,18 +128,22 @@ fn a_pick_shares_until_stopped_within_the_channels_limit() {
     stop_share(&mut app);
     until(&mut app, "the share stopped", start_button);
 
-    // Picked after the user left the call: nothing shares, also once the
-    // user joins again.
+    // Picked after the user left the voice: nothing shares, also once the
+    // user joins it again, back in 游戏开黑, whose chat still shows.
     start_share(&mut app);
     until(&mut app, "the picker", |_| video.picking());
-    app.press("role:button[离开]").unwrap();
-    app.wait_id("role:button[加入]");
+    app.press("role:button[离开语音]").unwrap();
+    app.wait_id("id:join-voice");
     video.answer(Ok(Some(ShareSource::Screen(1))));
-    app.press("role:button[加入]").unwrap();
+    app.press("id:join-voice").unwrap();
     until(&mut app, "the call again", |a| {
-        named(a, "已连接，大厅 / 杭州").is_some()
+        named(a, "已连接，游戏开黑 / 杭州").is_some()
     });
     assert!(start_button(&app), "{:?}", share_button(&app));
+    app.press("id:tree >> role:button[大厅]").unwrap();
+    until(&mut app, "大厅", |a| {
+        named(a, "已连接，大厅 / 杭州").is_some()
+    });
 
     // The popover open as the channel fills closes for good: it never
     // opens again by itself as a place frees.

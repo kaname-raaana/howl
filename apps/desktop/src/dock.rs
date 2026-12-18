@@ -1,19 +1,23 @@
 //! The dock at the window's bottom left, over the rail and the column's
 //! foot: this user's avatar over the left end of a capsule that holds the
-//! name, the voice line while in a call, and the bell. The name or the
-//! avatar opens settings; the voice line shows the call's server; the
-//! bell opens the notifications above it.
+//! name, the voice line while in a call's voice, and the bell. The name
+//! opens settings; the avatar, with the status dot, opens the status
+//! menu, or 身份 where no server knows a status; the voice line shows the
+//! call's server; the bell opens the notifications above it.
 
+use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback, Presence};
 use howl_ui::scene::{self, Phase};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
+use nsh_core::AccessibilityValue;
+use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::overlay::{Align, Placement};
 use nsh_core::prelude::*;
 
 use crate::inbox;
 use crate::look::{self, floating};
-use crate::parts::{Typeset, avatar, fluent, icon, tip};
+use crate::parts::{Face, Typeset, avatar, fluent, icon, sized_avatar, tip};
 use crate::state::{Page, State};
 
 /// Whether the tour's step that points at settings shows: once online,
@@ -134,13 +138,21 @@ fn shown_name(state: State) -> String {
 }
 
 /// The avatar, ringed in the base's color so it stands off the capsule,
-/// and the speaking ring while this user's voice goes out.
+/// with the status dot others see, and the speaking ring while this
+/// user's voice goes out.
 fn face(state: State) -> impl IntoElement {
     let face = move || {
         let server = state.live.call().or_else(|| state.live.server());
-        state.my_face(server.as_ref(), &state.own_name())
+        let server = server.map(|s| state.live.shown(s));
+        let room = server.as_ref().and_then(|s| s.room.as_ref());
+        let me = room.and_then(scene::me);
+        Face {
+            dot: me.and_then(scene::status_dot),
+            ..state.my_face(server.as_ref(), &state.own_name())
+        }
     };
     let speaking = move || state.live.call_phase().connected() && state.live.sending();
+    let status = move || state.live.servers.with(|all| scene::shows_status(all));
     view()
         .absolute()
         .left(px(-theme::DOCK_RING))
@@ -148,13 +160,69 @@ fn face(state: State) -> impl IntoElement {
         .p(px(theme::DOCK_RING))
         .rounded_full()
         .bg(move || colors().surface_rail)
-        // The adjacent name is the keyboard and accessibility target.
-        .focusable(false)
+        // Where no server knows a status, the adjacent name is the
+        // keyboard and accessibility target.
+        .focusable(status)
         .key_feedback()
-        .accessibility_elements_hidden(true)
+        .accessible(status)
+        .role(AccessibilityRole::Button)
+        .label(strings::STATUS)
+        .accessibility_value(move || {
+            let word = state
+                .live
+                .settings
+                .with(|s| scene::status_value(s.as_ref()));
+            Some(AccessibilityValue {
+                text: Some(word.get().into()),
+                ..AccessibilityValue::default()
+            })
+        })
         .test_id("dock-avatar")
-        .on_press(move || state.open_profile(Page::Identity))
-        .child(avatar(face, theme::DOCK_AVATAR, speaking))
+        .on_press(move || {
+            if untracked(status) {
+                status_menu(state);
+            } else {
+                state.open_profile(Page::Identity);
+            }
+        })
+        .child(sized_avatar(
+            face,
+            || theme::DOCK_AVATAR,
+            speaking,
+            move || colors().surface_rail,
+        ))
+}
+
+/// 在线, 暂离 and 请勿打扰, the user's choice checked, then the status
+/// text's field and 身份.
+fn status_menu(state: State) {
+    let chosen = state
+        .live
+        .settings
+        .with_untracked(|s| scene::status_choices(s.as_ref()));
+    let mut items: Vec<_> = (chosen.into_iter())
+        .map(|choice| {
+            let item = MenuItem::new(choice.label.get()).checked(choice.chosen);
+            let item = match choice.detail {
+                Some(detail) => item.subtitle(detail.get()),
+                None => item,
+            };
+            item.on_select(move || {
+                core(|c| c.set_availability(choice.availability));
+            })
+        })
+        .collect();
+    items.push(MenuItem::separator());
+    items.push(
+        MenuItem::new(strings::SET_STATUS_TEXT.get()).on_select(move || {
+            state.note_asked.set(true);
+            state.open_settings_at(Page::Identity);
+        }),
+    );
+    items.push(
+        MenuItem::new(strings::PROFILE.get()).on_select(move || state.open_profile(Page::Identity)),
+    );
+    drop(popup_menu(items));
 }
 
 /// The capsule: the name, which opens settings, and under it the voice
@@ -224,11 +292,11 @@ fn capsule(state: State, trigger: ElementRef) -> impl IntoElement {
 }
 
 /// Where the call is, in the accent, once online: its channel, then its
-/// server. On the way, the state word. A press shows the call's server,
-/// wherever the window was. One element to a screen reader: 已连接 and
-/// where, with 回到通话 as what a press does.
+/// server; nothing out of its voice. On the way, the state word. A press
+/// shows the call's server, wherever the window was. One element to a
+/// screen reader: 已连接 and where, with 回到通话 as what a press does.
 fn voice_line(state: State) -> impl IntoElement {
-    let call = move || state.live.call().map(|s| state.live.shown(s));
+    let call = move || state.voice_call();
     let phase = move || Phase::of(call().as_ref());
     let place = move || {
         let Some(s) = call() else {
@@ -294,7 +362,7 @@ fn voice_line(state: State) -> impl IntoElement {
 /// The voice line as a screen reader says it: the state word, then
 /// where; empty without a call.
 fn call_spoken(state: State) -> String {
-    let Some(s) = state.live.call().map(|s| state.live.shown(s)) else {
+    let Some(s) = state.voice_call() else {
         return String::new();
     };
     let channel = (s.room.as_ref())

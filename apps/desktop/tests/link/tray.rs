@@ -88,17 +88,21 @@ fn the_icon_menu_mutes_turns_the_sound_off_opens_and_leaves() {
 
         app.press_window_close("main").unwrap();
         until(&mut app, "the window closed", |a| {
-            named(a, "离开").is_none()
+            named(a, "离开语音").is_none()
         });
         icon.choose(&mut app, "打开 Howl");
-        until(&mut app, "the window again", |a| named(a, "离开").is_some());
+        until(&mut app, "the window again", |a| {
+            named(a, "离开语音").is_some()
+        });
         if os == Os::Windows {
             app.press_window_close("main").unwrap();
             until(&mut app, "the window closed", |a| {
-                named(a, "离开").is_none()
+                named(a, "离开语音").is_none()
             });
             icon.click(&mut app);
-            until(&mut app, "a click opens it", |a| named(a, "离开").is_some());
+            until(&mut app, "a click opens it", |a| {
+                named(a, "离开语音").is_some()
+            });
         }
 
         icon.choose(&mut app, "设置…");

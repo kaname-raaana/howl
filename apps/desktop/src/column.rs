@@ -1,7 +1,9 @@
-//! The card's first column: the shown server's name with its menu and
-//! the invite key, then every channel with the people in it. A press on a
-//! channel joins it; a right-click opens an admin's menu: 重命名 and 新建频道,
-//! which edit the name in place, and 删除频道.
+//! The card's first column: the shown server's name with its menu, 加入语音
+//! out of voice, and the invite key, then every channel with the people
+//! in its voice, and last 不在语音 with the people online in no voice. A
+//! press on a channel joins it, or out of voice shows its chat; a
+//! right-click opens its menu: 查看消息 in voice, and for an admin 重命名
+//! and 新建频道, which edit the name in place, and 删除频道.
 
 use howl_ui::core::{Channel, ChannelId, Member, Server, ServerKey};
 use howl_ui::invite::FieldProblem;
@@ -21,7 +23,7 @@ use crate::controls::{Button, button};
 use crate::look::{self, header_key};
 use crate::parts::{
     Typeset, admin_badge, avatar, face_of, icon, icon_picture, live_badge, mark_slot, name_line,
-    unread_dot, you_tag,
+    tip, unread_dot, you_tag,
 };
 use crate::rail;
 use crate::state::State;
@@ -60,8 +62,8 @@ pub fn delete_channel(server: ServerKey, channel: ChannelId, name: &str) {
 pub fn column(state: State) -> impl IntoElement {
     let dim = move || state.live.phase().dims_room();
     let editing = signal(None::<Editing>);
-    let highlight =
-        Highlight::track(move || state.live.room().and_then(|r| scene::destination(&r)));
+    // The channel whose chat shows; the accent marks where the voice is.
+    let highlight = Highlight::track(move || state.live.room().and_then(|r| scene::viewed(&r)));
     // Another server's channels are not this one's to edit.
     let shown = computed(move || state.live.server().map(|s| s.key));
     effect(move || {
@@ -109,7 +111,8 @@ pub fn column(state: State) -> impl IntoElement {
                                 .h(px(theme::ROW_CHANNEL))
                                 .px(px(theme::SPACE_4))
                         },
-                    )),
+                    ))
+                    .child(out_of_voice(state)),
             ),
         )
         // The dock covers the column's foot; the guide's room sits on it.
@@ -154,15 +157,26 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
         )
 }
 
-/// A channel's menu, for an admin: 重命名 and 新建频道, which edit in the
-/// column, and 删除频道, which asks first.
+/// A channel's menu: 查看消息 in voice, which shows its chat and moves
+/// nothing; for an admin 重命名 and 新建频道, which edit in the column,
+/// and 删除频道, which asks first.
 fn channel_menu(state: State, channel: ChannelId, name: String, editing: Signal<Option<Editing>>) {
     let Some(server) = state.server_untracked() else {
         return;
     };
     let key = server.key;
     let mut items = Vec::new();
-    for action in scene::channel_menu(&server) {
+    if scene::can_view_chat(&server, channel) {
+        items.push(MenuItem::new(strings::VIEW_CHAT.get()).on_select(move || {
+            core(|c| c.view_chat(key, Some(channel)));
+            state.chat_open.set(true);
+        }));
+    }
+    let admin = scene::channel_menu(&server);
+    if !items.is_empty() && !admin.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    for action in admin {
         if action.is_danger() {
             items.push(MenuItem::separator());
         }
@@ -309,11 +323,13 @@ fn header(state: State) -> impl IntoElement {
         ))
 }
 
-/// The shown server's name and chevron, which open its menu, then the
-/// invite key while the server gives invites.
+/// The shown server's name and chevron, which open its menu, then
+/// 加入语音 out of voice, which joins the voice of the channel whose chat
+/// shows, then the invite key while the server gives invites.
 fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     let title = move || scene::column_title(Some(&s.get()));
     let invites = move || scene::server_menu(Some(&s.get())).copy_invite;
+    let joins = move || scene::can_join_voice(&state.live.shown(s.get()));
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -348,6 +364,13 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 })),
         )
         .child(view().flex_1())
+        .child(when(joins, move || {
+            button(Button::Secondary, strings::JOIN_VOICE)
+                .test_id("join-voice")
+                .on_press(move || {
+                    core(|c| c.join_voice(&s.get_untracked()));
+                })
+        }))
         .child(when(invites, move || {
             header_key(|| "user-plus", || strings::COPY_INVITE, || false)
                 .test_id("invite")
@@ -356,11 +379,12 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
 }
 
 /// One channel row (30 high): the speaker, else the channel's icon, and
-/// the name, which say whether anyone is in it and whether it is this
-/// user's, on the selected fill; in the accent while the call is there. A
-/// neutral dot while this user's channel has a message not read. The
-/// people in it hang under it. A press joins it; on a server out of the
-/// call, the call moves there too.
+/// the name, which say whether anyone is in its voice and whether its
+/// chat shows, on the selected fill; in the accent while this user's
+/// voice is there. A neutral dot while the channel has a message not
+/// read. The people in its voice hang under it. A press joins it; on a
+/// server out of the call, the call moves there too. Out of voice a press
+/// shows its chat, and opens the chat panel.
 fn channel(
     state: State,
     c: ReadSignal<(ChannelId, Channel)>,
@@ -375,7 +399,10 @@ fn channel(
         face.picture.map(|p| p.to_string_lossy().into_owned())
     };
     let current = move || highlight.is_selected(id);
-    let in_call = move || current() && state.call_here();
+    let in_call = move || {
+        let mine = state.live.room().and_then(|r| scene::destination(&r));
+        mine == Some(id) && state.voice_here()
+    };
     let can_join = move || state.live.can_join_channel();
     let unread = move || {
         let server = state.live.server();
@@ -435,6 +462,9 @@ fn channel(
                     return;
                 };
                 core(|c| c.join(&server, id));
+                if !server.room.as_ref().is_some_and(scene::in_voice) {
+                    state.chat_open.set(true);
+                }
             })
             .on_context_menu(move |_: &ContextMenuEvent| {
                 channel_menu(state, id, untracked(name), editing);
@@ -489,13 +519,57 @@ fn channel(
         .child(each(members, |m| m.id, move |m, _| person(state, m)))
 }
 
+/// 不在语音, last in the tree while anyone online is in no voice: its
+/// heading, then each of them, as under a channel.
+fn out_of_voice(state: State) -> impl IntoElement {
+    let people = move || {
+        (state.live.room())
+            .map(|r| scene::out_of_voice(&r))
+            .unwrap_or_default()
+    };
+    when(
+        move || !people().is_empty(),
+        move || {
+            view()
+                .test_id("not-in-voice")
+                .child(
+                    view()
+                        .h(px(theme::ROW_CHANNEL))
+                        .px(px(theme::SPACE_4))
+                        .gap(px(theme::SPACE_4))
+                        .flex_row()
+                        .items_center()
+                        .child(icon("headphones-off", theme::ICON_ROW, move || {
+                            colors().text_tertiary
+                        }))
+                        .child(
+                            text(strings::NOT_IN_VOICE)
+                                .font(theme::FONT_BODY)
+                                .text_color(move || colors().text_tertiary)
+                                .role(AccessibilityRole::Header)
+                                .flex_1()
+                                .one_line(),
+                        ),
+                )
+                .child(each(people, |m| m.id, move |m, _| person(state, m)))
+        },
+    )
+}
+
 /// One person under their channel (28 high, one tree step in, on the
 /// guide line under the channel's icon): the avatar with the speaking
 /// ring, the name, which a speaker shows strong in the accent, 你 after
 /// this user's, then the 直播 tag and the mic or sound mark. A press or a right click
 /// opens their popover beside the row; this user's own row opens nothing.
+/// On a server that knows a status, the avatar shows its dot, and the
+/// hover the status and its text.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
+    let status = move || {
+        let room = state.live.room();
+        room.is_some_and(|r| r.presence)
+            .then(|| scene::status_line(&m.get()))
+    };
     let mark = move || state.mark(&m.get());
     let speaking = move || mark() == Mark::Speaking;
     let mine = move || state.live.room().is_some_and(|r| r.me == m.get().id);
@@ -593,6 +667,13 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                     }
                 })
                 .label(label)
+                .accessibility_value(move || {
+                    status().map(|line| AccessibilityValue {
+                        text: Some(line.into()),
+                        ..AccessibilityValue::default()
+                    })
+                })
+                .tooltip(dynamic(move || status().map(tip)).into_element())
                 .focusable(move || !mine())
                 .element_ref(&at)
                 .on_press(move || {

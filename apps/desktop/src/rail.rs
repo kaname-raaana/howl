@@ -110,7 +110,7 @@ fn marker(height: f32) -> View {
 
 /// One server: its icon, else its letter on its color, a circle that
 /// turns a rounded square while shown; the voice badge while this user's
-/// call is there and online, and the warning dot while it needs the
+/// call is there and online, with this user in its voice, and the warning dot while it needs the
 /// user. A press only shows it: the call stays where it is. A right click
 /// opens the shown server's menu; on another, whose state the window does
 /// not show, only 移除服务器. A server that is not connected shows no
@@ -124,7 +124,7 @@ fn server_tile(
     let shown = move || highlight.is_selected(key);
     let online = move || Phase::of(Some(&state.live.shown(s.get()))) == Phase::Online;
     let unread = move || !shown() && state.live.unread(&s.get());
-    let call_here = move || state.live.call().is_some_and(|c| c.key == key) && online();
+    let call_here = move || state.voice_call().is_some_and(|c| c.key == key) && online();
     let face = move || s.with(images::server_face);
     let picture = move || face().picture.map(|p| p.to_string_lossy().into_owned());
     let tile = move || colors().avatar(face().color);
@@ -272,8 +272,9 @@ pub fn copy_invite(state: State, key: ServerKey, admin: bool) {
 
 /// A server's menu, from its tile or from the column's header: for an
 /// admin an admin's invite; the invite links still open; for an admin the
-/// server's settings, for anyone else 成员; then remove it; last, the
-/// server's address and version, which no one chooses. The column's
+/// server's settings, for anyone else 成员; then 断开连接 while connected
+/// and remove it; last, the server's address and version, which no one
+/// chooses. The column's
 /// invite key copies a member's link, so the menu does not.
 pub fn server_menu(state: State, server: &Server) {
     let menu = scene::server_menu(Some(server));
@@ -306,10 +307,15 @@ pub fn server_menu(state: State, server: &Server) {
             state.server_settings_open.set(true);
         }));
     }
+    if (menu.disconnect || menu.remove) && !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    if menu.disconnect {
+        items.push(item(strings::DISCONNECT, "plug").on_select(move || {
+            core(|c| c.leave(key));
+        }));
+    }
     if menu.remove {
-        if !items.is_empty() {
-            items.push(MenuItem::separator());
-        }
         let server = server.clone();
         items.push(
             item(strings::REMOVE_SERVER, "x")

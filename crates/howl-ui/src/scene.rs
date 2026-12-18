@@ -455,6 +455,10 @@ pub struct ServerMenu {
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
+    /// 断开连接, which `Core::leave` does: while the server is connected
+    /// or on its way. Out of voice no call bar holds 离开, so the menu
+    /// does.
+    pub disconnect: bool,
 }
 
 pub fn server_menu(server: Option<&Server>) -> ServerMenu {
@@ -471,6 +475,7 @@ pub fn server_menu(server: Option<&Server>) -> ServerMenu {
         server_settings: admin,
         members: online && !admin,
         remove: true,
+        disconnect: Phase::of(Some(server)).call_state().is_some(),
     }
 }
 
@@ -659,6 +664,15 @@ pub fn can_leave_voice(server: &Server) -> bool {
 pub fn can_join_voice(server: &Server) -> bool {
     let room = server.room.as_ref();
     Phase::of(Some(server)) == Phase::Online && room.is_some_and(|r| !in_voice(r))
+}
+
+/// Whether a channel's menu offers 查看消息 for `channel`: in voice, where
+/// opening a channel moves the call, on a server that takes a message in
+/// a channel other than this user's, for a chat that does not show yet.
+pub fn can_view_chat(server: &Server, channel: ChannelId) -> bool {
+    let room = server.room.as_ref();
+    can_leave_voice(server)
+        && room.is_some_and(|r| r.channel(channel).is_some() && viewed(r) != Some(channel))
 }
 
 /// Whether the availability and its text show for this user to set: some
@@ -2037,9 +2051,9 @@ mod tests {
         assert!(can_post(&r, ChannelId(1)));
     }
 
-    /// 离开语音 shows in voice on a server that knows it, 加入语音 out of
-    /// it, and the status only where a server knows it. An admin moves no
-    /// one out of voice.
+    /// 离开语音 and 查看消息 show in voice on a server that knows it, 加入语音
+    /// out of it, and the status only where a server knows it. An admin
+    /// moves no one out of voice.
     #[test]
     fn the_voice_keys_follow_this_users_voice() {
         let mut r = room(1, vec![member(1, 1), off(member(2, 1)), member(3, 1)]);
@@ -2049,15 +2063,21 @@ mod tests {
         assert!(!can_join_voice(&online));
         assert!(move_targets(&online, UserId([2; 32])).is_empty());
         assert_eq!(move_targets(&online, UserId([3; 32])).len(), 1);
+        // In voice, another channel's chat shows without a move.
+        assert!(can_view_chat(&online, ChannelId(2)));
+        assert!(!can_view_chat(&online, ChannelId(1)), "it shows");
+        assert!(!can_view_chat(&online, ChannelId(9)), "no such channel");
         let mut out = r.clone();
         out.members[0].in_voice = false;
         let out = server(Status::Online, Some(out));
         assert!(!can_leave_voice(&out));
         assert!(can_join_voice(&out));
+        assert!(!can_view_chat(&out, ChannelId(2)), "a press shows it");
         let mut old = r;
         old.presence = false;
         let old = server(Status::Online, Some(old));
         assert!(!can_leave_voice(&old));
+        assert!(!can_view_chat(&old, ChannelId(2)));
         assert!(!shows_status(std::slice::from_ref(&old)));
         assert!(shows_status(&[old, online]));
     }
@@ -3143,6 +3163,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 remove: false,
+                disconnect: false,
             }
         );
         let mut ann = member(1, 1);
@@ -3164,6 +3185,7 @@ mod tests {
                 server_settings: true,
                 members: false,
                 remove: true,
+                disconnect: true,
             }
         );
         // Retrying with a dimmed room disables every online/admin server
@@ -3178,6 +3200,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 remove: true,
+                disconnect: true,
             }
         );
         let mut plain_bob = bob.clone();
@@ -3192,11 +3215,15 @@ mod tests {
                 server_settings: false,
                 members: true,
                 remove: true,
+                disconnect: true,
             }
         );
         let off_closed = server(Status::Off, None);
         assert!(!server_menu(Some(&off_closed)).copy_invite);
         assert!(server_menu(Some(&off_closed)).remove);
+        assert!(!server_menu(Some(&off_closed)).disconnect, "off already");
+        let connecting = server(Status::Connecting { attempt: 0 }, None);
+        assert!(server_menu(Some(&connecting)).disconnect, "on its way");
         let version = closed_member.room.as_ref().unwrap().version;
         assert_eq!(
             server_version(Some(&closed_member)),

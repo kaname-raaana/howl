@@ -72,7 +72,7 @@ fn the_threshold_row_meters_while_it_shows_and_its_mark_sets_the_level() {
         ),
         mic.clone(),
     );
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     assert!(!mic.metering(), "no meter before the page");
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");

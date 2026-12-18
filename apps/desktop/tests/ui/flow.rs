@@ -62,7 +62,7 @@ fn join_mute_sound_off_chat_volume_and_leave() {
     });
 
     // The call bar floats at the stage's foot, in its middle: 麦克风,
-    // 声音, 共享屏幕, 离开 and ⌃. The dock at the window's bottom left
+    // 声音, 共享屏幕, 离开语音 and ⌃. The dock at the window's bottom left
     // holds the name and says where the call is.
     let (stage_x, stage_y, stage_w, stage_h) = place(&app, "id:stage");
     let (bar_x, bar_y, bar_w, bar_h) = place(&app, "id:call");
@@ -90,7 +90,7 @@ fn join_mute_sound_off_chat_volume_and_leave() {
         let style = a.screen().view_style(&format!("id:{id}")).unwrap();
         style.and_then(|s| s.background_color)
     };
-    // Red means leaving or a voice off, and the accent means speech: 离开
+    // Red means leaving or a voice off, and the accent means speech: 离开语音
     // is red, the open mic neutral, and a speaker's name in the accent.
     assert_eq!(inks.of(&app, "id:leave"), [packed(p.danger_on)]);
     assert_eq!(fill(&app, "leave"), Some(packed(p.danger)));
@@ -307,12 +307,13 @@ fn join_mute_sound_off_chat_volume_and_leave() {
         named(a, "只对我静音").is_none() && named(a, "老许").is_none()
     });
 
-    // 离开 disconnects: the call bar goes, and the stage shows this
-    // user's card in its middle, with the name to join with and 加入. A
-    // draft waits for the room; the field takes nothing while there is
-    // none.
+    // 断开连接 in the server menu disconnects: the call bar goes, and the
+    // stage shows this user's card in its middle, with the name to join
+    // with and 加入. A draft waits for the room; the field takes nothing
+    // while there is none.
     app.type_text("id:message", "回来再发").unwrap();
-    app.press("role:button[离开]").unwrap();
+    app.press("id:server").unwrap();
+    app.choose_menu_item("断开连接").unwrap();
     app.wait_id("role:button[加入]");
     assert!(
         app.submit("id:message").is_err() || {
@@ -326,7 +327,7 @@ fn join_mute_sound_off_chat_volume_and_leave() {
     assert_eq!(x + w / 2.0, stage_middle(&app));
     assert_eq!(app.screen().input_text("id:name").unwrap(), Some("林舟"));
     app.press("role:button[加入]").unwrap();
-    app.wait_id("role:button[离开]");
+    app.wait_id("role:button[离开语音]");
     // A new link starts in the first channel; the draft is 游戏开黑's.
     app.wait_id("role:button[游戏开黑]");
     app.press("role:button[游戏开黑]").unwrap();

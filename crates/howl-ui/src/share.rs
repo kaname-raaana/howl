@@ -516,15 +516,17 @@ impl Asked {
         })
     }
 
-    /// Whether this user is still there, online, among `servers`; the
-    /// room stays while a link retries, so it alone does not say. A
-    /// login lands in the first channel and then goes back, so the
-    /// channel a move goes to counts as there.
+    /// Whether this user is still there, online and in its voice, among
+    /// `servers`; the room stays while a link retries, so it alone does
+    /// not say. A login lands in the first channel and then goes back,
+    /// so the channel a move goes to counts as there.
     pub fn holds(self, servers: &[Server]) -> bool {
         let server = servers.iter().find(|s| s.key == self.server);
         let online = server.filter(|s| Phase::of(Some(s)) == Phase::Online);
-        let here = online.and_then(|s| scene::destination(s.room.as_ref()?));
-        here == Some(self.channel)
+        let room = online
+            .and_then(|s| s.room.as_ref())
+            .filter(|r| scene::in_voice(r));
+        room.and_then(scene::destination) == Some(self.channel)
     }
 }
 
@@ -1066,8 +1068,8 @@ mod tests {
 
     /// A pick shares only where 共享屏幕 was pressed: also while a login
     /// that landed in another channel goes back there, but not after the
-    /// user moved or chose another channel, nor while the call retries,
-    /// nor after they left it.
+    /// user moved or chose another channel, nor out of voice, nor while
+    /// the call retries, nor after they left it.
     #[test]
     fn a_pick_holds_only_in_the_channel_where_it_was_asked() {
         let mut s = server(1, room(vec![member(1, 1, false)]));
@@ -1081,6 +1083,9 @@ mod tests {
         s.room.as_mut().unwrap().going = Some(ChannelId(2));
         assert!(!asked.holds(std::slice::from_ref(&s)), "going away");
         s.room.as_mut().unwrap().going = None;
+        s.room.as_mut().unwrap().members[0].in_voice = false;
+        assert!(!asked.holds(std::slice::from_ref(&s)), "out of voice");
+        s.room.as_mut().unwrap().members[0].in_voice = true;
         let mut s = retrying(s);
         assert!(!asked.holds(std::slice::from_ref(&s)), "offline");
         s.room = None;
