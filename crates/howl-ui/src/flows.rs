@@ -141,4 +141,16 @@ define_flows! {
     /// 检查更新 in settings and the new-version banner: checks signed release
     /// metadata, downloads with SHA-256 verification, and starts install.
     CHECK_UPDATE = "check_update",
+    /// The server marks a bot: 机器人 beside its name in the members list
+    /// and on its chat messages, after the people of its channel; its
+    /// coming and going plays no cue and shows no notice.
+    BOT_MARK = "bot_mark",
+    /// 添加扩展 in the server settings' 扩展 page, an admin's only: makes and
+    /// copies a link that registers one extension, once, within 1 day.
+    ADD_EXTENSION = "add_extension",
+    /// Every member sees the extensions apart from the members, each with
+    /// its state and permissions; an admin opens one to 批准 the
+    /// permissions it asks for with a switch each, 停用 or 启用 it, or
+    /// 移除扩展 once confirmed.
+    APPROVE_EXTENSION = "approve_extension",
 }
