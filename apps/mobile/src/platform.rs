@@ -8,8 +8,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use howl_ui::core::Video;
+use howl_ui::live::Kept;
 use nsh_core::prelude::*;
-use nsh_extra::share::{self, ShareRequest};
+use nsh_extra::share::{self, ShareAction, ShareRequest};
 
 use crate::look::ios;
 
@@ -104,6 +105,16 @@ pub fn hand_off(path: PathBuf) -> impl Future<Output = bool> + 'static {
             Some(opening) => opening.await.is_ok(),
             None => share::show(ShareRequest::new().file(path)).await.is_ok(),
         }
+    }
+}
+
+/// Lets the user keep `path` with the share sheet: to Files, or to
+/// another app or device.
+pub async fn keep_file(path: PathBuf) -> Kept {
+    match share::show(ShareRequest::new().file(path)).await {
+        Ok(outcome) if outcome.action == ShareAction::Shared => Kept::Kept,
+        Ok(_) => Kept::Cancelled,
+        Err(_) => Kept::Failed,
     }
 }
 

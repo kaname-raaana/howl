@@ -2237,6 +2237,8 @@ fn every_flow(os: Os) {
     covered.push(flows::CHECK_UPDATE);
     mic_test(os);
     covered.push(flows::MIC_TEST);
+    identity_file(os);
+    covered.push(flows::IDENTITY_FILE);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -3288,6 +3290,75 @@ fn drafts_stay_per_channel_and_through_a_pending_move() {
             a.screen().input_text("id:message").unwrap() == Some("给开黑的话")
         });
     });
+}
+
+/// 身份文件: 导出身份… sends this user's key, sealed with a passphrase
+/// typed twice, to the share sheet; 导入身份… opens 老许's file and, once
+/// confirmed, makes this phone 老许, who logs in again.
+fn identity_file(os: Os) {
+    use howl_server::Keypair;
+    use howl_ui::strings;
+    use nsh_core::JsonValue;
+    use nsh_testing::DialogAnswer;
+    let dirs = tempfile::tempdir().unwrap();
+    let (link, _) = server("杭州");
+    let peer_dir = dirs.path().join("老许");
+    let peer = Peer::join(&peer_dir, &link, "老许", 0, false);
+    let me = dirs.path().join("me");
+    let mut app = enter(os, &me, &link);
+    let shows = |a: &Headless, line: howl_ui::language::Word| a.screen().shows(line.get());
+    let on_disk = |dir: &std::path::Path| {
+        let private = std::fs::read(dir.join(howl_client::IDENTITY_FILE)).unwrap();
+        *Keypair::from_private(private.try_into().unwrap()).public()
+    };
+    let mine = on_disk(&me);
+    open_setting(&mut app, "me-identity");
+    assert!(shows(&app, strings::ONE_DEVICE_ONLINE));
+
+    let shared = JsonValue::from_iter([("action", JsonValue::from("shared"))]);
+    app.call_fake(SHARE, "answer", &[shared]).unwrap();
+    app.tap("id:export-identity");
+    app.type_text("id:passphrase", "correct horse").unwrap();
+    app.type_text("id:passphrase-again", "correct hors")
+        .unwrap();
+    app.tap("id:export");
+    until(&mut app, "the passphrases differ", |a| {
+        shows(a, strings::PASSPHRASE_MISMATCH)
+    });
+    app.type_text("id:passphrase-again", "e").unwrap();
+    app.tap("id:export");
+    until(&mut app, "exported", |a| {
+        shows(a, strings::IDENTITY_EXPORTED)
+    });
+    let files = shared_files(&mut app);
+    assert_eq!(files.len(), 1, "{os:?}: {files:?}");
+    assert!(files[0].ends_with(".howlid"), "{files:?}");
+
+    let file = Keypair::from_private(
+        std::fs::read(peer_dir.join(howl_client::IDENTITY_FILE))
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    )
+    .export(b"other passphrase");
+    app.answer_picks_myself();
+    app.answer_dialogs_myself();
+    app.tap("id:import-identity");
+    until(&mut app, "the file picker", |a| a.pending_pick().is_some());
+    let data = nsh_core::ImageData::from(file);
+    let picked = nsh_core::picker::PickedFile::new("x.howlid", "application/octet-stream", data);
+    app.answer_pick(vec![picked]).unwrap();
+    app.type_text("id:passphrase", "other passphrase").unwrap();
+    app.tap("id:import");
+    until(&mut app, "the question", |a| a.pending_dialog().is_some());
+    assert_eq!(on_disk(&me), mine, "nothing changes before the answer");
+    let replace = DialogAnswer::Press(strings::REPLACE_IDENTITY.get().into());
+    app.answer_dialog(replace).unwrap();
+    until(&mut app, "imported", |a| {
+        shows(a, strings::IDENTITY_IMPORTED)
+    });
+    assert_eq!(on_disk(&me), on_disk(&peer_dir), "{os:?}");
+    drop(peer);
 }
 
 /// 试音 beside the meter: off in a call, with why under the group; out
