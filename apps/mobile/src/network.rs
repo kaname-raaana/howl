@@ -275,9 +275,7 @@ fn stats(trend: Memo<LinkTrend>) -> impl IntoElement {
                 .flex_1()
                 .gap(px(SPACE_2))
                 .when(i > 0, |v| {
-                    v.pl(px(SPACE_7))
-                        .border_l(px(l.hairline_strong))
-                        .border_color(move || colors().line)
+                    v.relative().pl(px(SPACE_7)).child(rule().h_full())
                 })
                 .role(AccessibilityRole::Text)
                 .label(move || {
@@ -310,17 +308,31 @@ fn stats(trend: Memo<LinkTrend>) -> impl IntoElement {
         }))
 }
 
+/// A line one hairline thick at the top left of its parent; the caller
+/// sets its length. On iOS a one-sided border (`border_t`, `border_l`)
+/// also draws along the view's bottom edge, so the rules are views.
+fn rule() -> View {
+    view()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .min_w(px(PHONE.hairline_strong))
+        .min_h(px(PHONE.hairline_strong))
+        .bg(move || colors().line)
+        .accessibility_elements_hidden(true)
+}
+
 /// 服务器 and the address this device reaches it at.
 fn footer(server: Memo<Option<Server>>) -> impl IntoElement {
     let l = &PHONE;
     let address = move || server.with(|s| s.as_ref().map(|s| s.addr.clone()).unwrap_or_default());
     view()
+        .relative()
         .flex_row()
         .justify_between()
         .gap(px(SPACE_6))
         .pt(px(SPACE_6))
-        .border_t(px(l.hairline_strong))
-        .border_color(move || colors().line)
+        .child(rule().w_full())
         .role(AccessibilityRole::Text)
         .label(move || strings::spoken(&[strings::LINK_SERVER.get(), &address()]))
         .child(
