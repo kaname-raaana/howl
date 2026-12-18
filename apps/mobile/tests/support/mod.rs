@@ -152,6 +152,45 @@ pub fn staffed_server(people: usize) -> (String, Vec<String>) {
     (link(admin), members.into_iter().map(link).collect())
 }
 
+/// A server whose operator registered the extension `name`, which no
+/// admin approved and whose program never connected, and the link of one
+/// member to it. No one named it.
+#[allow(dead_code)]
+pub fn extension_server(name: &str) -> String {
+    let name = name.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let channels = CHANNELS.iter().map(|c| c.to_string()).collect();
+            let mut server = howl_server::Server::bind(
+                "127.0.0.1:0",
+                Keypair::generate(),
+                channels,
+                ":memory:".as_ref(),
+            )
+            .await
+            .unwrap();
+            let id = *Keypair::generate().public();
+            let scopes = howl_server::Scopes::PRESENCE | howl_server::Scopes::CHAT_MENTIONS;
+            server.grant_extension(id, &name, scopes).unwrap();
+            let member = server.member_invites(1).unwrap().remove(0);
+            let key = ServerKey(server.public_key());
+            tx.send((server.local_addr().unwrap(), key, member))
+                .unwrap();
+            run_or_exit(server, std::future::pending()).await;
+        });
+    });
+    let (addr, key, member): (SocketAddr, ServerKey, Token) = rx.recv().unwrap();
+    howl_ui::invite::Invite {
+        addr: addr.to_string(),
+        key,
+        token: Some(member),
+        channel: None,
+    }
+    .link()
+}
+
 /// A server that lets anyone in by its address alone, on `addr`: a free
 /// port for `127.0.0.1:0`, or one a stopped server let go of, which may
 /// take a moment to come free. No one named it. Returns its address.

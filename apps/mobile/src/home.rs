@@ -11,7 +11,7 @@ use howl_ui::core::{Card, ChannelId, UserId};
 use howl_ui::language::Word;
 use howl_ui::live::{self, core};
 use howl_ui::motion::{self, Feedback, Highlight};
-use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_member};
+use howl_ui::scene::{self, Mark, Phase, PhaseAction, full_name, spoken_person};
 use howl_ui::theme::{PHONE, SPACE_4, colors, dimmed, weight};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{images, share, strings};
@@ -20,8 +20,8 @@ use nsh_core::prelude::*;
 
 use crate::admin::{self, Choice};
 use crate::look::{
-    admin_tag, avatar, bar_key, dot, floating, icon, ios, label, live_tag, picture, reach, square,
-    styled, voice_mark, you_tag,
+    admin_tag, avatar, bar_key, bot_tag, dot, floating, icon, ios, label, live_tag, picture, reach,
+    square, styled, voice_mark, you_tag,
 };
 use crate::parts::menu_key;
 use crate::state::{Sheet, Side, State};
@@ -608,6 +608,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             .unwrap_or_default()
     };
     let admin = move || member().is_some_and(|m| m.admin);
+    let bot = move || member().is_some_and(|m| m.bot);
     let me = move || state.live.room().is_some_and(|r| r.me == id);
     let l = &PHONE;
     let row = view()
@@ -624,12 +625,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         )))
         .row_feedback()
         .role(AccessibilityRole::Button)
-        .label(move || {
-            let who = member()
-                .map(|m| full_name(&m.name, m.suffix.as_deref(), me()))
-                .unwrap_or_default();
-            spoken_member(&who, admin(), mark())
-        })
+        .label(move || (member().map(|m| spoken_person(&m, me(), mark()))).unwrap_or_default())
         .on_press(move || {
             if untracked(me) {
                 state.show_side(Side::Me(None));
@@ -662,7 +658,8 @@ fn person(state: State, id: UserId) -> impl IntoElement {
                         .flex_shrink(1.0),
                 )
                 .child(when(me, you_tag))
-                .child(when(admin, admin_tag)),
+                .child(when(admin, admin_tag))
+                .child(when(bot, bot_tag)),
         )
         .child(when(
             move || member().is_some_and(|m| m.sharing.is_some()),
