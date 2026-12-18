@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use howl_audio::{
     Boundary, Choice, Device, DeviceError, DeviceEvent, Direction, Duplex, Media as AudioMedia,
-    devices,
+    Mic, devices,
 };
 
 use crate::view::AudioEvent;
@@ -42,7 +42,7 @@ impl DeviceHandle for Duplex {
 }
 
 pub(super) type EventCb = Box<dyn FnMut(DeviceEvent) + Send>;
-pub(super) type AudioCb = Box<dyn FnMut(&[f32], u64, &mut [f32]) + Send>;
+pub(super) type AudioCb = Box<dyn FnMut(&[f32], Mic, &mut [f32]) + Send>;
 pub(super) type Opener = Box<
     dyn FnMut(Choice, Boundary, EventCb, AudioCb) -> Result<Box<dyn DeviceHandle>, DeviceError>
         + Send,
@@ -171,14 +171,14 @@ struct CallbackGuard {
 }
 
 impl CallbackGuard {
-    fn call(&mut self, input: &[f32], epoch: u64, output: &mut [f32]) {
+    fn call(&mut self, input: &[f32], mic: Mic, output: &mut [f32]) {
         let Some((media, tap)) = &mut self.state else {
             return;
         };
         if let Some(tap) = tap {
-            tap(input, output, &mut |i, o| media.process(i, epoch, o));
+            tap(input, output, &mut |i, o| media.process(i, mic, o));
         } else {
-            media.process(input, epoch, output);
+            media.process(input, mic, output);
         }
     }
 }
@@ -343,7 +343,7 @@ fn run(control: &WorkerControl, init: WorkerInit) {
                     let _ = to.send((tag.load(Relaxed), event));
                 });
                 let callback: AudioCb =
-                    Box::new(move |input, epoch, output| guard.call(input, epoch, output));
+                    Box::new(move |input, mic, output| guard.call(input, mic, output));
                 match open(choice, boundary.clone(), on_event, callback) {
                     Ok(handle) => duplex = Some(handle),
                     Err(error) => {

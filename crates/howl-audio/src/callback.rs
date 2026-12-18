@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::*};
 use std::thread;
 
-use crate::{Boundary, Canceller};
+use crate::{Boundary, Canceller, Mic};
 use flush::Flush;
 
 /// Gate states. A period enters only from OPEN, and nothing leaves CLOSED.
@@ -18,7 +18,7 @@ const OPEN: u8 = 0;
 const IN_CALL: u8 = 1;
 const CLOSED: u8 = 2;
 
-type Callback = Box<dyn FnMut(&[f32], u64, &mut [f32]) + Send>;
+type Callback = Box<dyn FnMut(&[f32], Mic, &mut [f32]) + Send>;
 
 /// What outlives each unit: the callback, which holds the call's state, and
 /// the gate that lets one period at a time touch it, whichever unit runs it.
@@ -37,7 +37,7 @@ unsafe impl Sync for Shared {}
 impl Shared {
     pub(crate) fn new(
         boundary: Boundary,
-        callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [f32]) + Send + 'static,
     ) -> Self {
         Self {
             gate: AtomicU8::new(OPEN),
@@ -63,18 +63,19 @@ impl Shared {
     }
 }
 
-/// Who removes the speaker's echo from a unit's microphone.
+/// Who removes the speaker's echo from a unit's microphone, and so
+/// whether `Media` levels it: only the platform's voice processing may
+/// level it already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Echo {
     /// The platform's voice processing, before the samples reach the
-    /// callback.
+    /// callback. `levels`: it has automatic gain control too.
     #[allow(dead_code, reason = "Windows opens units with Software or Off")]
-    Platform,
+    Platform { levels: bool },
     /// A `Canceller` of the unit's own, between the microphone and the
     /// callback, fed what the callback plays.
     Software,
     /// Nothing: the owner turned echo cancellation off.
-    #[allow(dead_code, reason = "macOS and iOS bypass VPIO instead")]
     Off,
 }
 
@@ -93,6 +94,7 @@ struct Capture {
     canceller: Option<Box<Canceller>>,
     /// The capture boundary's epoch at the last period.
     epoch: u64,
+    leveled: bool,
 }
 
 // SAFETY: a period touches `capture` only inside the gate of `shared`.
@@ -110,6 +112,7 @@ impl Feed {
                 input: vec![0.0; frames].into(),
                 canceller,
                 epoch: shared.boundary.epoch(),
+                leveled: echo == Echo::Platform { levels: true },
             }),
         }
     }
@@ -134,6 +137,7 @@ impl Feed {
             input,
             canceller,
             epoch: last,
+            leveled,
         } = capture;
         if let (Some(input), Some(callback)) = (input.get_mut(..output.len()), callback) {
             // After a panic, the callback's state or the microphone may be
@@ -155,7 +159,11 @@ impl Feed {
                     }
                     canceller.capture(input);
                 }
-                callback(input, epoch, output);
+                let mic = Mic {
+                    epoch,
+                    leveled: *leveled,
+                };
+                callback(input, mic, output);
                 if let Some(canceller) = canceller {
                     canceller.render(output);
                 }
@@ -251,11 +259,11 @@ mod tests {
 
     const FRAMES: usize = 4;
 
-    fn feed(callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static) -> Feed {
+    fn feed(callback: impl FnMut(&[f32], Mic, &mut [f32]) + Send + 'static) -> Feed {
         Feed::new(
             &Arc::new(Shared::new(Boundary::default(), callback)),
             FRAMES,
-            Echo::Platform,
+            Echo::Platform { levels: true },
         )
     }
 
@@ -322,7 +330,7 @@ mod tests {
             }
             fed += len;
         }
-        for echo in [Echo::Platform, Echo::Off] {
+        for echo in [Echo::Platform { levels: true }, Echo::Off] {
             let (input, _) = echo_run(echo, None);
             assert_eq!(input.len(), fed, "{echo:?}");
             assert_eq!(input, mic[..fed], "{echo:?}");
@@ -487,8 +495,8 @@ mod tests {
         let boundary = Boundary::default();
         let shared = Arc::new(Shared::new(boundary.clone(), |_, _, _| {}));
         let before = boundary.epoch();
-        let _first = Feed::new(&shared, FRAMES, Echo::Platform);
-        let second = Feed::new(&shared, FRAMES, Echo::Platform);
+        let _first = Feed::new(&shared, FRAMES, Echo::Off);
+        let second = Feed::new(&shared, FRAMES, Echo::Off);
         assert_eq!(boundary.epoch(), before + 2);
         // Each period's read gets the epoch as it is then.
         boundary.cross();
@@ -498,6 +506,25 @@ mod tests {
             true
         });
         assert_eq!(seen, Some(before + 3));
+    }
+
+    /// Media levels every microphone but one whose platform levels it.
+    #[test]
+    fn only_a_platform_that_levels_the_microphone_says_so() {
+        for (echo, leveled) in [
+            (Echo::Platform { levels: true }, true),
+            (Echo::Platform { levels: false }, false),
+            (Echo::Software, false),
+            (Echo::Off, false),
+        ] {
+            let heard = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::clone(&heard);
+            let shared = Arc::new(Shared::new(Boundary::default(), move |_, mic: Mic, _| {
+                seen.store(1 + usize::from(mic.leveled), SeqCst);
+            }));
+            Feed::new(&shared, FRAMES, echo).run(&mut [0.0; FRAMES], |_, _| true);
+            assert_eq!(heard.load(SeqCst), 1 + usize::from(leveled), "{echo:?}");
+        }
     }
 
     /// The system may keep a unit it failed to dispose of, and the unit
