@@ -455,6 +455,9 @@ pub struct ServerMenu {
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
+    /// 断开连接: end the link and its call, and keep the server saved:
+    /// while it connects, is online or retries.
+    pub disconnect: bool,
 }
 
 pub fn server_menu(server: Option<&Server>) -> ServerMenu {
@@ -471,6 +474,7 @@ pub fn server_menu(server: Option<&Server>) -> ServerMenu {
         server_settings: admin,
         members: online && !admin,
         remove: true,
+        disconnect: Phase::of(Some(server)).call_state().is_some(),
     }
 }
 
@@ -772,9 +776,12 @@ pub fn viewed(room: &Room) -> Option<ChannelId> {
 
 /// Whether a message may go to `channel`, the one whose chat shows: any
 /// channel of the room, in voice or out of it. A server that knows no
-/// voice apart from being online takes one only where it holds the user.
+/// voice apart from being online takes one only where it holds the user,
+/// with no move of theirs on its way: it puts the message there.
 pub fn can_post(room: &Room, channel: ChannelId) -> bool {
-    room.channel(channel).is_some() && (room.presence || destination(room) == Some(channel))
+    let held = me(room).is_some_and(|m| m.channel == channel);
+    room.channel(channel).is_some()
+        && (room.presence || (held && destination(room) == Some(channel)))
 }
 
 /// The name of `destination`.
@@ -1222,17 +1229,23 @@ pub fn needs_user(server: &Server) -> bool {
     )
 }
 
-/// The call the dock and the call bar show, from the first try until 离开
-/// or a refusal: on the server the microphone goes to, whatever server
-/// the window shows. Another server this user is on, as one the core
-/// reconnects at start, holds no call until 加入 brings it there: the
-/// microphone goes only where the user took it.
+/// The call the dock and the call bar show, from the first try until 离开,
+/// 离开语音 or a refusal: on the server the microphone goes to, whatever
+/// server the window shows. Another server this user is on, as one the
+/// core reconnects at start, holds no call until 加入 brings it there: the
+/// microphone goes only where the user took it. Out of voice the core
+/// closes the microphone, so no call shows until 加入语音.
 pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'a Server> {
     let active = settings?.active?;
     servers
         .iter()
         .find(|s| s.key == active)
         .filter(|s| Phase::of(Some(s)).call_state().is_some())
+        .filter(|s| {
+            s.room
+                .as_ref()
+                .is_none_or(|r| me(r).is_none_or(|m| m.in_voice))
+        })
 }
 
 /// The title over the channel column: the shown server's label, which
@@ -2035,6 +2048,9 @@ mod tests {
         r.presence = false;
         assert!(!can_post(&r, ChannelId(2)));
         assert!(can_post(&r, ChannelId(1)));
+        r.going = Some(ChannelId(2));
+        assert!(!can_post(&r, ChannelId(2)), "the move has not landed");
+        assert!(!can_post(&r, ChannelId(1)), "the server will move them");
     }
 
     /// 离开语音 shows in voice on a server that knows it, 加入语音 out of
@@ -3143,6 +3159,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 remove: false,
+                disconnect: false,
             }
         );
         let mut ann = member(1, 1);
@@ -3164,6 +3181,7 @@ mod tests {
                 server_settings: true,
                 members: false,
                 remove: true,
+                disconnect: true,
             }
         );
         // Retrying with a dimmed room disables every online/admin server
@@ -3178,6 +3196,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 remove: true,
+                disconnect: true,
             }
         );
         let mut plain_bob = bob.clone();
@@ -3192,11 +3211,13 @@ mod tests {
                 server_settings: false,
                 members: true,
                 remove: true,
+                disconnect: true,
             }
         );
         let off_closed = server(Status::Off, None);
         assert!(!server_menu(Some(&off_closed)).copy_invite);
         assert!(server_menu(Some(&off_closed)).remove);
+        assert!(!server_menu(Some(&off_closed)).disconnect, "no link to end");
         let version = closed_member.room.as_ref().unwrap().version;
         assert_eq!(
             server_version(Some(&closed_member)),

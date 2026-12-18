@@ -1626,8 +1626,8 @@ mod tests {
     }
 
     /// The call bar follows the microphone's server alone, while it
-    /// connects, is online or retries: a server in view, joined or on its
-    /// way, holds no call until 加入.
+    /// connects, is online or retries, in its voice: a server in view,
+    /// joined or on its way, holds no call until 加入.
     #[test]
     fn the_call_is_the_microphones_server_whatever_is_in_view() {
         with_live(|live, _app| {
@@ -1645,6 +1645,10 @@ mod tests {
             live.picked.set(Some(B));
             live.settings.set(Some(active(A)));
             assert_eq!(call(), Some(A), "B in view, the call A's");
+            let mut out = online(A);
+            out.room.as_mut().unwrap().members[0].in_voice = false;
+            live.servers.set(vec![out]);
+            assert_eq!(call(), None, "out of voice, the microphone goes nowhere");
             live.servers
                 .set(vec![fixture::server(A, Status::Off, None)]);
             assert_eq!(call(), None, "a server off has no call");
