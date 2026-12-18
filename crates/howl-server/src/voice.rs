@@ -819,7 +819,7 @@ mod tests {
             ..place(true)
         };
         relay.update(ToVoice::Place(a.setup.id, side));
-        assert!(relay.listeners.get(&ChannelId(2)).is_none());
+        assert!(!relay.listeners.contains_key(&ChannelId(2)));
 
         relay.update(ToVoice::Place(a.setup.id, place(true)));
         relay.update(ToVoice::Place(a.setup.id, place(false)));

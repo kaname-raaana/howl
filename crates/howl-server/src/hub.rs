@@ -2663,7 +2663,7 @@ mod tests {
         assert!(ann.received().is_empty(), "a session starts so");
         hub.act(ann.id, 1, set(Availability::Busy, Some("在开会")));
         let busy = news(Availability::Busy, Some("在开会"));
-        assert_eq!(ann.received(), [busy.clone()]);
+        assert_eq!(ann.received(), std::slice::from_ref(&busy));
         assert_eq!(bob.received(), [busy]);
         hub.act(ann.id, 1, set(Availability::Busy, Some("在开会")));
         assert!(ann.received().is_empty());
