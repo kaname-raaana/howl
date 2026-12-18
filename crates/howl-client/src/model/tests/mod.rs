@@ -130,7 +130,7 @@ struct T {
 
 impl T {
     fn new() -> Self {
-        Self::with(Store::open(":memory:".as_ref()).unwrap())
+        Self::with(Store::open(":memory:".as_ref(), ME).unwrap())
     }
 
     fn with(store: Store) -> Self {
@@ -139,7 +139,7 @@ impl T {
 
     /// The model of a device that is `me`, as a start after an import.
     fn with_me(store: Store, me: UserId) -> Self {
-        let mut m = Model::new(me, store.load().unwrap(), Cache::empty("/images".into()));
+        let mut m = Model::new(me, store.load(me).unwrap(), Cache::empty("/images".into()));
         // This user's shares take 1, 2 and on.
         m.shares.number_from(ShareId(1));
         let mut t = Self {
@@ -469,7 +469,7 @@ fn read(key: ServerKey, channel: ChannelId, seq: u64) -> Out {
 impl T {
     /// The lines kept for `key`, as the next start reads them.
     fn kept(&mut self, key: ServerKey) -> Vec<(String, Delivery)> {
-        let lines = self.store.load().unwrap().lines.into_iter();
+        let lines = self.store.load(ME).unwrap().lines.into_iter();
         (lines.filter(|(server, ..)| *server == key))
             .map(|(_, _, l)| (l.text, l.delivery))
             .collect()

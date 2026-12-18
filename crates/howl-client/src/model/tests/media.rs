@@ -314,7 +314,7 @@ fn audio_settings_and_device_events_update_model_and_persist() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     assert!(t.settings().denoise);
     assert!(t.settings().echo_cancel);
     assert_eq!(t.settings().input_device, None);
@@ -439,8 +439,8 @@ fn audio_settings_and_device_events_update_model_and_persist() {
 
     // Reload: saved choice, denoise and echo cancellation come back, but
     // Duplex stays closed until online.
-    let store = Store::open(&path).unwrap();
-    let kept = store.load().unwrap();
+    let store = Store::open(&path, ME).unwrap();
+    let kept = store.load(ME).unwrap();
     assert!(!kept.prefs.echo_cancel);
     let mut m = Model::new(ME, kept, Cache::empty("/images".into()));
     let out = m.take_out();
@@ -457,7 +457,7 @@ fn audio_settings_and_device_events_update_model_and_persist() {
 fn the_threshold_persists_and_a_meter_shows_the_level_out_of_a_call() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     assert_eq!(t.settings().threshold, Threshold::Auto);
     let at = |db| Threshold::Level(db);
     assert_eq!(
@@ -498,8 +498,8 @@ fn the_threshold_persists_and_a_meter_shows_the_level_out_of_a_call() {
     assert_eq!(t.m.updates(), []);
     drop(t);
 
-    let store = Store::open(&path).unwrap();
-    let mut m = Model::new(ME, store.load().unwrap(), Cache::empty("/images".into()));
+    let store = Store::open(&path, ME).unwrap();
+    let mut m = Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into()));
     assert!(m.take_out().contains(&Out::Threshold(at(-30))));
     assert!(
         m.updates()
