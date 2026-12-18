@@ -36,12 +36,14 @@ impl Mark {
     /// `me` is this user's own state and the server `m` is on, when `m` is
     /// this user: the server's copy lags until it echoes. The microphone
     /// reaches at most the one server the core names, so on any other this
-    /// user is muted.
+    /// user is muted. Out of voice no one talks or hears there: no mark.
     pub fn of(m: &Member, me: Option<(&Settings, ServerKey)>) -> Mark {
         let (muted, sound_off) = me.map_or((m.muted, m.deafened), |(s, server)| {
             (s.talking_to != Some(server), s.sound_off)
         });
-        if m.silenced {
+        if !m.in_voice {
+            Mark::None
+        } else if m.silenced {
             Mark::Silenced
         } else if sound_off {
             Mark::SoundOff
@@ -455,9 +457,9 @@ pub struct ServerMenu {
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
-    /// 断开连接, which `Core::leave` does: while the server is connected
-    /// or on its way. Out of voice no call bar holds 离开, so the menu
-    /// does.
+    /// 断开连接, which `Core::leave` does: end the link and its call, and
+    /// keep the server saved, while it connects, is online or retries. Out
+    /// of voice no call bar holds 离开, so the menu does.
     pub disconnect: bool,
 }
 
@@ -786,9 +788,12 @@ pub fn viewed(room: &Room) -> Option<ChannelId> {
 
 /// Whether a message may go to `channel`, the one whose chat shows: any
 /// channel of the room, in voice or out of it. A server that knows no
-/// voice apart from being online takes one only where it holds the user.
+/// voice apart from being online takes one only where it holds the user,
+/// with no move of theirs on its way: it puts the message there.
 pub fn can_post(room: &Room, channel: ChannelId) -> bool {
-    room.channel(channel).is_some() && (room.presence || destination(room) == Some(channel))
+    let held = me(room).is_some_and(|m| m.channel == channel);
+    room.channel(channel).is_some()
+        && (room.presence || (held && destination(room) == Some(channel)))
 }
 
 /// The name of `destination`.
@@ -1236,17 +1241,23 @@ pub fn needs_user(server: &Server) -> bool {
     )
 }
 
-/// The call the dock and the call bar show, from the first try until 离开
-/// or a refusal: on the server the microphone goes to, whatever server
-/// the window shows. Another server this user is on, as one the core
-/// reconnects at start, holds no call until 加入 brings it there: the
-/// microphone goes only where the user took it.
+/// The call the dock and the call bar show, from the first try until 离开,
+/// 离开语音 or a refusal: on the server the microphone goes to, whatever
+/// server the window shows. Another server this user is on, as one the
+/// core reconnects at start, holds no call until 加入 brings it there: the
+/// microphone goes only where the user took it. Out of voice the core
+/// closes the microphone, so no call shows until 加入语音.
 pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'a Server> {
     let active = settings?.active?;
     servers
         .iter()
         .find(|s| s.key == active)
         .filter(|s| Phase::of(Some(s)).call_state().is_some())
+        .filter(|s| {
+            s.room
+                .as_ref()
+                .is_none_or(|r| me(r).is_none_or(|m| m.in_voice))
+        })
 }
 
 /// The title over the channel column: the shown server's label, which
@@ -1837,6 +1848,10 @@ mod tests {
         };
         let here = Some((&settings, ServerKey([1; 32])));
         assert_eq!(Mark::of(&m, here), Mark::Silenced);
+        // Out of voice there is no voice to mark.
+        m.in_voice = false;
+        assert_eq!(Mark::of(&m, here), Mark::None);
+        assert_eq!(Mark::of(&m, None), Mark::None);
         assert_eq!(
             spoken_member("m1", false, Mark::Silenced),
             "m1，已被管理员禁麦"
@@ -2049,6 +2064,9 @@ mod tests {
         r.presence = false;
         assert!(!can_post(&r, ChannelId(2)));
         assert!(can_post(&r, ChannelId(1)));
+        r.going = Some(ChannelId(2));
+        assert!(!can_post(&r, ChannelId(2)), "the move has not landed");
+        assert!(!can_post(&r, ChannelId(1)), "the server will move them");
     }
 
     /// 离开语音 and 查看消息 show in voice on a server that knows it, 加入语音
@@ -3221,7 +3239,7 @@ mod tests {
         let off_closed = server(Status::Off, None);
         assert!(!server_menu(Some(&off_closed)).copy_invite);
         assert!(server_menu(Some(&off_closed)).remove);
-        assert!(!server_menu(Some(&off_closed)).disconnect, "off already");
+        assert!(!server_menu(Some(&off_closed)).disconnect, "no link to end");
         let connecting = server(Status::Connecting { attempt: 0 }, None);
         assert!(server_menu(Some(&connecting)).disconnect, "on its way");
         let version = closed_member.room.as_ref().unwrap().version;

@@ -9,7 +9,7 @@ use howl_ui::icons;
 use howl_ui::images::Face;
 use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, Mark};
+use howl_ui::scene::{self, Dot, Mark};
 use howl_ui::theme::{self, PHONE, Palette, box_shadow, colors, shadows};
 use nsh_core::element::StyleRefinement;
 use nsh_core::element::{Image, ImageSrc};
@@ -207,15 +207,19 @@ pub fn picture(path: impl Fn() -> Option<PathBuf> + 'static) -> Image {
 
 /// An avatar: the picture once it is here, else the initial on the
 /// person's color, with the speaking ring around it, apart from it by a
-/// gap the background shows through.
+/// gap the background shows through, and the status dot at its bottom
+/// right while `dot` gives one.
 pub fn avatar(
     face: impl Fn() -> Face + 'static,
     size: f32,
     speaking: impl Fn() -> bool + 'static,
+    dot: impl Fn() -> Option<Dot> + 'static,
 ) -> impl IntoElement {
     let face = computed(face);
     let speaking = computed(speaking);
+    let dot = computed(dot);
     let pictured = move || face.with(|f| f.picture.is_some());
+    let (width, ring) = theme::status_dot(size);
     view()
         .relative()
         .flex_none()
@@ -263,6 +267,24 @@ pub fn avatar(
                 .duration(|| motion::duration(theme::DURATION_FAST))
                 .ease_out(),
         )
+        .child(when(
+            move || dot.get().is_some(),
+            move || {
+                // The ring takes the page's color: it parts the dot from
+                // the face, as the speaking ring's gap does.
+                view()
+                    .absolute()
+                    .right(px(-ring))
+                    .bottom(px(-ring))
+                    .w(px(theme::ringed(width, ring)))
+                    .h(px(theme::ringed(width, ring)))
+                    .rounded_full()
+                    .border(px(ring))
+                    .border_color(move || colors().surface_window)
+                    .bg(move || dot.get().map_or(colors().clear, |d| d.color(&colors())))
+                    .test_id("status-dot")
+            },
+        ))
 }
 
 /// A server's or a channel's mark: its picture, else its initial on its

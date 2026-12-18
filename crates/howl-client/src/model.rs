@@ -554,7 +554,10 @@ impl Model {
                 };
                 let going = e.going();
                 e.messages.view(channel, going, e.room.as_ref());
+                // The room carries `viewing`: the apps decide by it what
+                // a page shows and where a message goes.
                 self.fx.chat_changed(server);
+                self.fx.server_changed();
             }
             Action::ReadStart { server, share } => {
                 let Some(e) = entry(&mut self.servers, server) else {

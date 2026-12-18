@@ -16,14 +16,14 @@ pub use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, Availability, Ban, BanTarget,
     CanShare, Channel, ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery, Denied,
     DeviceKind, DeviceName, Failure, FileState, Hash, ImageError, Img, ImgState, Invite,
-    LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_PIXELS, MIN_DB,
-    Media, Member, MemberInfo, Message, MessageFile, MessageImage, MicLevel, NotSent, Notice,
-    NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room, STATS_HISTORY, Sample,
-    SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps, ShareId, ShareKind,
-    ShareLayer, ShareProblem, ShareQuality, ShareSource, ShareStats, Sharing, Source, Status,
-    Still, Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId, VERSION,
-    Version, Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats, config_dir,
-    now_ms,
+    LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
+    MAX_PIXELS, MIN_DB, Media, Member, MemberInfo, Message, MessageFile, MessageImage, MicLevel,
+    NotSent, Notice, NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room,
+    STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps,
+    ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality, ShareSource, ShareStats, Sharing,
+    Source, Status, Still, Talk, Threshold, Token, Transmit, Transport, Unfetched, Update, UserId,
+    VERSION, Version, Video, VoiceQuality, Volume, WatchLayers, WatchStats, WatcherStats,
+    config_dir, now_ms,
 };
 use tokio::sync::{mpsc, oneshot};
 

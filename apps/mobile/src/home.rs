@@ -1,11 +1,12 @@
 //! The root page: the server rail on the left, and beside it the card of
 //! the server in view. The card's bar holds the server's name, whose menu
 //! has the server's own items, and the invite key; under it the channel
-//! tree with the people in each channel. A tap on a channel joins it and
-//! opens its room page; a tap on a person opens their volume, a long
-//! press an admin's menu, and a tap on the LIVE tag of a person who
-//! shares watches them. Without a room it says why, with the one thing
-//! to do.
+//! tree with the people in each channel's voice, then those out of voice.
+//! A tap on a channel joins it and opens its room page, or out of voice
+//! opens its chat; in voice a long press offers 查看消息. A tap on a person
+//! opens their volume, a long press an admin's menu, and a tap on the
+//! LIVE tag of a person who shares watches them. Without a room it says
+//! why, with the one thing to do.
 
 use howl_ui::core::{Card, ChannelId, UserId};
 use howl_ui::language::Word;
@@ -97,7 +98,8 @@ fn server_menu(state: State) -> impl IntoElement {
     let name = move || state.live.server().map(|s| s.label).unwrap_or_default();
     let items = move || {
         let own = admin::choices(state.live.server().as_ref());
-        let (remove, rest): (Vec<_>, Vec<_>) = own.into_iter().partition(|c| *c == Choice::Remove);
+        let (remove, rest): (Vec<_>, Vec<_>) =
+            (own.into_iter()).partition(|c| matches!(c, Choice::Disconnect | Choice::Remove));
         let version = scene::server_version(state.live.server().as_ref())
             .map(|v| nsh_base::MenuButtonItem::new("version", v).disabled(true));
         let sections: [Vec<_>; 3] = [
@@ -272,8 +274,11 @@ fn list(state: State) -> impl IntoElement {
             move || view().flex_1().child(notice(state)),
         ))
         .child(when(shows_room, move || {
-            let current =
-                Highlight::track(move || state.live.room().and_then(|r| scene::destination(&r)));
+            // Out of voice this user is in no channel.
+            let current = Highlight::track(move || {
+                let room = state.live.room().filter(scene::in_voice)?;
+                scene::destination(&room)
+            });
             scroll().flex_1().child(
                 view()
                     .pt(px(l.tree_top))
@@ -310,10 +315,74 @@ fn list(state: State) -> impl IntoElement {
                                 channels,
                                 |c| *c,
                                 move |c, _| channel(state, c.get_untracked(), current),
-                            )),
+                            ))
+                            .child(out_of_voice(state)),
                     ),
             )
         }))
+}
+
+/// The last group of the tree: the people online on the server who are in
+/// no voice, under 不在语音, as a channel lists its people.
+fn out_of_voice(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let people = move || {
+        (state.live.room())
+            .map(|r| {
+                scene::out_of_voice(&r)
+                    .into_iter()
+                    .map(|m| m.id)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let count = move || people().len().to_string();
+    when(
+        move || !people().is_empty(),
+        move || {
+            view()
+                .test_id("not-in-voice")
+                .child(
+                    view()
+                        .h(px(styled(l.row, l.material_row)))
+                        .pl(px(l.channel_row_x))
+                        .pr(px(l.channel_row_x))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(l.icon_text))
+                        .role(AccessibilityRole::Header)
+                        .label(move || strings::spoken(&[strings::NOT_IN_VOICE.get(), &count()]))
+                        .child(
+                            view()
+                                .w(px(l.icon_row))
+                                .h(px(l.icon_row))
+                                .items_center()
+                                .justify_center()
+                                .text_color(move || colors().text_tertiary)
+                                .child(icon("headphones-off", l.icon_row)),
+                        )
+                        .child(
+                            label(strings::NOT_IN_VOICE, l.row_title)
+                                .font_weight(weight(l.medium))
+                                .text_color(move || colors().text_tertiary)
+                                .truncate()
+                                .flex_1()
+                                .accessibility_elements_hidden(true),
+                        )
+                        .child(
+                            label(count, l.footnote)
+                                .tabular_nums()
+                                .text_color(move || colors().text_tertiary)
+                                .accessibility_elements_hidden(true),
+                        ),
+                )
+                .child(each(
+                    people,
+                    |u| *u,
+                    move |u, _| person(state, u.get_untracked()),
+                ))
+        },
+    )
 }
 
 /// What the card says while the server in view has no working room: a
@@ -470,6 +539,18 @@ fn guide() -> impl IntoElement {
         .accessibility_elements_hidden(true)
 }
 
+/// What a long press on channel `id` offers: 查看消息, in voice, for a
+/// channel other than this user's, where a message may go.
+fn channel_items(state: State, id: ChannelId) -> Vec<nsh_base::MenuButtonItem> {
+    let Some(room) = state.live.room() else {
+        return Vec::new();
+    };
+    let elsewhere = scene::destination(&room) != Some(id);
+    let peek = scene::in_voice(&room) && elsewhere && scene::can_post(&room, id);
+    let view = nsh_base::MenuButtonItem::new("view-messages", strings::VIEW_CHAT.get());
+    peek.then_some(view).into_iter().collect()
+}
+
 fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl IntoElement {
     let channel = move || {
         let room = state.live.server().and_then(|s| s.room)?;
@@ -500,93 +581,104 @@ fn channel(state: State, id: ChannelId, current: Highlight<ChannelId>) -> impl I
     };
     let pictured = move || face().picture.is_some();
     let l = &PHONE;
-    view()
+    let items = move || channel_items(state, id);
+    let row = view()
+        .relative()
+        .h(px(styled(l.row, l.material_row)))
+        .pl(px(l.channel_row_x))
+        .pr(px(l.channel_row_x))
+        .flex_row()
+        .items_center()
+        .gap(px(l.icon_text))
+        .rounded(px(styled(
+            l.channel_row_radius,
+            l.material_channel_row_radius,
+        )))
+        .overflow_hidden()
+        .map(move |v| current.row(v, id))
+        .row_feedback()
+        .disabled(move || !can_join())
+        .role(AccessibilityRole::Button)
+        .label(move || {
+            let mut parts = vec![name()];
+            if unread() {
+                parts.push(strings::NEW_MESSAGES.get().to_owned());
+            }
+            strings::spoken(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: mine(),
+            disabled: !can_join(),
+            ..AccessibilityState::default()
+        })
+        .on_press(move || state.open_channel(id))
         .child(
             view()
-                .relative()
-                .h(px(styled(l.row, l.material_row)))
-                .pl(px(l.channel_row_x))
-                .pr(px(l.channel_row_x))
-                .flex_row()
+                .w(px(l.icon_row))
+                .h(px(l.icon_row))
                 .items_center()
-                .gap(px(l.icon_text))
-                .rounded(px(styled(
-                    l.channel_row_radius,
-                    l.material_channel_row_radius,
-                )))
-                .overflow_hidden()
-                .map(move |v| current.row(v, id))
-                .row_feedback()
-                .disabled(move || !can_join())
-                .role(AccessibilityRole::Button)
-                .label(move || {
-                    let mut parts = vec![name()];
-                    if unread() {
-                        parts.push(strings::NEW_MESSAGES.get().to_owned());
+                .justify_center()
+                .text_color(move || {
+                    if mine() {
+                        colors().accent
+                    } else if occupied() {
+                        colors().text_secondary
+                    } else {
+                        colors().text_tertiary
                     }
-                    strings::spoken(&parts.iter().map(String::as_str).collect::<Vec<_>>())
                 })
-                .accessibility_state(move || AccessibilityState {
-                    selected: mine(),
-                    disabled: !can_join(),
-                    ..AccessibilityState::default()
+                .child(
+                    when(pictured, move || {
+                        view()
+                            .w(px(l.icon_row))
+                            .h(px(l.icon_row))
+                            .rounded(px(l.radius_tag))
+                            .overflow_hidden()
+                            .child(picture(move || face().picture))
+                    })
+                    .otherwise(move || icon("speaker-wave", l.icon_row)),
+                ),
+        )
+        .child(
+            label(name, l.row_title)
+                .style_with(move |s| {
+                    s.font_weight(weight(if mine() {
+                        l.bold
+                    } else if occupied() {
+                        l.semibold
+                    } else {
+                        l.medium
+                    }))
+                    .text_color(if mine() || occupied() {
+                        colors().text_primary
+                    } else {
+                        colors().text_tertiary
+                    })
                 })
-                .on_press(move || state.open_channel(id))
-                .child(
-                    view()
-                        .w(px(l.icon_row))
-                        .h(px(l.icon_row))
-                        .items_center()
-                        .justify_center()
-                        .text_color(move || {
-                            if mine() {
-                                colors().accent
-                            } else if occupied() {
-                                colors().text_secondary
-                            } else {
-                                colors().text_tertiary
-                            }
-                        })
-                        .child(
-                            when(pictured, move || {
-                                view()
-                                    .w(px(l.icon_row))
-                                    .h(px(l.icon_row))
-                                    .rounded(px(l.radius_tag))
-                                    .overflow_hidden()
-                                    .child(picture(move || face().picture))
-                            })
-                            .otherwise(move || icon("speaker-wave", l.icon_row)),
-                        ),
-                )
-                .child(
-                    label(name, l.row_title)
-                        .style_with(move |s| {
-                            s.font_weight(weight(if mine() {
-                                l.bold
-                            } else if occupied() {
-                                l.semibold
-                            } else {
-                                l.medium
-                            }))
-                            .text_color(if mine() || occupied() {
-                                colors().text_primary
-                            } else {
-                                colors().text_tertiary
-                            })
-                        })
-                        .truncate()
-                        .flex_1(),
-                )
-                .child(when(occupied, move || {
-                    label(move || people().len().to_string(), l.footnote)
-                        .tabular_nums()
-                        .text_color(move || colors().text_tertiary)
-                        .accessibility_elements_hidden(true)
-                }))
-                .child(when(unread, move || {
-                    dot(l.unread_dot).test_id("channel-unread")
-                })),
+                .truncate()
+                .flex_1(),
+        )
+        .child(when(occupied, move || {
+            label(move || people().len().to_string(), l.footnote)
+                .tabular_nums()
+                .text_color(move || colors().text_tertiary)
+                .accessibility_elements_hidden(true)
+        }))
+        .child(when(unread, move || {
+            dot(l.unread_dot).test_id("channel-unread")
+        }));
+    view()
+        .child(
+            nsh_base::context_menu()
+                .items(items)
+                .disabled(move || items().is_empty())
+                .title(move || Some(SharedString::from(name())))
+                .on_select(move |choice: &SharedString| {
+                    if &**choice == "view-messages" && !untracked(items).is_empty() {
+                        state.view_messages(id);
+                    }
+                })
+                .trigger(row),
         )
         .child(each(
             people,
@@ -609,6 +701,7 @@ fn person(state: State, id: UserId) -> impl IntoElement {
     };
     let admin = move || member().is_some_and(|m| m.admin);
     let me = move || state.live.room().is_some_and(|r| r.me == id);
+    let status = move || member().as_ref().and_then(scene::status_dot);
     let l = &PHONE;
     let row = view()
         .relative()
@@ -628,7 +721,11 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             let who = member()
                 .map(|m| full_name(&m.name, m.suffix.as_deref(), me()))
                 .unwrap_or_default();
-            spoken_member(&who, admin(), mark())
+            let said = spoken_member(&who, admin(), mark());
+            match status() {
+                Some(dot) => strings::spoken(&[&said, dot.word().get()]),
+                None => said,
+            }
         })
         .on_press(move || {
             if untracked(me) {
@@ -638,7 +735,12 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             }
         })
         .child(guide())
-        .child(avatar(move || state.face(id), l.avatar_tree, speaking))
+        .child(avatar(
+            move || state.face(id),
+            l.avatar_tree,
+            speaking,
+            status,
+        ))
         .child(
             view()
                 .flex_1()

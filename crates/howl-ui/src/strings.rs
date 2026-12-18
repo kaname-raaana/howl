@@ -121,7 +121,7 @@ words! {
     JOIN_VOICE: "加入语音", "Join voice";
     /// Shows a channel's chat without moving the voice there.
     VIEW_CHAT: "查看消息", "View messages";
-    /// Ends the link to a server; 加入 comes back.
+    /// Ends the link to a server, which stays saved; 加入 comes back.
     DISCONNECT: "断开连接", "Disconnect";
     /// Opens this user's name and picture.
     PROFILE: "个人资料…", "Profile…";

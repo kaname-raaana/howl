@@ -245,10 +245,16 @@ fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
         image: None,
         file: None,
     };
+    t.m.updates();
     t.act(Action::ViewChat {
         server: A,
         channel: Some(SIDE),
     });
+    let sent = t.m.updates().into_iter().find_map(|u| match u {
+        Update::Servers(s) => s[0].room.as_ref().map(|r| r.viewing),
+        _ => None,
+    });
+    assert_eq!(sent, Some(Some(SIDE)), "the apps hear of it at once");
     assert_eq!(t.room(A).viewing, Some(SIDE));
     assert_eq!(t.m.say(A, SIDE, "in voice"), Ok(()));
     assert_eq!(masked(t.step()), [Out::Send(A, say("in voice", SIDE))]);

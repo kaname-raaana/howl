@@ -105,12 +105,13 @@ fn until(app: &mut Headless, what: &str, done: impl Fn(&Headless) -> bool) {
 }
 
 /// The pages pushed over the root, by their ids.
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "id:page-watch",
     "id:page-chat",
     "id:page-channel",
     "id:page-inbox",
     "id:page-me",
+    "id:page-me-status",
     "id:page-me-identity",
     "id:page-me-voice",
     "id:page-me-notifications",
@@ -1291,16 +1292,163 @@ fn flows(os: Os) -> Vec<&'static str> {
         named(a, "老许").is_some()
     });
 
-    // 离开 disconnects the server and the call bar goes; its rail mark says
-    // 已离开, and its channel list has 加入 to come back. The core clears the
-    // microphone rather than moving it to another server.
-    covered.push(flows::LEAVE);
+    // 离开语音 keeps 杭州 connected: the call bar goes, 加入语音 takes its
+    // place, and this user shows under 不在语音. Out of voice a channel
+    // opens its chat, which takes a message there, and moves no one;
+    // 加入语音 comes back in the voice of the channel shown. In voice,
+    // 查看消息 reads another channel's chat, a message goes there, and
+    // this user stays where they are.
+    covered.push(flows::VOICE_OFF);
     open_my_channel(&mut app);
-    app.tap("role:button[离开]");
-    until(&mut app, "the call bar gone", |a| a.count("id:call") == 0);
-    to_servers(&mut app);
+    let cards = |a: &Headless| a.count("id:page-channel >> id:card");
+    let in_voice = cards(&app);
+    app.tap("role:button[离开语音]");
+    until(&mut app, "out of voice, connected", |a| {
+        a.count("id:call") == 0
+            && a.count("id:join-voice") == 1
+            && a.count("id:page-channel") == 1
+            && cards(a) == in_voice - 1
+    });
+    to_channels(&mut app);
+    until(&mut app, "this user under 不在语音", |a| {
+        named(a, "不在语音，1").is_some()
+            && named(a, "林舟（你）").is_some()
+            && a.count("id:dock-place") == 0
+            && a.count("id:float") == 0
+    });
+    app.tap(&channel_key(&app, "大厅"));
+    app.wait_id("id:page-chat");
+    app.wait_id("id:message");
+    app.type_text("id:message", "我先看看消息").unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "the message in 大厅", |a| {
+        nodes(a)
+            .iter()
+            .any(|n| n.name.starts_with("林舟 ") && n.name.ends_with("：我先看看消息"))
+    });
+    assert_eq!(
+        _peers[0].sees_in("林舟"),
+        Some(support::id_of(1)),
+        "{os:?}: the chat moved no one"
+    );
+    app.back().unwrap();
+    // Out of voice no one's voice comes: 阿岚 shows without her speech.
+    until(&mut app, "大厅's page with 加入语音", |a| {
+        a.count("id:page-chat") == 0 && a.count("id:join-voice") == 1 && named(a, "阿岚").is_some()
+    });
+    app.tap("id:join-voice");
+    until(&mut app, "back in voice in 大厅", |a| {
+        a.count("id:call") == 1
+            && a.count("id:join-voice") == 0
+            && named(a, "林舟（你）").is_some()
+            && named(a, "阿岚，正在说话").is_some()
+    });
+    to_channels(&mut app);
+    until(&mut app, "no one out of voice", |a| {
+        a.count("id:not-in-voice") == 0
+    });
+    let games = channel_key(&app, "游戏开黑");
+    choose_held(&mut app, &games, "view-messages");
+    app.wait_id("id:page-chat");
+    until(&mut app, "游戏开黑's chat", |a| {
+        named(a, "聊天，游戏开黑").is_some() && a.count("id:message") == 1
+    });
+    app.type_text("id:message", "这边也看一眼").unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "the message in 游戏开黑", |a| {
+        nodes(a)
+            .iter()
+            .any(|n| n.name.starts_with("林舟 ") && n.name.ends_with("：这边也看一眼"))
+    });
+    assert!(
+        !nodes(&app)
+            .iter()
+            .any(|n| n.name.ends_with("：我先看看消息")),
+        "{os:?}: 大厅's message stays in 大厅"
+    );
+    app.back().unwrap();
+    let title = |a: &Headless| {
+        let title = a.screen().accessibility(Some("id:room-title"));
+        title.ok().flatten().map(|n| n.name).unwrap_or_default()
+    };
+    until(&mut app, "this user's own room again", |a| {
+        a.count("id:page-chat") == 0
+            && title(a).starts_with("大厅，")
+            && named(a, "阿岚，正在说话").is_some()
+            && a.count("id:call") == 1
+    });
+
+    // 状态 on 我 says what this user chose; its page checks one of 在线,
+    // 暂离 and 请勿打扰, and takes a status text. The server shows the dot
+    // on this user's face; another's status shows on their row, their
+    // card and under their name in their sheet.
+    covered.push(flows::STATUS);
+    open_settings(&mut app);
+    until(&mut app, "the status row", |a| {
+        named(a, "状态").is_some_and(|n| n.value.as_deref() == Some("在线"))
+    });
+    app.tap("id:me-status");
+    app.wait_id("id:page-me-status");
+    app.tap("role:radio[请勿打扰，不显示消息通知]");
+    until(&mut app, "请勿打扰 checked", |a| {
+        named(a, "请勿打扰，不显示消息通知").and_then(|n| n.checked) == Some(Checked::True)
+            && named(a, "在线").and_then(|n| n.checked) == Some(Checked::False)
+    });
+    app.type_text("id:status-text", "开会").unwrap();
+    app.submit("id:status-text").unwrap();
+    until(&mut app, "the text kept", |a| {
+        a.screen().input_text("id:status-text").unwrap() == Some("开会")
+    });
+    app.back().unwrap();
+    until(
+        &mut app,
+        "the row says 请勿打扰, the server the dot",
+        |a| {
+            named(a, "状态").is_some_and(|n| n.value.as_deref() == Some("请勿打扰"))
+                && a.count("id:page-me >> id:status-dot") == 1
+        },
+    );
+    let lan = &_peers[0];
+    lan.client
+        .act(Action::SetAvailability(howl_client::Availability::Away));
+    lan.client.act(Action::SetNote(Some("午饭".into())));
+    to_channels(&mut app);
+    until(&mut app, "阿岚 away, this user's dot on the dock", |a| {
+        named(a, "阿岚，正在说话，暂离").is_some() && a.count("id:dock >> id:status-dot") == 1
+    });
+    app.tap("role:button[阿岚，正在说话，暂离]");
+    until(&mut app, "阿岚's status in her sheet", |a| {
+        nodes(a)
+            .iter()
+            .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "阿岚，暂离 · 午饭")
+            && a.count("id:person-status") == 1
+    });
+    app.back().unwrap();
+    until(&mut app, "the sheet closed", |a| {
+        a.count("id:person-status") == 0
+    });
+    lan.client
+        .act(Action::SetAvailability(howl_client::Availability::Online));
+    lan.client.act(Action::SetNote(None));
+    open_setting(&mut app, "me-status");
+    app.tap("role:radio[在线]");
+    app.clear("id:status-text").unwrap();
+    app.submit("id:status-text").unwrap();
+    until(&mut app, "在线 again", |a| {
+        named(a, "在线").and_then(|n| n.checked) == Some(Checked::True)
+    });
+    to_channels(&mut app);
+    until(&mut app, "no dot", |a| {
+        a.count("id:status-dot") == 0 && named(a, "阿岚，正在说话").is_some()
+    });
+
+    // 断开连接 in the rail's menu ends the link and the call; the mark says
+    // 已离开, and the channel list has 加入 to come back. The core clears
+    // the microphone rather than moving it to another server.
+    covered.push(flows::LEAVE);
+    disconnect(&mut app, "杭州");
     until(&mut app, "the server left", |a| {
-        server_row(a, "杭州").as_deref() == Some("杭州，已离开")
+        server_row(a, "杭州").as_deref() == Some("杭州，已离开") && a.count("id:dock-place") == 0
     });
     pick_server(&mut app, "杭州");
     until(&mut app, "the lobby", |a| named(a, "加入").is_some());
@@ -1454,6 +1602,16 @@ fn flows(os: Os) -> Vec<&'static str> {
         .unwrap();
     until(&mut app, "the row gone", |a| row(a).is_none());
     covered
+}
+
+/// The selector of channel `name`'s row in the tree, which may say it
+/// holds news.
+fn channel_key(app: &Headless, name: &str) -> String {
+    let news = format!("{name}，");
+    let row = nodes(app).into_iter().find(|n| {
+        n.role == Some(AccessibilityRole::Button) && (n.name == name || n.name.starts_with(&news))
+    });
+    format!("role:button[{}]", row.expect(name).name)
 }
 
 /// The text of the line over the oldest message.
@@ -2936,6 +3094,19 @@ fn take_call(app: &mut Headless, label: &str) {
     to_servers(app);
 }
 
+/// 断开连接 in the menu a long press on the rail's mark of `label` opens:
+/// the link ends, and the server stays saved. Back on the root after.
+fn disconnect(app: &mut Headless, label: &str) {
+    to_servers(app);
+    until(app, "the server's mark", |a| server_row(a, label).is_some());
+    let mark = format!("role:button[{}]", server_row(app, label).unwrap());
+    choose_held(app, &mark, "disconnect");
+    let left = format!("{label}，已离开");
+    until(app, "the server left", |a| {
+        server_row(a, label).as_deref() == Some(&left)
+    });
+}
+
 /// The microphone goes only where the user chose: adding a server takes it
 /// at once (even while unreachable), viewing a server that is off connects
 /// nothing and moves nothing, joining an off server connects it and takes
@@ -3013,9 +3184,7 @@ fn the_microphone_moves_only_with_the_users_choice() {
         // Off 周末车队: viewing connects nothing and leaves the mic in 杭州.
         add_server(&mut app, &weekend);
         until(&mut app, "in 周末车队", |a| online_on(a, "周末车队"));
-        open_my_channel(&mut app);
-        app.tap("role:button[离开]");
-        to_servers(&mut app);
+        disconnect(&mut app, "周末车队");
         until(&mut app, "周末车队 off", |a| {
             server_row(a, "周末车队").as_deref() == Some("周末车队，已离开")
         });
@@ -5425,7 +5594,7 @@ fn logged_in_elsewhere_shows_refusal_and_closes_the_channel() {
         until(&mut app, "refused and the channel closed", |a| {
             named(a, "降噪").is_none()
                 && a.count("id:page-channel") == 0
-                && named(a, "离开").is_none()
+                && a.count("id:leave") == 0
                 && a.screen().shows("已在别处登录")
                 && named(a, "加入").is_some()
         });
@@ -5762,8 +5931,7 @@ fn leaving_one_server_keeps_another_online_servers_chat() {
     });
     app.back().unwrap();
     app.wait_gone("id:page-chat");
-    app.tap("role:button[离开]");
-    to_servers(&mut app);
+    disconnect(&mut app, "杭州");
     until(&mut app, "杭州 left", |a| {
         server_row(a, "杭州").as_deref() == Some("杭州，已离开")
     });
@@ -5833,7 +6001,7 @@ fn a_denied_microphone_shows_why_and_the_room_plays_on() {
         });
         open_my_channel(&mut app);
         until(&mut app, "the reason in the call bar", |a| {
-            has(a, AccessibilityRole::Button, "未允许使用麦克风") && named(a, "离开").is_some()
+            has(a, AccessibilityRole::Button, "未允许使用麦克风") && named(a, "离开语音").is_some()
         });
         assert_eq!(pressed(&app, "未允许使用麦克风"), None, "{os:?}: no toggle");
 
@@ -5945,7 +6113,7 @@ fn an_interruption_keeps_the_call_and_says_why() {
         });
         open_my_channel(&mut app);
         until(&mut app, "the reason", |a| {
-            has(a, AccessibilityRole::Button, "系统正在使用音频") && named(a, "离开").is_some()
+            has(a, AccessibilityRole::Button, "系统正在使用音频") && named(a, "离开语音").is_some()
         });
         system.say(System::running());
         until(&mut app, "voice back", |a| {
@@ -5995,8 +6163,7 @@ fn a_call_asks_for_the_microphone_each_time_it_starts() {
     assert_eq!(asks.load(SeqCst), 0, "asked with no call");
     welcome(&mut app, &link);
     until(&mut app, "the ask on join", |_| asks.load(SeqCst) == 1);
-    open_my_channel(&mut app);
-    app.tap("id:leave");
+    disconnect(&mut app, "杭州");
     pick_server(&mut app, "杭州");
     app.wait_id("role:button[加入]");
     app.tap("role:button[加入]");
@@ -6235,9 +6402,7 @@ fn the_dock_follows_the_call_while_another_server_is_in_view() {
     welcome(&mut app, &pipe.link);
     add_server(&mut app, &weekend);
     until(&mut app, "in 周末车队", |a| online_on(a, "周末车队"));
-    open_my_channel(&mut app);
-    app.tap("role:button[离开]");
-    to_servers(&mut app);
+    disconnect(&mut app, "周末车队");
     until(&mut app, "周末车队 off", |a| {
         server_row(a, "周末车队").as_deref() == Some("周末车队，已离开")
     });
@@ -6329,8 +6494,8 @@ fn a_hold_cut_short_by_the_back_never_talks() {
 
 /// The channel tree leads to the room page, with its cards and the call
 /// bar, and back; the dock and the floating window show only on the
-/// root, so 通知, 我 and its settings pages show neither. 离开
-/// closes the room page and the server says 已离开.
+/// root, so 通知, 我 and its settings pages show neither. 断开连接 on the
+/// rail ends the call with the link, and the server says 已离开.
 #[test]
 fn the_root_leads_to_the_room_and_back_and_leaving_shows_the_tree() {
     both_os(|os, dir| {
@@ -6368,8 +6533,7 @@ fn the_root_leads_to_the_room_and_back_and_leaving_shows_the_tree() {
         until(&mut app, "语音 with no dock and no float", |a| {
             count(a, "id:dock") == 0 && count(a, "id:float") == 0
         });
-        open_my_channel(&mut app);
-        app.tap("role:button[离开]");
+        disconnect(&mut app, "杭州");
         until(&mut app, "the tree, the server left", |a| {
             PAGES.iter().all(|p| count(a, p) == 0)
                 && count(a, "id:float") == 0
@@ -6694,11 +6858,10 @@ fn release_bar(app: &mut Headless, dy: f32) {
     );
 }
 
-/// A mention from another channel opens that channel's chat only once
-/// this user is there: never the chat of the channel they leave, which
-/// would count as read.
+/// A mention from another channel opens that channel's chat, never the
+/// chat of the channel this user leaves, which would count as read.
 #[test]
-fn a_mention_from_another_channel_opens_its_chat_once_there() {
+fn a_mention_from_another_channel_opens_its_chat_not_the_one_left() {
     let Some(_one) = own_app() else { return };
     let (link, _) = server("杭州");
     let pipe = Pipe::to(&link);
@@ -6736,10 +6899,13 @@ fn a_mention_from_another_channel_opens_its_chat_once_there() {
         named(a, "大厅，有新消息").is_some()
     });
     mention(&mut app);
-    // The move never lands: the chat of 大厅 must not stand in for it.
+    // The move never lands. The server takes a message where this user
+    // reads, so the mention's chat shows at once; the chat of 大厅 never
+    // stands in for it.
     pipe.hold();
     app.tick(300);
-    assert_eq!(app.count("id:page-chat"), 0);
+    assert_eq!(app.count("id:page-chat"), 1);
+    assert!(app.screen().shows("@林舟 来"));
     assert!(!app.screen().shows("在吗"));
 }
 
