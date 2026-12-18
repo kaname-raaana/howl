@@ -528,3 +528,57 @@ fn a_redial_before_its_welcome_leaves_the_old_room_as_it_was() {
     t.event(A, again, LinkEvent::Rtt(Duration::from_millis(5)));
     assert_eq!(t.room(A), before);
 }
+
+/// Another identity ends each session as a leave does and dials it again
+/// as the new user, who comes back where the old one was. A server that
+/// refused the old user dials too; one the user left stays off.
+#[test]
+fn another_identity_dials_each_server_again_as_it() {
+    const OTHER: UserId = UserId([7; 32]);
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    });
+    let b = t.online(B, vec![]);
+    t.event(B, b, LinkEvent::Closed(CloseReason::Replaced));
+    t.m.set_me(OTHER);
+    let out = t.step();
+    assert!(out.contains(&Out::Bye(A)), "{out:?}");
+    let again = T::dialed(&out, A);
+    assert_ne!(again, link);
+    T::dialed(&out, B);
+    assert_eq!(t.settings().me, OTHER);
+    assert!(t.server(A).room.is_none(), "the old user's room is gone");
+
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+    } = welcome(vec!["Lobby".into(), "Side".into()], vec![user(2, 1)])
+    else {
+        unreachable!()
+    };
+    users.last_mut().unwrap().id = OTHER;
+    let out = t.event(
+        A,
+        again,
+        LinkEvent::Welcome {
+            users,
+            server,
+            version,
+        },
+    );
+    assert!(
+        out.contains(&Out::Send(A, ClientMsg::Move(SIDE))),
+        "{out:?}"
+    );
+    assert_eq!(t.room(A).me, OTHER);
+
+    t.act(Action::Disconnect(B));
+    t.m.set_me(ME);
+    let out = t.step();
+    assert!(!out.iter().any(|o| matches!(o, Out::Dial { server: B, .. })));
+    T::dialed(&out, A);
+}

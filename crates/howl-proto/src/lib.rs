@@ -3,6 +3,7 @@
 mod blob;
 #[cfg(feature = "cli")]
 pub mod cli;
+mod identity_file;
 mod invite;
 mod key;
 mod lane;
@@ -23,6 +24,7 @@ pub use blob::{
     MAX_SMALL, PART, PART_TIME, PUT_BURST, PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT,
     THUMB_SIDE, jpeg_dimensions,
 };
+pub use identity_file::{OpenError, replace_keypair};
 pub use invite::{DEFAULT_PORT, Invite, dial_addr, host_of};
 pub use key::{Keypair, PublicKey, ServerKey, hex, load_or_create_keypair, parse_key};
 pub use lane::{

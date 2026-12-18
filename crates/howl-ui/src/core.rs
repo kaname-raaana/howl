@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 pub use howl_client::trigger::Hotkey;
-use howl_client::{Action, AdminChange, Client, Codec, valid_name};
+use howl_client::{
+    Action, AdminChange, Client, Codec, IdentityError, Imported, Opened, valid_name,
+};
 pub use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, Ban, BanTarget, CanShare, Channel,
     ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery, Denied, DeviceKind, DeviceName,
@@ -470,6 +472,32 @@ impl Core {
     /// stays there.
     pub fn handed_dir(&self) -> &Path {
         &self.handed
+    }
+
+    /// This user's key as an identity file sealed with `passphrase`:
+    /// `Client::export_identity`.
+    pub fn export_identity(
+        &self,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Vec<u8>, IdentityError>> + use<> {
+        self.client.export_identity(passphrase)
+    }
+
+    /// Opens an identity file with its passphrase: `Client::open_identity`.
+    pub fn open_identity(
+        &self,
+        file: Vec<u8>,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Opened, IdentityError>> + use<> {
+        self.client.open_identity(file, passphrase)
+    }
+
+    /// Makes this device the user of `opened`: `Client::use_identity`.
+    pub fn use_identity(
+        &self,
+        opened: Opened,
+    ) -> impl Future<Output = Result<Imported, IdentityError>> + use<> {
+        self.client.use_identity(opened)
     }
 
     /// Uses an image file's bytes as the user chose: the core says by

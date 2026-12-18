@@ -37,6 +37,7 @@ use crate::scene::{self, Answer, Confirm, Mark, PersonAction, Phase, VoiceSettin
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
 use crate::task::{outlive, owned};
 use crate::theme;
+use crate::transfer::Transfer;
 use crate::{stats, strings};
 
 thread_local! {
@@ -217,6 +218,29 @@ pub trait Shell: Copy + 'static {
         let opening = open_path(path);
         async move { opening.await.is_ok() }
     }
+
+    /// Lets the user keep `path`, a file Howl made, where they choose:
+    /// the desktop's save dialog, which offers the file's name, then a
+    /// copy there. A phone shows the share sheet instead.
+    fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let asking = pick_save_path(SaveDialog::new().file_name(name.unwrap_or_default()));
+        async move {
+            match asking.await {
+                Ok(Some(to)) if std::fs::copy(&path, &to).is_ok() => Kept::Kept,
+                Ok(None) => Kept::Cancelled,
+                _ => Kept::Failed,
+            }
+        }
+    }
+}
+
+/// How `Shell::keep_file` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Kept,
+    Cancelled,
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +313,8 @@ pub struct Live {
     pub chat_problem: Signal<Option<(ChatProblem, u64)>>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
+    /// Where 导出身份 or 导入身份 stands.
+    pub transfer: Signal<Transfer>,
     /// The views that show each `Feed`.
     feeds: Feeds,
 }
@@ -337,6 +363,7 @@ impl Default for Live {
             viewing: signal(None),
             chat_problem: signal(None),
             handing: signal(Vec::new()),
+            transfer: signal(Transfer::default()),
             feeds: Feeds::new(),
         }
     }

@@ -145,4 +145,9 @@ define_flows! {
     /// 检查更新 in settings and the new-version banner: checks signed release
     /// metadata, downloads with SHA-256 verification, and starts install.
     CHECK_UPDATE = "check_update",
+    /// 身份: 导出身份… seals this user's key with a passphrase typed twice
+    /// into a file the user keeps; 导入身份… opens one with its passphrase
+    /// and, once confirmed, makes this device that user, which signs out
+    /// the other device. The identity in use already changes nothing.
+    IDENTITY_FILE = "identity_file",
 }

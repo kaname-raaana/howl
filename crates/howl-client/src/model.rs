@@ -1436,6 +1436,32 @@ impl Model {
         self.reconcile();
     }
 
+    /// This device is user `me` from now on. Each server's session and
+    /// dial ends as the user's own leave does, so the old user says
+    /// `Bye`, and each server that was not off dials again as `me`. A
+    /// refusal was the old user's, so its server dials too.
+    pub fn set_me(&mut self, me: UserId) {
+        if me == self.me {
+            return;
+        }
+        self.me = me;
+        for e in &mut self.servers {
+            let again = !matches!(e.conn, Conn::Off);
+            e.end(Conn::Off, &mut self.shares, &mut self.fx);
+            if again {
+                let tries = conn::Tries::default();
+                e.dial(
+                    tries,
+                    &self.prefs,
+                    &mut self.links,
+                    &mut self.shares,
+                    &mut self.fx,
+                );
+            }
+        }
+        self.reconcile();
+    }
+
     /// Dials each server `tries` gives one for, with those tries.
     fn dial_each(&mut self, tries: impl Fn(&Entry) -> Option<conn::Tries>) {
         for e in &mut self.servers {
