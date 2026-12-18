@@ -1,6 +1,6 @@
 //! Shared headless test harness types (`Talking`, `Pipe`, `Peer`,
-//! `FakeVideo`, and `bootstrap_invites`) used by desktop and mobile UI
-//! tests. Compiled only with the `testing` feature.
+//! `Extension`, `FakeVideo`, and `bootstrap_invites`) used by desktop and
+//! mobile UI tests. Compiled only with the `testing` feature.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -306,6 +306,96 @@ impl Peer {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.say(text);
+    }
+}
+
+/// An extension's program on its link, as `howl-bot` runs one, for the
+/// apps' UI tests: they reach the wire only through this crate. It acts
+/// only as told and keeps the link alive until it is dropped or the
+/// server ends the link, as when an admin disables or removes it.
+pub struct Extension {
+    acts: tokio::sync::mpsc::UnboundedSender<howl_proto::ExtAct>,
+}
+
+impl Extension {
+    /// Opens the link of `me` to `server` at `addr` as the extension
+    /// `name`, which asks for `scopes`, with the extension link `link`, or
+    /// none for a key the server's operator granted. Returns once the
+    /// server welcomed it.
+    pub fn open(
+        addr: SocketAddr,
+        server: ServerKey,
+        me: howl_proto::Keypair,
+        link: Option<Token>,
+        name: &str,
+        scopes: crate::Scopes,
+    ) -> Extension {
+        use howl_proto::{ExtAct, ExtEvent, LinkError, Open, Wants};
+        let (acts, mut told) = tokio::sync::mpsc::unbounded_channel::<ExtAct>();
+        let (welcome_tx, welcome_rx) = mpsc::channel();
+        let open = Open::Extension {
+            name: name.into(),
+            avatar: None,
+            link,
+            wants: Wants {
+                api: 1,
+                version: "1.0".into(),
+                scopes,
+            },
+        };
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let mut link = howl_proto::connect(stream, &me, &server.0).await.unwrap();
+                link.send(&open).await.unwrap();
+                let welcomed = match link.recv::<ExtEvent>().await {
+                    Ok(ExtEvent::Welcome { .. }) => Ok(()),
+                    other => Err(format!("{other:?}")),
+                };
+                let _ = welcome_tx.send(welcomed.clone());
+                if welcomed.is_err() {
+                    return;
+                }
+                // The server ends a link it hears nothing on.
+                let mut alive = tokio::time::interval(howl_proto::PING_INTERVAL);
+                loop {
+                    let act = tokio::select! {
+                        act = told.recv() => match act {
+                            Some(act) => act,
+                            None => break,
+                        },
+                        heard = link.recv::<ExtEvent>() => match heard {
+                            Ok(_) | Err(LinkError::Unknown(_)) => continue,
+                            Err(_) => break,
+                        },
+                        _ = alive.tick() => ExtAct::Ping,
+                    };
+                    if link.send(&act).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        });
+        let welcomed = welcome_rx.recv_timeout(Duration::from_secs(10));
+        if let Err(why) = welcomed.expect("the server's answer") {
+            panic!("{name} not welcomed: {why}");
+        }
+        Extension { acts }
+    }
+
+    /// Says `text` in `channel`, as `CHAT_WRITE` lets it.
+    pub fn say(&self, channel: ChannelId, text: &str) {
+        let _ = self.acts.send(howl_proto::ExtAct::Say {
+            re: 0,
+            channel,
+            say_id: howl_proto::SayId::generate(),
+            text: text.into(),
+            mentions: Vec::new(),
+        });
     }
 }
 
