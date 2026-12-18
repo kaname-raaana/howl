@@ -119,6 +119,7 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         .unwrap();
     link.send(&open(invite.token.unwrap())).await.unwrap();
     link.send(&ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: "kept".into(),
         mentions: Vec::new(),

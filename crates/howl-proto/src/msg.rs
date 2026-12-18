@@ -30,8 +30,9 @@ pub const MAX_NAME_CHARS: usize = 32;
 /// The `Welcome` passes on the users it cannot hold in `Online` messages.
 pub const MAX_ONLINE: usize = 256;
 /// The most messages `ServerMsg::welcome` gives for `MAX_ONLINE` users: the
-/// whole online list fits one `Online`. A test checks it does.
-pub const WELCOME_PARTS: usize = 2;
+/// whole online list, with the longest names and notes, fits two `Online`s.
+/// A test checks it does.
+pub const WELCOME_PARTS: usize = 3;
 /// The most channels an admin may create or the flags may name. A
 /// database from before channels had ids keeps every channel its chat
 /// names, so a server may hold more, up to `MAX_KEPT_CHANNELS`.
@@ -237,6 +238,41 @@ pub struct VoiceState {
     pub muted: bool,
     /// The server relays no voice to a deafened user.
     pub deafened: bool,
+    /// The user is out of voice: online and in their channel, but the
+    /// server relays no voice from or to them, and they hold no share and
+    /// watch none. `muted` and `deafened` keep what the user chose for
+    /// when they come back.
+    #[wire(since = 3)]
+    pub off: bool,
+}
+
+impl VoiceState {
+    /// The state as a peer of wire revision `rev` reads it. One before 3
+    /// knows no `off`, so a user out of voice shows to it as muted and
+    /// deafened: they neither talk nor hear.
+    fn at(self, rev: u16) -> Self {
+        if rev < 3 && self.off {
+            Self {
+                muted: true,
+                deafened: true,
+                off: true,
+            }
+        } else {
+            self
+        }
+    }
+}
+
+/// What a user tells others of whether to reach them. Each device of
+/// theirs keeps it, and sends it with each session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Wire)]
+pub enum Availability {
+    #[default]
+    Online,
+    Away,
+    /// Do not disturb: their devices show no message notifications and
+    /// play no message cues. Voice works as ever.
+    Busy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -253,6 +289,11 @@ pub struct User {
     /// An admin muted the user: the server relays none of their voice,
     /// whatever their own state, until an admin lifts it.
     pub silenced: bool,
+    #[wire(since = 3)]
+    pub availability: Availability,
+    /// A line the user wrote of what they do; `valid_name` holds.
+    #[wire(since = 3)]
+    pub note: Option<String>,
 }
 
 /// What every user online sees of the server itself, as admins set it.
@@ -607,11 +648,14 @@ pub enum ClientMsg {
     Ping,
     /// Asks to move to another channel. Each one gets a `Moved` of this
     /// user with no `by`: of the channel the user stays in when they are
-    /// there already or the server lacks it.
+    /// there already or the server lacks it. A user out of voice stays out
+    /// of it: a `SetState` brings them back.
     Move(ChannelId),
-    /// Reports this user's own voice state.
+    /// Reports this user's own voice state. A new session is in voice;
+    /// one with `off` leaves it and stays online.
     SetState(VoiceState),
-    /// A chat message to this user's channel; `valid_say` must hold.
+    /// A chat message to `channel`, or to this user's channel for `None`
+    /// or a channel the server lacks; `valid_say` must hold.
     /// The picture's blobs must be on the server and fit their purposes,
     /// and its sides must be the full one's; the file's blob must be on
     /// the server, of the file's size. Else the server answers `NotSaid`
@@ -629,6 +673,8 @@ pub enum ClientMsg {
         mentions: Vec<Mention>,
         image: Option<Picture>,
         file: Option<ChatFile>,
+        #[wire(since = 3)]
+        channel: Option<ChannelId>,
     },
     /// Changes this user's name; `valid_name` must hold, or the server
     /// closes the link with `BadName`.
@@ -786,6 +832,14 @@ pub enum ClientMsg {
     /// to close the link. A link that ends without it may come back, so
     /// the server keeps the user's share for them a while.
     Bye,
+    /// Tells everyone whether to reach this user. `note`, if any, must
+    /// hold `valid_name`, or the server closes the link with `BadMessage`.
+    /// It spends the renames' budget.
+    #[wire(since = 3)]
+    SetAvailability {
+        availability: Availability,
+        note: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -957,6 +1011,13 @@ pub enum ServerMsg {
     /// message names stay pinned; the sender retries without re-uploading
     /// them, or marks the message failed. It holds the `Say`'s `say_id`.
     SayBusy(SayId),
+    /// To everyone, the user included, as a `SetAvailability` changed it.
+    #[wire(since = 3)]
+    Availability {
+        id: UserId,
+        availability: Availability,
+        note: Option<String>,
+    },
 }
 
 impl Chat {
@@ -988,8 +1049,10 @@ fn trim_front_to_fit<T: Clone>(
 
 impl ServerMsg {
     /// The message as a peer of wire revision `rev` reads it: without the
-    /// chat messages it would refuse, `None` for a `Chat` it would, and
-    /// trimmed from the front if long messages would overflow one frame.
+    /// chat messages it would refuse, `None` for a `Chat` it would or a
+    /// message its revision lacks, users out of voice as `VoiceState::at`
+    /// shows them, and trimmed from the front if long messages would
+    /// overflow one frame.
     /// An older client drops its whole link on a message it refuses, and
     /// gets the same again once it is back. A message left out is missing
     /// there, as one sent while it was offline: no text stands in for it
@@ -1003,7 +1066,37 @@ impl ServerMsg {
                 .collect()
         };
         let all = |chats: &[Chat]| chats.iter().all(|c| c.readable_at(rev));
+        let user = |u: &User| User {
+            state: u.state.at(rev),
+            ..u.clone()
+        };
+        let users = |users: &[User]| users.iter().map(user).collect();
+        let off = |users: &[User]| users.iter().any(|u| u.state.off);
         Some(match self {
+            ServerMsg::Availability { .. } if rev < 3 => return None,
+            ServerMsg::State { id, state } if rev < 3 && state.off => {
+                Cow::Owned(ServerMsg::State {
+                    id: *id,
+                    state: state.at(rev),
+                })
+            }
+            ServerMsg::Joined(joined) if rev < 3 && joined.state.off => {
+                Cow::Owned(ServerMsg::Joined(user(joined)))
+            }
+            ServerMsg::Online(online) if rev < 3 && off(online) => {
+                Cow::Owned(ServerMsg::Online(users(online)))
+            }
+            ServerMsg::Welcome {
+                users: online,
+                server,
+                voice,
+                more,
+            } if rev < 3 && off(online) => Cow::Owned(ServerMsg::Welcome {
+                users: users(online),
+                server: server.clone(),
+                voice: voice.clone(),
+                more: *more,
+            }),
             ServerMsg::Chat { chat, .. } if !chat.readable_at(rev) => return None,
             ServerMsg::History { channel, chats } if !all(chats) || !fits_at(self, rev) => {
                 let (chats, _) = trim_front_to_fit(rev, keep(chats), 0, |c| ServerMsg::History {
@@ -1658,6 +1751,39 @@ mod tests {
         );
     }
 
+    /// A peer before revision 3 sees a user out of voice as muted and
+    /// deafened, and hears nothing of availability; a peer of 3 reads both.
+    #[test]
+    fn an_older_peer_sees_a_user_out_of_voice_as_muted_and_deafened() {
+        let off = VoiceState {
+            muted: false,
+            deafened: false,
+            off: true,
+        };
+        let id = UserId([1; 32]);
+        let state = ServerMsg::State { id, state: off };
+        let deaf = VoiceState {
+            muted: true,
+            deafened: true,
+            off: true,
+        };
+        let seen = |msg: &ServerMsg, rev| msg.readable_at(rev).map(Cow::into_owned);
+        assert_eq!(seen(&state, 2), Some(ServerMsg::State { id, state: deaf }));
+        assert_eq!(seen(&state, 3), Some(state.clone()));
+        let on = ServerMsg::State {
+            id,
+            state: VoiceState::default(),
+        };
+        assert_eq!(seen(&on, 2), Some(on.clone()));
+        let away = ServerMsg::Availability {
+            id,
+            availability: Availability::Away,
+            note: None,
+        };
+        assert_eq!(seen(&away, 2), None);
+        assert_eq!(seen(&away, 3), Some(away.clone()));
+    }
+
     /// The worst case: every user online with the longest name, and
     /// `MAX_KEPT_CHANNELS` channels of the longest name, as a database from
     /// before channels had ids may keep. The Welcome splits, each message
@@ -1673,11 +1799,14 @@ mod tests {
             state: VoiceState {
                 muted: true,
                 deafened: true,
+                off: true,
             },
             avatar: Some(Hash([0xee; 32])),
             admin: true,
             color: Color(Color::COUNT - 1),
             silenced: true,
+            availability: Availability::Busy,
+            note: Some(longest.clone()),
         };
         let voice = VoiceSetup::generate(VoiceId(u32::MAX));
         let server = |channels| ServerInfo {
@@ -1701,7 +1830,7 @@ mod tests {
         for channels in [1, MAX_CHANNELS, MAX_KEPT_CHANNELS] {
             for rev in MIN_PEER_REV..=WIRE_REV {
                 let msgs = ServerMsg::welcome(users.clone(), server(channels), voice.clone(), rev);
-                assert!(msgs.iter().all(fits), "{channels} channels");
+                assert!(msgs.iter().all(|m| fits_at(m, rev)), "{channels} channels");
                 assert!(msgs.len() <= WELCOME_PARTS);
                 let ServerMsg::Welcome {
                     users: first, more, ..

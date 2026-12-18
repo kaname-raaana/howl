@@ -505,6 +505,7 @@ mod tests {
         }
         let before = relay.listeners.clone();
         let muted = VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         };
@@ -753,6 +754,7 @@ mod tests {
         let mut a = Client::new(&mut relay, 1);
         let mut b = Client::new(&mut relay, 2);
         let muted = VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         };

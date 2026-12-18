@@ -224,6 +224,16 @@ impl RoomState {
                     m.user.avatar = avatar;
                 }
             }
+            ServerMsg::Availability {
+                id,
+                availability,
+                note,
+            } => {
+                if let Some(m) = self.member(id) {
+                    m.user.availability = availability;
+                    m.user.note = note;
+                }
+            }
             ServerMsg::Denied(denied) => {
                 let me = self.me().user.clone();
                 self.notify(NoticeKind::Denied(denied), &me, id, now);

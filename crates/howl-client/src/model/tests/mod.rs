@@ -42,6 +42,8 @@ const H: u64 = HISTORY as u64;
 
 fn user(n: u8, channel: u32) -> User {
     User {
+        availability: Default::default(),
+        note: None,
         id: UserId([n; 32]),
         name: format!("user {n}"),
         color: Color::new(n % Color::COUNT).unwrap(),
@@ -296,7 +298,14 @@ impl T {
 }
 
 fn set_state(key: ServerKey, muted: bool, deafened: bool) -> Out {
-    Out::Send(key, ClientMsg::SetState(VoiceState { muted, deafened }))
+    Out::Send(
+        key,
+        ClientMsg::SetState(VoiceState {
+            muted,
+            deafened,
+            off: false,
+        }),
+    )
 }
 
 const C: ServerKey = ServerKey([0xc; 32]);
@@ -369,6 +378,7 @@ fn echoes(out: &[Out], seq: u64) -> Vec<howl_proto::Chat> {
                 mentions,
                 image,
                 file,
+                ..
             },
         ) => Some((*say_id, text, mentions, *image, file)),
         _ => None,

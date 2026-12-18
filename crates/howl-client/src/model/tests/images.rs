@@ -19,6 +19,7 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
         sent.extend(t.blob(A, link, BlobEvent::Stored(blob)));
     }
     let say = |image| ClientMsg::Say {
+        channel: None,
         say_id: ANY,
         text: "".into(),
         mentions: Vec::new(),

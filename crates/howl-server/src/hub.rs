@@ -3,11 +3,11 @@
 //! blobs without their bytes.
 
 use howl_proto::{
-    BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
-    CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS,
-    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL,
-    Picture, Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS,
-    User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
+    Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
+    ClientMsg, CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash,
+    KEPT_MENTIONS, LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST,
+    PUT_REFILL, Picture, Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token,
+    UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -475,6 +475,8 @@ impl Hub {
             admin: self.book.is_admin(id),
             color,
             silenced: place.silenced,
+            availability: Availability::Online,
+            note: None,
         };
         users.push(me.clone());
         let info = self.book.info.clone();
@@ -593,6 +595,7 @@ impl Hub {
                 mut mentions,
                 image,
                 file,
+                channel: _,
             } => {
                 let (name, color, channel) = (s.name.clone(), s.color, place.channel);
                 let pictured = image.iter().flat_map(|p| [p.full, p.thumb]);
@@ -1378,6 +1381,8 @@ impl Hub {
             admin: self.book.is_admin(id),
             color: session.color,
             silenced: self.book.is_silenced(id),
+            availability: Availability::Online,
+            note: None,
         }
     }
 }
@@ -1547,11 +1552,13 @@ mod tests {
         let _second = join(&mut hub, [2; 32], 3, 64);
         watcher.received();
         let muted = VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         };
         hub.act(first.id, 2, Act::Msg(ClientMsg::SetState(muted)));
         let late = Act::Msg(ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: "late".into(),
             mentions: Vec::new(),
@@ -2094,6 +2101,7 @@ mod tests {
             height: 256,
         };
         let say = Act::Msg(ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: String::new(),
             mentions: Vec::new(),
@@ -2301,6 +2309,7 @@ mod tests {
             ann.id,
             1,
             Act::Msg(ClientMsg::Say {
+                channel: None,
                 say_id: SayId::generate(),
                 text: "@u2 hi".into(),
                 mentions: vec![Mention {
@@ -2385,6 +2394,7 @@ mod tests {
             ann.id,
             1,
             Act::Msg(ClientMsg::Say {
+                channel: None,
                 say_id,
                 text: "dropped @u2".into(),
                 mentions: vec![Mention {

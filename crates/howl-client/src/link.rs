@@ -336,7 +336,9 @@ impl Rules {
 
     /// A user, with a name a member list takes too.
     fn allow_user(&self, user: &User) -> bool {
-        self.allow_channel(user.channel) && valid_name(&user.name)
+        self.allow_channel(user.channel)
+            && valid_name(&user.name)
+            && user.note.as_deref().is_none_or(valid_name)
     }
 
     fn allow_channel(&self, channel: ChannelId) -> bool {
@@ -379,6 +381,7 @@ impl Rules {
             ServerMsg::Joined(user) => self.allow_other(user),
             ServerMsg::Left(id) | ServerMsg::Removed(id) => *id != self.me,
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
+            ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
             ServerMsg::History { channel, chats } => {
                 self.allow_channel(*channel) && chats.iter().all(|c| self.allow_chat(*channel, c))

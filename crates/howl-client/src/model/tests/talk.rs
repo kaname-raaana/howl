@@ -34,6 +34,7 @@ impl T {
     /// nothing.
     fn echo(&mut self, link: u64, muted: bool) -> Vec<Out> {
         let state = VoiceState {
+            off: false,
             muted,
             deafened: false,
         };
@@ -196,6 +197,7 @@ fn the_key_or_the_button_holds_the_talk_until_a_reset() {
     assert!(out.contains(&Out::Talk(Some(false))), "{out:?}");
     t.act(Action::SetMuted(false));
     let muted = VoiceState {
+        off: false,
         muted: true,
         deafened: false,
     };

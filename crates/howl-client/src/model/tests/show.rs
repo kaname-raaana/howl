@@ -76,6 +76,7 @@ fn the_settings_say_who_this_user_is_and_where_the_mic_goes() {
     let held = |muted| ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted,
             deafened: false,
         },
