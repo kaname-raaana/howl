@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use howl_proto::{
-    ChatFile, ClientMsg, CloseReason, Denied, MAX_CHAT_CHARS, MAX_FILE, OutOfWindow, Picture,
-    Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality, VoiceState, now_ms,
+    ChatFile, ClientMsg, CloseReason, Codecs, Denied, MAX_CHAT_CHARS, MAX_FILE, OutOfWindow,
+    Picture, Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality, VoiceState,
+    now_ms,
 };
 use tokio::time::Instant;
 
@@ -822,6 +823,24 @@ impl Model {
     /// to its end, also while its link is down: what `Video::hold` takes.
     pub fn share_goal(&self) -> Option<&ShareSource> {
         self.shares.goal()
+    }
+
+    /// Whether a share waits to learn what this device encodes:
+    /// `Video::encodes`, which may take a while the first time.
+    pub fn wants_encodes(&self) -> bool {
+        self.shares.wants_encodes()
+    }
+
+    /// What this device encodes, learned as a share began. A device that
+    /// found none ends the share, which no one saw, and says why.
+    pub fn learned_encodes(&mut self, encodes: Codecs, now: Instant) {
+        if let Some(key) = self.shares.learned(encodes) {
+            if let Some(room) = entry(&mut self.servers, key).and_then(|e| e.room.as_mut()) {
+                room.shares.problem(ShareProblem::Unsupported, now);
+            }
+            self.fx.server_changed();
+        }
+        self.reconcile();
     }
 
     /// The device ended the capture of `source`, which this user shared

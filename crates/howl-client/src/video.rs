@@ -87,8 +87,9 @@ pub type Failed = Box<dyn Fn() + Send + Sync>;
 /// The client's video device. A link's task calls `encodes`, `decodes`,
 /// `watch` and what they return, which must not block for long. Starting
 /// and stopping a capture may: the link calls `share`, and drops what it
-/// returns, on a thread of its own. Each default neither shares nor
-/// watches.
+/// returns, on a thread of its own. So may the first `encodes`, which the
+/// client calls on a thread of its own before a link gets a share. Each
+/// default neither shares nor watches.
 pub trait Video: Send + Sync + 'static {
     /// Shows the system's picker of what to share, from the front end's
     /// UI thread; `done` gets the answer once, later. A newer pick ends
@@ -510,7 +511,7 @@ fn from_pick(pick: howl_video::Pick) -> Option<Pick> {
 
 /// Starts learning, once, which codecs this device encodes: `encodes`
 /// starts an encoder of each, some 200 ms in all. Started as the user
-/// begins a share, it does not hold up the link that asks next. Not
+/// opens a picker, the share it starts then waits less for it. Not
 /// started before: on a Mac what it starts stays in memory until the app
 /// ends.
 fn learn_encoders() {
@@ -633,10 +634,6 @@ impl Video for DeviceVideo {
     }
 
     fn hold(&self, goal: Option<&ShareSource>, stopped: Stopped) {
-        // A share without a pick, as the command line's.
-        if goal.is_some() {
-            learn_encoders();
-        }
         let shows = goal.cloned();
         howl_video::hold(goal.map(to_source).as_ref(), move |e| {
             stopped(problem(e, shows.as_ref()));
@@ -764,21 +761,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    /// The command line shares without a pick.
-    #[test]
-    fn a_link_that_asks_what_the_device_encodes_once_a_share_begins_does_not_wait() {
-        use std::time::{Duration, Instant};
-
-        let video = DeviceVideo::new(|_, _| {}, |_| {});
-        video.hold(Some(&ShareSource::Window(1)), Box::new(|_| {}));
-        // Far longer than the probe takes.
-        std::thread::sleep(Duration::from_secs(2));
-        let asked = Instant::now();
-        video.encodes();
-        let took = asked.elapsed();
-        assert!(took < Duration::from_millis(20), "{took:?}");
-    }
 
     #[test]
     fn a_still_shrinks_to_fit_its_tile_in_rgba_and_shows_whole() {

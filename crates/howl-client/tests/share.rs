@@ -38,6 +38,8 @@ struct Log {
     goals: Vec<Option<ShareSource>>,
     /// Ends the capture held for the newest goal.
     end_hold: Option<Stopped>,
+    /// How many times it was asked what it encodes.
+    asked_encodes: usize,
 }
 
 /// How a fake device behaves beyond its codecs.
@@ -58,6 +60,12 @@ struct Quirks {
     bad_decoder: bool,
     /// How many layers it encodes at most; 0 is 1.
     layers: usize,
+    /// The first `encodes` takes this long, as a device that starts an
+    /// encoder of each codec to learn which it has.
+    probe: Duration,
+    /// The first `encodes` finds none, as a device whose hardware is
+    /// busy for a moment.
+    none_at_first: bool,
 }
 
 /// Encodes made-up frames at the layout's frame rate, in each of its
@@ -161,7 +169,17 @@ impl Decoding for FakeDecoder {
 
 impl Video for FakeVideo {
     fn encodes(&self) -> Codecs {
-        self.encodes
+        let mut log = self.log.lock().unwrap();
+        log.asked_encodes += 1;
+        let first = log.asked_encodes == 1;
+        drop(log);
+        if first {
+            std::thread::sleep(self.quirks.probe);
+        }
+        match first && self.quirks.none_at_first {
+            true => Codecs::default(),
+            false => self.encodes,
+        }
     }
 
     fn decodes(&self) -> Codecs {
@@ -519,6 +537,53 @@ fn a_capture_slow_to_start_holds_up_nothing_else_on_the_link() {
         "{:?}",
         said.elapsed()
     );
+}
+
+/// The first share learns what the device encodes, which takes a while,
+/// on a thread of its own: the client collects the mic's voice on time
+/// meanwhile.
+#[test]
+fn a_first_share_holds_up_no_voice() {
+    let probe = Duration::from_millis(600);
+    let ann_video = FakeVideo::new(&[Codec::H264], &[Codec::H264]).with(Quirks {
+        probe,
+        ..Quirks::default()
+    });
+    let bob_video = FakeVideo::new(&[], &[Codec::H264]);
+    let mut t = two(&ann_video, &bob_video);
+    t.ann.media.0.lock().unwrap().longest_wait = Duration::ZERO;
+    t.share_and_watch();
+    let key = t.key;
+    t.bob.until("Bob watches Ann", |u| {
+        u.room(key).unwrap().watching.is_some()
+    });
+    let waited = t.ann.media.device(|d| d.longest_wait);
+    assert!(waited < probe / 2, "{waited:?} between two collects");
+}
+
+/// A device that finds no encoder as a share begins publishes no share:
+/// the sharer is told it cannot share, and may try again.
+#[test]
+fn a_share_the_device_cannot_encode_is_never_published() {
+    let ann_video = FakeVideo::new(&[Codec::H264], &[Codec::H264]).with(Quirks {
+        none_at_first: true,
+        ..Quirks::default()
+    });
+    let bob_video = FakeVideo::new(&[], &[Codec::H264]);
+    let mut t = two(&ann_video, &bob_video);
+    let (key, ann_id) = (t.key, t.ann_id);
+    t.ann.share(key, WINDOW);
+    t.ann.until("Ann is told", |u| {
+        u.room(key).unwrap().share_problem == Some(ShareProblem::Unsupported)
+    });
+    assert_eq!(t.ann.room(key).unwrap().share, None, "the share ended");
+    t.bob.stays("no share", Duration::from_millis(300), |u| {
+        u.member(key, ann_id).is_some_and(|m| m.sharing.is_none())
+    });
+    t.share_and_watch();
+    t.bob.until("Bob watches Ann", |u| {
+        u.room(key).unwrap().watching.is_some()
+    });
 }
 
 /// A capture may go on for a while after its encoder is dropped; none of
