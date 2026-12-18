@@ -135,7 +135,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
             view()
                 .relative()
                 .accessibility_elements_hidden(true)
-                .child(avatar(face, l.note_avatar, || false))
+                .child(avatar(face, l.note_avatar, || false, || None))
                 .child(
                     view()
                         .absolute()

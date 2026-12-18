@@ -1,7 +1,8 @@
-//! The chat page of this user's channel, pushed over its room page: the
+//! The chat page of the room page's channel, pushed over it: the
 //! messages, older ones as the user scrolls up, and a composer with the
 //! field and its send key, then a picture key and a file key; the
-//! keyboard's send key sends too.
+//! keyboard's send key sends too. In voice or out of it, a message goes to
+//! the channel the page shows.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -57,15 +58,12 @@ pub fn page(state: State) -> impl IntoElement {
                 .bg(move || colors().surface_window)
                 .child(
                     when(
-                        move || state.in_open_channel(),
+                        move || state.chat_open(),
                         move || view().flex_1().child(timeline(state)),
                     )
                     .otherwise(|| view().flex_1()),
                 )
-                .child(when(
-                    move || state.in_open_channel(),
-                    move || composer(state),
-                ))
+                .child(when(move || state.chat_open(), move || composer(state)))
                 .child(
                     view()
                         .h(move || px(crate::dock::page_end()))
@@ -335,7 +333,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         .mt(move || px(if joined() { 0.0 } else { l.message_gap }))
         .child(view().w(px(l.avatar_message)).flex_none().child(when(
             move || !joined(),
-            move || avatar(face, l.avatar_message, || false),
+            move || avatar(face, l.avatar_message, || false, || None),
         )))
         .child(
             view()

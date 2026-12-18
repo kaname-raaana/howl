@@ -22,6 +22,7 @@ pub enum Choice {
     Invites,
     Settings,
     Members,
+    Disconnect,
     Remove,
 }
 
@@ -33,6 +34,7 @@ impl Choice {
             Choice::Invites => "invites",
             Choice::Settings => "settings",
             Choice::Members => "members",
+            Choice::Disconnect => "disconnect",
             Choice::Remove => "remove-server",
         }
     }
@@ -43,6 +45,7 @@ impl Choice {
             Choice::Invites => strings::OPEN_INVITES,
             Choice::Settings => strings::SERVER_SETTINGS,
             Choice::Members => strings::MEMBERS,
+            Choice::Disconnect => strings::DISCONNECT,
             Choice::Remove => strings::REMOVE_SERVER,
         }
     }
@@ -56,6 +59,7 @@ pub fn choices(server: Option<&Server>) -> Vec<Choice> {
         (menu.invites, Choice::Invites),
         (menu.server_settings, Choice::Settings),
         (menu.members, Choice::Members),
+        (menu.disconnect, Choice::Disconnect),
         (menu.remove, Choice::Remove),
     ]
     .into_iter()
@@ -93,6 +97,7 @@ pub fn choose(state: State, id: &str) {
             core(|c| c.list_members(server.key));
             state.sheet.set(Some(Sheet::Members(server.key)));
         }
+        Choice::Disconnect => state.disconnect(server.key),
         Choice::Remove => live::remove_server(&server, ask),
     }
 }
