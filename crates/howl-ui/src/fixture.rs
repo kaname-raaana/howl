@@ -92,7 +92,8 @@ pub fn room(members: Vec<Member>) -> Room {
     Room {
         version: howl_client::VERSION,
         me: ME,
-        latency: None,
+        link: Default::default(),
+        online_ms: None,
         icon: None,
         channels: channels(&["大厅", "游戏"]),
         mentions: Vec::new(),

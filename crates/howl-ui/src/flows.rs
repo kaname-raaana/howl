@@ -151,4 +151,8 @@ define_flows! {
     /// and, once confirmed, makes this device that user, which signs out
     /// the other device. The identity in use already changes nothing.
     IDENTITY_FILE = "identity_file",
+    /// The signal in the dock, or on the phone the room page's title,
+    /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
+    /// the loss, and the span's numbers.
+    NETWORK = "network",
 }

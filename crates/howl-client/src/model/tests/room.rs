@@ -132,16 +132,6 @@ fn moving_clears_the_notice() {
     assert_eq!(t.room(A).notice, None);
 }
 
-#[test]
-fn the_latency_is_the_last_round_trip_in_ms() {
-    let mut t = T::new();
-    let link = t.online(A, vec![]);
-    for ms in [150, 151] {
-        t.event(A, link, LinkEvent::Rtt(Duration::from_millis(ms)));
-        assert_eq!(t.room(A).latency, Some(ms as u32));
-    }
-}
-
 /// An admin's mute keeps the microphone from the server until an admin
 /// lifts it, and shows on the member and in the member list.
 #[test]

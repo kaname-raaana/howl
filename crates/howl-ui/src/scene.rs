@@ -310,15 +310,23 @@ pub fn person_menu(
     menu
 }
 
-/// The channels an admin may move `target` to, in order: anyone else
-/// online, to any channel but theirs, while the server is online.
+/// Whether this user, as an admin, may move `target` to another channel:
+/// anyone else online, while the server is online.
+pub fn can_move(server: &Server, target: UserId) -> bool {
+    server.room.as_ref().is_some_and(|room| {
+        Phase::of(Some(server)) == Phase::Online
+            && is_admin(room)
+            && target != room.me
+            && room.members.iter().any(|m| m.id == target)
+    })
+}
+
+/// The channels an admin may move `target` to, in order: any channel but
+/// theirs, when `can_move` allows it.
 pub fn move_targets(server: &Server, target: UserId) -> Vec<Channel> {
-    let Some(room) = server.room.as_ref() else {
+    let Some(room) = server.room.as_ref().filter(|_| can_move(server, target)) else {
         return Vec::new();
     };
-    if Phase::of(Some(server)) != Phase::Online || !is_admin(room) || target == room.me {
-        return Vec::new();
-    }
     let Some(m) = room.members.iter().find(|m| m.id == target) else {
         return Vec::new();
     };
@@ -326,6 +334,50 @@ pub fn move_targets(server: &Server, target: UserId) -> Vec<Channel> {
         .filter(|c| c.id != m.channel)
         .cloned()
         .collect()
+}
+
+/// What dropping a person on a channel does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// This user joins the channel, as a press on it does.
+    Join(ChannelId),
+    /// An admin moves someone else there, as 移动到 does.
+    Move(UserId, ChannelId),
+}
+
+impl Landing {
+    pub fn channel(self) -> ChannelId {
+        match self {
+            Landing::Join(c) | Landing::Move(_, c) => c,
+        }
+    }
+}
+
+/// What dropping `who` on `channel` does: this user joins it while the
+/// server is online, and an admin moves anyone else as `can_move` allows.
+/// Nothing onto the channel `who` is in already.
+pub fn landing(server: &Server, who: UserId, channel: ChannelId) -> Option<Landing> {
+    let room = server.room.as_ref()?;
+    room.channels.iter().find(|c| c.id == channel)?;
+    let m = room.members.iter().find(|m| m.id == who)?;
+    if m.channel == channel {
+        return None;
+    }
+    if who == room.me {
+        Phase::of(Some(server))
+            .can_join_channel()
+            .then_some(Landing::Join(channel))
+    } else {
+        can_move(server, who).then_some(Landing::Move(who, channel))
+    }
+}
+
+/// Whether `who` may be dragged at all: some channel would take them.
+pub fn can_drag(server: &Server, who: UserId) -> bool {
+    server
+        .room
+        .as_ref()
+        .is_some_and(|room| (room.channels.iter()).any(|c| landing(server, who, c.id).is_some()))
 }
 
 /// One item of an admin's menu on a channel.
@@ -774,7 +826,7 @@ pub fn denied(server: &Server) -> Option<Denied> {
 }
 
 /// The round trip up to which the signal is good.
-const GOOD_LATENCY_MS: u32 = 150;
+pub const GOOD_LATENCY_MS: u32 = 150;
 
 /// The server's signal: latency belongs to the server, not a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -797,9 +849,9 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.latency) {
-                Some(ms) if ms <= GOOD_LATENCY_MS => Signal::Good(ms),
-                Some(ms) => Signal::Poor(ms),
+            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()?.rtt_ms()) {
+                Some(ms) if u32::from(ms) <= GOOD_LATENCY_MS => Signal::Good(ms.into()),
+                Some(ms) => Signal::Poor(ms.into()),
                 None => Signal::Measuring,
             },
             Status::Connecting { attempt: 0 } => Signal::Connecting,
@@ -819,14 +871,6 @@ impl Signal {
         }
     }
 
-    /// No working link: the bars show a cross.
-    pub fn is_down(self) -> bool {
-        matches!(
-            self,
-            Signal::Reconnecting | Signal::Refused(_) | Signal::Off
-        )
-    }
-
     pub fn label(self) -> String {
         match self {
             Signal::Measuring => strings::MEASURING,
@@ -838,6 +882,16 @@ impl Signal {
         }
         .get()
         .to_owned()
+    }
+
+    /// The network panel's word for the link: 良好 or 较差 while it has a
+    /// round trip, else what `label` says.
+    pub fn grade(self) -> String {
+        match self {
+            Signal::Good(_) => strings::LINK_GOOD.get().to_owned(),
+            Signal::Poor(_) => strings::LINK_POOR.get().to_owned(),
+            other => other.label(),
+        }
     }
 }
 
@@ -1239,6 +1293,11 @@ fn day_in(at_ms: u64, zone: jiff::tz::TimeZone) -> String {
 /// `HH:mm` in this device's time zone.
 pub fn clock(at_ms: u64) -> String {
     local(at_ms).map_or_else(String::new, |at| at.strftime("%H:%M").to_string())
+}
+
+/// `HH:mm:ss` in this device's time zone.
+pub fn clock_seconds(at_ms: u64) -> String {
+    local(at_ms).map_or_else(String::new, |at| at.strftime("%H:%M:%S").to_string())
 }
 
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -1888,14 +1947,30 @@ mod tests {
     fn the_signal_names_each_connection_state_and_the_latency() {
         let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
         assert_eq!(Signal::of(&s).label(), "延迟测量中");
-        s.room.as_mut().unwrap().latency = Some(0);
+        let dropped = howl_client::LinkMark::Dropped { at_ms: 0 };
+        let pinged = |s: &mut Server, rtt_ms: Option<u16>| {
+            let mark = rtt_ms.map_or(dropped, |rtt_ms| howl_client::LinkMark::Pong {
+                at_ms: 1,
+                rtt_ms,
+                due: 0,
+                lost: 0,
+            });
+            s.room.as_mut().unwrap().link = [dropped, mark].into();
+        };
+        pinged(&mut s, Some(0));
         assert_eq!(Signal::of(&s).label(), "延迟 0 ms");
-        s.room.as_mut().unwrap().latency = Some(32);
+        pinged(&mut s, Some(32));
         assert_eq!(Signal::of(&s).label(), "延迟 32 ms");
-        s.room.as_mut().unwrap().latency = Some(150);
+        pinged(&mut s, Some(150));
         assert_eq!(Signal::of(&s), Signal::Good(150));
-        s.room.as_mut().unwrap().latency = Some(151);
+        pinged(&mut s, Some(151));
         assert_eq!(Signal::of(&s), Signal::Poor(151));
+        pinged(&mut s, None);
+        assert_eq!(
+            Signal::of(&s),
+            Signal::Measuring,
+            "back before its first ping"
+        );
         s.status = retrying(1, 500);
         assert_eq!(Signal::of(&s).label(), "正在重连");
         s.room = None;
@@ -1910,7 +1985,8 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "服务器已满");
         s.status = Status::Off;
         assert_eq!(Signal::of(&s).label(), "未连接");
-        assert!(Signal::Off.is_down() && !Signal::Measuring.is_down());
+        let grades = [Signal::Good(5), Signal::Poor(300), Signal::Reconnecting].map(Signal::grade);
+        assert_eq!(grades, ["良好", "较差", "正在重连"]);
         let bars = [Signal::Measuring, Signal::Good(5), Signal::Poor(300)].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
@@ -2842,6 +2918,41 @@ mod tests {
         assert!(move_targets(&away, bob.id).is_empty());
         let s_bob = server(Status::Online, Some(room(2, vec![ann.clone(), bob])));
         assert!(move_targets(&s_bob, ann.id).is_empty(), "not an admin");
+    }
+
+    /// A drop moves someone else as the menu does, and this user joins
+    /// any channel as a press on it does; never onto their own channel.
+    #[test]
+    fn a_drop_lands_as_the_menu_and_a_press_do() {
+        let (lobby, games, nowhere) = (ChannelId(1), ChannelId(2), ChannelId(9));
+        let mut ann = member(1, 1);
+        ann.admin = true;
+        let bob = member(2, 2);
+        let r = room(1, vec![ann.clone(), bob.clone()]);
+        let s = server(Status::Online, Some(r.clone()));
+        assert_eq!(
+            landing(&s, bob.id, lobby),
+            Some(Landing::Move(bob.id, lobby))
+        );
+        assert_eq!(landing(&s, bob.id, games), None, "Bob's own channel");
+        assert_eq!(landing(&s, bob.id, nowhere), None, "no such channel");
+        assert_eq!(landing(&s, ann.id, games), Some(Landing::Join(games)));
+        assert_eq!(landing(&s, ann.id, lobby), None, "this user's own channel");
+        assert!(can_drag(&s, bob.id) && can_drag(&s, ann.id));
+        assert!(!can_drag(&s, UserId([9; 32])), "offline");
+
+        // Not an admin: only oneself.
+        let s_bob = server(
+            Status::Online,
+            Some(room(2, vec![ann.clone(), bob.clone()])),
+        );
+        assert_eq!(landing(&s_bob, ann.id, games), None);
+        assert!(!can_drag(&s_bob, ann.id));
+        assert_eq!(landing(&s_bob, bob.id, lobby), Some(Landing::Join(lobby)));
+
+        // Retrying: nothing lands.
+        let away = server(retrying(1, 500), Some(r));
+        assert!(!can_drag(&away, bob.id) && !can_drag(&away, ann.id));
     }
 
     /// The menu is an admin's, and offers 新建频道 and 删除频道 as the

@@ -1,20 +1,22 @@
 //! The dock at the window's bottom left, over the rail and the column's
 //! foot: this user's avatar over the left end of a capsule that holds the
 //! name, the voice line while in a call, and the bell. The name or the
-//! avatar opens settings; the voice line shows the call's server; the
-//! bell opens the notifications above it.
+//! avatar opens settings; the voice line's signal opens 网络 above it and
+//! its place shows the call's server; the bell opens the notifications
+//! above it.
 
+use howl_ui::icons;
 use howl_ui::motion::{self, Feedback, Presence};
-use howl_ui::scene::{self, Phase};
+use howl_ui::scene::{self, Phase, Signal};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
 use nsh_core::overlay::{Align, Placement};
 use nsh_core::prelude::*;
 
-use crate::inbox;
 use crate::look::{self, floating};
 use crate::parts::{Typeset, avatar, fluent, icon, tip};
-use crate::state::{Page, State};
+use crate::state::{DockPopover, Page, State};
+use crate::{inbox, network};
 
 /// Whether the tour's step that points at settings shows: once online,
 /// before settings open, with nothing over the window.
@@ -22,18 +24,20 @@ pub fn guided(state: State) -> bool {
     state.guide.settings()
         && state.live.phase().connected()
         && !state.settings_open.get()
-        && !state.inbox_open.get()
+        && state.dock_popover.get().is_none()
         && state.live.viewed().is_none()
 }
 
 pub fn dock(state: State) -> View {
     let at = element_ref();
     let trigger = element_ref();
+    let signal = element_ref();
     let bottom = if fluent() {
         theme::DOCK_BOTTOM_FLUENT
     } else {
         theme::DOCK_BOTTOM
     };
+    state.mover.part(crate::drag::Part::Cover, at);
     view()
         .absolute()
         .left(px(theme::CARD_INSET))
@@ -42,9 +46,10 @@ pub fn dock(state: State) -> View {
         .h(px(theme::DOCK_BAR))
         .element_ref(&at)
         .test_id("own")
-        .child(capsule(state, trigger))
+        .child(capsule(state, trigger, signal))
         .child(face(state))
         .child(notes(state, at, trigger, Placement::Top, Align::Start))
+        .child(net(state, at, signal))
 }
 
 /// The first window has no call or server to show. Keep settings and notes within reach.
@@ -101,25 +106,73 @@ fn notes(
     place: Placement,
     align: Align,
 ) -> impl IntoElement {
-    let visible = Presence::while_open(move || state.inbox_open.get());
+    let open = move || state.dock_popover.get() == Some(DockPopover::Inbox);
+    over_dock(state, at, trigger, open, place, align, move || {
+        inbox::popover(state)
+    })
+}
+
+/// 网络, while there is a call to show it of.
+fn net(state: State, at: ElementRef, trigger: ElementRef) -> impl IntoElement {
+    // A call can end with no press outside, as when the server moves the
+    // user out; the panel closes with it, or the next call opens it.
+    effect(move || {
+        let net = state.dock_popover.get_untracked() == Some(DockPopover::Network);
+        if state.live.call().is_none() && net {
+            state.dock_popover.set(None);
+        }
+    });
+    let open = move || {
+        state.dock_popover.get() == Some(DockPopover::Network) && state.live.call().is_some()
+    };
+    over_dock(
+        state,
+        at,
+        trigger,
+        open,
+        Placement::Top,
+        Align::Start,
+        move || network::popover(state),
+    )
+}
+
+/// A popover of the dock's, against `at`, opened by `trigger`; a press
+/// outside or Escape closes it.
+fn over_dock(
+    state: State,
+    at: ElementRef,
+    trigger: ElementRef,
+    open: impl Fn() -> bool + 'static,
+    place: Placement,
+    align: Align,
+    content: impl Fn() -> View + 'static,
+) -> impl IntoElement {
+    let visible = Presence::while_open(open);
     when(
         move || visible.mounted(),
         move || {
             let layer = overlay()
                 .anchor_content(&at)
                 .offset(px(theme::SPACE_6))
-                .on_press_outside(move |_: &Point<Points>| state.inbox_open.set(false))
-                .on_cancel(move || state.inbox_open.set(false));
+                .on_press_outside(move |_: &Point<Points>| state.dock_popover.set(None))
+                .on_cancel(move || state.dock_popover.set(None));
             look::popup(
                 layer,
                 visible,
                 place,
                 align,
                 look::Trigger::Button(trigger),
-                inbox::popover(state),
+                content(),
             )
         },
     )
+}
+
+/// Opens `which` over the dock, or closes it when it is open.
+fn toggle(state: State, which: DockPopover) {
+    state
+        .dock_popover
+        .update(|o| *o = (*o != Some(which)).then_some(which));
 }
 
 /// The name shown: the call's server's, else the card's; 名字 before
@@ -159,7 +212,7 @@ fn face(state: State) -> impl IntoElement {
 
 /// The capsule: the name, which opens settings, and under it the voice
 /// line, then the bell. A press beside them opens settings too.
-fn capsule(state: State, trigger: ElementRef) -> impl IntoElement {
+fn capsule(state: State, trigger: ElementRef, signal: ElementRef) -> impl IntoElement {
     let name = move || shown_name(state);
     let shape = view()
         .absolute()
@@ -218,16 +271,18 @@ fn capsule(state: State, trigger: ElementRef) -> impl IntoElement {
                                 .accessibility_elements_hidden(true),
                         ),
                 )
-                .child(voice_line(state)),
+                .child(voice_line(state, signal)),
         )
         .child(bell(state, trigger))
 }
 
-/// Where the call is, in the accent, once online: its channel, then its
-/// server. On the way, the state word. A press shows the call's server,
-/// wherever the window was. One element to a screen reader: 已连接 and
-/// where, with 回到通话 as what a press does.
-fn voice_line(state: State) -> impl IntoElement {
+/// Where the call is, in the accent, once online: the signal, then its
+/// channel and its server. On the way, the state word. A press on the
+/// signal opens 网络; a press on the place shows the call's server,
+/// wherever the window was. Two elements to a screen reader: 网络详情
+/// with the signal's label, and 已连接 and where, with 回到通话 as what a
+/// press does.
+fn voice_line(state: State, trigger: ElementRef) -> impl IntoElement {
     let call = move || state.live.call().map(|s| state.live.shown(s));
     let phase = move || Phase::of(call().as_ref());
     let place = move || {
@@ -243,6 +298,18 @@ fn voice_line(state: State) -> impl IntoElement {
     };
     let spoken = move || call_spoken(state);
     let online = move || phase().connected();
+    let ink = move || {
+        if online() {
+            colors().accent_text
+        } else {
+            colors().text_secondary
+        }
+    };
+    let signal = move || call().map_or(Signal::Off, |s| Signal::of(&s));
+    let open = move || state.dock_popover.get() == Some(DockPopover::Network);
+    // The button overlaps the line's text row on every side but the
+    // right, so its hit area grows while the line keeps its height.
+    let pull = theme::half(theme::DOCK_SIGNAL - theme::FONT_META.line);
     // The line's place stays without a call, so the name never moves.
     view().h(px(theme::FONT_META.line)).child(when(
         move || call().is_some(),
@@ -250,42 +317,65 @@ fn voice_line(state: State) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(theme::SPACE_2))
+                .gap(px(theme::SPACE_1))
                 .min_w(px(0.0))
-                .accessible(true)
-                .role(AccessibilityRole::Button)
-                .label(spoken)
-                .hint(strings::BACK_TO_CALL)
-                .tooltip(tip(strings::BACK_TO_CALL))
-                .test_id("voice-line")
-                .row_feedback()
-                .on_press(move || state.back_to_call())
-                .child(dynamic(move || {
-                    let ink = if online() {
-                        colors().accent_text
-                    } else {
-                        colors().text_secondary
-                    };
-                    icon("speaker", theme::ICON_XS, move || ink)
-                }))
                 .child(
-                    text(move || {
-                        if online() {
-                            place()
-                        } else {
-                            phase().call_state().unwrap_or_default().get().to_owned()
-                        }
-                    })
-                    .font(theme::FONT_META)
-                    .text_color(move || {
-                        if online() {
-                            colors().accent_text
-                        } else {
-                            colors().text_secondary
-                        }
-                    })
-                    .one_line()
-                    .accessibility_elements_hidden(true),
+                    view()
+                        .w(px(theme::DOCK_SIGNAL))
+                        .h(px(theme::DOCK_SIGNAL))
+                        .my(px(-pull))
+                        .ml(px(-pull))
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(theme::RADIUS_ROW))
+                        .bg(move || {
+                            if open() {
+                                colors().fill_track
+                            } else {
+                                colors().fill_track.opacity(0.0)
+                            }
+                        })
+                        .key_feedback()
+                        .role(AccessibilityRole::Button)
+                        .label(move || {
+                            strings::spoken(&[strings::NETWORK_DETAILS.get(), &signal().label()])
+                        })
+                        .accessibility_state(move || AccessibilityState {
+                            expanded: Some(open()),
+                            ..AccessibilityState::default()
+                        })
+                        .tooltip(tip(move || signal().label()))
+                        .element_ref(&trigger)
+                        .test_id("signal")
+                        .on_press(move || toggle(state, DockPopover::Network))
+                        .child(icons::signal_glyph(signal, ink, theme::NET_GLYPH)),
+                )
+                .child(
+                    view()
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .accessible(true)
+                        .role(AccessibilityRole::Button)
+                        .label(spoken)
+                        .hint(strings::BACK_TO_CALL)
+                        .tooltip(tip(strings::BACK_TO_CALL))
+                        .test_id("voice-line")
+                        .row_feedback()
+                        .on_press(move || state.back_to_call())
+                        .child(
+                            text(move || {
+                                if online() {
+                                    place()
+                                } else {
+                                    phase().call_state().unwrap_or_default().get().to_owned()
+                                }
+                            })
+                            .font(theme::FONT_META)
+                            .text_color(ink)
+                            .one_line()
+                            .accessibility_elements_hidden(true),
+                        ),
                 )
         },
     ))
@@ -323,42 +413,39 @@ fn bell(state: State, trigger: ElementRef) -> impl IntoElement {
             ])
         }
     };
-    look::bare_key(
-        || "bell",
-        || strings::NOTIFICATIONS,
-        move || state.inbox_open.get(),
-    )
-    .label(label)
-    .accessibility_state(move || AccessibilityState {
-        expanded: Some(state.inbox_open.get()),
-        ..AccessibilityState::default()
-    })
-    .element_ref(&trigger)
-    .test_id("bell")
-    .on_press(move || state.inbox_open.update(|o| *o = !*o))
-    .child(when(
-        move || unread() > 0,
-        move || {
-            view()
-                .absolute()
-                .top(px(-theme::SPACE_1))
-                .right(px(-theme::SPACE_1))
-                .min_w(px(theme::BADGE))
-                .h(px(theme::BADGE))
-                .px(px(theme::SPACE_2))
-                .rounded_full()
-                .items_center()
-                .justify_center()
-                .bg(move || colors().badge_bg)
-                .test_id("bell-count")
-                .map(|v| motion::enter(v, theme::SPACE_2, 0.65))
-                .accessibility_elements_hidden(true)
-                .child(
-                    text(move || strings::count(unread()))
-                        .font(theme::FONT_BADGE)
-                        .tabular_nums()
-                        .text_color(move || colors().badge_text),
-                )
-        },
-    ))
+    let open = move || state.dock_popover.get() == Some(DockPopover::Inbox);
+    look::bare_key(|| "bell", || strings::NOTIFICATIONS, open)
+        .label(label)
+        .accessibility_state(move || AccessibilityState {
+            expanded: Some(open()),
+            ..AccessibilityState::default()
+        })
+        .element_ref(&trigger)
+        .test_id("bell")
+        .on_press(move || toggle(state, DockPopover::Inbox))
+        .child(when(
+            move || unread() > 0,
+            move || {
+                view()
+                    .absolute()
+                    .top(px(-theme::SPACE_1))
+                    .right(px(-theme::SPACE_1))
+                    .min_w(px(theme::BADGE))
+                    .h(px(theme::BADGE))
+                    .px(px(theme::SPACE_2))
+                    .rounded_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(move || colors().badge_bg)
+                    .test_id("bell-count")
+                    .map(|v| motion::enter(v, theme::SPACE_2, 0.65))
+                    .accessibility_elements_hidden(true)
+                    .child(
+                        text(move || strings::count(unread()))
+                            .font(theme::FONT_BADGE)
+                            .tabular_nums()
+                            .text_color(move || colors().badge_text),
+                    )
+            },
+        ))
 }

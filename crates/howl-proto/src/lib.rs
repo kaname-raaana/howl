@@ -49,5 +49,6 @@ pub use msg::{
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{
     KEEPALIVE_INTERVAL, MAX_DATAGRAM, MAX_VOICE, MIN_VOICE_FRAME, Opener, Sealer, VoiceId,
-    VoiceQuality, VoiceSetup, datagram_id, downlink, parse_downlink, parse_uplink, uplink,
+    VoiceQuality, VoiceSetup, datagram_id, datagram_seq, downlink, parse_downlink, parse_uplink,
+    uplink,
 };
