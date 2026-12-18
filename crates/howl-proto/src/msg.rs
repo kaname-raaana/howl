@@ -143,6 +143,12 @@ pub const MAX_EXTENSIONS: usize = 16;
 /// How long an extension link stays open. It lets one extension register
 /// and is then used up.
 pub const EXTENSION_LINK_TIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// A server lets one extension's key link at most `EXTENSION_LOGINS` times
+/// in any `EXTENSION_LOGIN_WINDOW`, and closes a link beyond that with
+/// `TooOften`. Each link that comes or goes tells every member, and the
+/// pace of reads stays with the key, not the link.
+pub const EXTENSION_LOGINS: usize = 4;
+pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
 
 // A held request holds the link's later Pings, so the client can hear no
 // Pong for a window and a ping interval, and must not time out.
@@ -1433,6 +1439,10 @@ pub enum CloseReason {
     /// An admin disabled the extension; it keeps its grant.
     #[wire(since = 3)]
     Disabled,
+    /// The extension's key linked more than `EXTENSION_LOGINS` times in
+    /// one `EXTENSION_LOGIN_WINDOW`; it may try again later.
+    #[wire(since = 3)]
+    TooOften,
 }
 
 /// A name shows as one line of text. Some character in it is a visible

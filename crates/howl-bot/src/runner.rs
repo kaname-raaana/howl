@@ -226,7 +226,7 @@ fn next(f: &Failure, name: &str) -> Next {
         Failure::Closed(Replaced) => stop("another runner logged in with this extension's key"),
         Failure::Closed(Banned) => stop("an admin banned this extension or its address"),
         Failure::Closed(BadName) => Next::Stop(format!("the server refused the name {name:?}")),
-        Failure::Closed(Full | TooSlow | Kicked | BadMessage) => Next::Retry,
+        Failure::Closed(Full | TooSlow | Kicked | BadMessage | TooOften) => Next::Retry,
         Failure::Link(LinkError::Window(window)) => Next::Stop(format!(
             "the server's version and this runner's do not talk: {window:?}"
         )),

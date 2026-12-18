@@ -2,7 +2,9 @@
 //! session's pace and passes on what the hub tells it. It reads no
 //! `ClientMsg`, so no extension can reach a member's or an admin's request.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 
 use howl_proto::{
     CloseReason, ExtAct, ExtEvent, Hash, IDLE_TIMEOUT, Link, LinkError, MOVE_BURST, MOVE_WINDOW,
@@ -15,6 +17,33 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::hub::{Act, Ending, ExtLogin, OUTBOX, Outbox, ToHub};
 use crate::pace::Window;
 use crate::{HandshakePermit, WRITE_TIMEOUT};
+
+/// The read and move windows of each extension, by its key. They outlast
+/// its links, so a link that follows or replaces another starts with what
+/// the last one left: linking again buys no reads. Only a key the hub let
+/// in gets windows, so they number at most the extensions registered
+/// while the server runs.
+#[derive(Clone, Default)]
+pub struct Paces(Arc<Mutex<HashMap<UserId, Pace>>>);
+
+struct Pace {
+    reads: Window,
+    /// Each move goes to everyone online, as a member's does.
+    moves: Window,
+}
+
+impl Paces {
+    /// Runs `f` on the windows of `id` and the time now, which is no
+    /// earlier than any spend of another link of `id` before.
+    fn with<T>(&self, id: UserId, f: impl FnOnce(&mut Pace, Instant) -> T) -> T {
+        let mut all = self.0.lock().unwrap();
+        let pace = all.entry(id).or_insert_with(|| Pace {
+            reads: Window::new(RATE_BURST, RATE_WINDOW),
+            moves: Window::new(MOVE_BURST, MOVE_WINDOW),
+        });
+        f(pace, Instant::now())
+    }
+}
 
 /// What `Open::Extension` gives.
 pub struct Opened {
@@ -31,6 +60,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     (id, ip, conn): (UserId, IpAddr, u64),
     opened: Opened,
     hub: mpsc::Sender<ToHub>,
+    paces: Paces,
     mut handshake: Option<HandshakePermit>,
 ) -> Ending {
     let Opened {
@@ -67,27 +97,31 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         return Ending::Lost;
     }
     let mut idle = Instant::now() + IDLE_TIMEOUT;
-    let mut reads = Window::new(RATE_BURST, RATE_WINDOW);
-    // Each move goes to everyone online, as a member's does.
-    let mut moves = Window::new(MOVE_BURST, MOVE_WINDOW);
+    // Until the hub lets the link in, it reads one action, which waits
+    // here, and spends nothing of its key's.
     let mut held: Option<ExtAct> = None;
     loop {
-        let now = Instant::now();
-        let mut paused = reads.wait(1, now);
+        let mut paused = None;
+        if unsaved.is_none() {
+            paused = paces.with(id, |p, now| p.reads.wait(1, now));
+        }
         if let Some(act) = held.take() {
-            let wait = match act {
-                ExtAct::Move { .. } => moves.wait(1, now),
-                _ => None,
+            let moves = matches!(act, ExtAct::Move { .. });
+            let wait = || {
+                paces.with(id, |p, now| {
+                    let wait = p.moves.wait(1, now);
+                    if wait.is_none() {
+                        p.moves.spend(1, now);
+                    }
+                    wait
+                })
             };
             if unsaved.is_some() {
                 held = Some(act);
-            } else if let Some(at) = wait {
+            } else if let Some(at) = moves.then(wait).flatten() {
                 paused = Some(at);
                 held = Some(act);
             } else {
-                if matches!(act, ExtAct::Move { .. }) {
-                    moves.spend(1, now);
-                }
                 let act = Act::Ext(act);
                 if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
                     break Ending::Lost;
@@ -113,9 +147,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             act = link.recv::<ExtAct>(), if held.is_none() && paused.is_none() => {
-                let now = Instant::now();
-                reads.spend(1, now);
-                idle = now + IDLE_TIMEOUT;
+                if unsaved.is_none() {
+                    paces.with(id, |p, now| p.reads.spend(1, now));
+                }
+                idle = Instant::now() + IDLE_TIMEOUT;
                 match act {
                     Ok(ExtAct::Say { text, mentions, .. })
                         if !valid_say(&text, false, None) || !valid_mentions(&text, &mentions) =>
@@ -145,4 +180,83 @@ pub async fn closed<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Ending {
     let _ = timeout(WRITE_TIMEOUT, link.send(&ExtEvent::Closed(reason))).await;
     Ending::Closed(reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use howl_proto::{ChannelId, Keypair, Scopes};
+    use tokio::io::DuplexStream;
+
+    use super::*;
+
+    /// A link of the extension `me` that `serve` runs with `paces`, which
+    /// the test, in the hub's place, lets in at once; the link runs while
+    /// its outbox is held.
+    async fn let_in(
+        me: &Keypair,
+        paces: &Paces,
+    ) -> (Link<DuplexStream>, mpsc::Receiver<ToHub>, Outbox<ExtEvent>) {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let key = Keypair::generate();
+        let public = *key.public();
+        let accepting = tokio::spawn(async move { howl_proto::accept(server, &key).await });
+        let link = howl_proto::connect(client, me, &public).await.unwrap();
+        let (served, peer) = accepting.await.unwrap().unwrap();
+        let (hub, mut from_link) = mpsc::channel(1);
+        let opened = Opened {
+            name: "Dice".into(),
+            avatar: None,
+            link: None,
+            wants: Wants {
+                api: 1,
+                version: "1".into(),
+                scopes: Scopes::ALL,
+            },
+        };
+        let at = (UserId(peer), [127, 0, 0, 1].into(), 1);
+        tokio::spawn(serve(served, at, opened, hub, paces.clone(), None));
+        let Some(ToHub::Extension(login)) = from_link.recv().await else {
+            panic!("no login")
+        };
+        login.saved.send(()).unwrap();
+        (link, from_link, login.out)
+    }
+
+    /// Sends `n` of `act`, each once the hub got the one before.
+    async fn sent(
+        link: &mut Link<DuplexStream>,
+        hub: &mut mpsc::Receiver<ToHub>,
+        n: usize,
+        act: ExtAct,
+    ) {
+        for _ in 0..n {
+            link.send(&act).await.unwrap();
+            assert!(matches!(hub.recv().await, Some(ToHub::Act { .. })));
+        }
+    }
+
+    /// A key's reads and moves outlast its link: the next link of the key
+    /// waits for the window the last one spent.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_link_of_a_key_starts_with_what_the_last_one_spent() {
+        let moving = ExtAct::Move {
+            re: 1,
+            channel: ChannelId(1),
+        };
+        for (n, act, window) in [
+            (RATE_BURST, ExtAct::Ping, RATE_WINDOW),
+            (MOVE_BURST, moving, MOVE_WINDOW),
+        ] {
+            let (me, paces) = (Keypair::generate(), Paces::default());
+            let (mut first, mut hub, _out) = let_in(&me, &paces).await;
+            let start = Instant::now();
+            sent(&mut first, &mut hub, n, act.clone()).await;
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            let (mut second, mut hub, _out) = let_in(&me, &paces).await;
+            sent(&mut second, &mut hub, 1, act).await;
+            assert_eq!(start.elapsed(), window);
+        }
+    }
 }

@@ -966,6 +966,7 @@ CloseReason = enum
   8 Banned
   9 Kicked
   10 Disabled
+  11 TooOften
 Codecs = u8 bits
   bit 0 H264
   bit 1 H265

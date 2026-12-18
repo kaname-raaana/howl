@@ -294,6 +294,7 @@ impl Server {
         });
         tasks.spawn(WRITER, joined(writer));
         let (key, hub) = (self.key, hub_tx.clone());
+        let paces = extension::Paces::default();
         let link = move |stream, ip, conn, handshake| {
             let shared = Arc::clone(&shared);
             conn::serve(
@@ -305,6 +306,7 @@ impl Server {
                 bounds.clone(),
                 shared,
                 bans.clone(),
+                paces.clone(),
                 Some(handshake),
             )
         };

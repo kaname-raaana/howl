@@ -260,6 +260,15 @@ fn member_list_tracks_live_events_and_refreshes_from_the_server() {
     t.msg(A, link, ServerMsg::Members(listed.clone()));
     assert_eq!(last_members(&mut t), Some(listed));
 
+    // A bot is no member, so its coming asks for no list: a bot that links
+    // again and again costs the members' requests nothing.
+    let dice = User {
+        bot: true,
+        ..user(4, 1)
+    };
+    let out = t.msg(A, link, ServerMsg::Joined(dice));
+    assert!(!out.contains(&Out::Send(A, ClientMsg::Members)), "{out:?}");
+
     // A known member's session changes the name and role, never `seen`.
     let mut bob_user = user(2, 1);
     bob_user.name = "Bobby".into();

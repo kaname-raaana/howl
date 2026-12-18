@@ -584,6 +584,7 @@ fn samples() -> Vec<(String, Sample)> {
         Event(ExtEvent::Granted(Scopes::ALL)),
         Event(ExtEvent::Pong),
         Event(ExtEvent::Closed(CloseReason::Disabled)),
+        Event(ExtEvent::Closed(CloseReason::TooOften)),
         Act(ExtAct::Ping),
         Act(ExtAct::Say {
             re: 1,

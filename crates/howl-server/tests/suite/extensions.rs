@@ -5,9 +5,11 @@ use std::path::Path;
 
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
 use howl_proto::{
-    ChannelId, ClientMsg, CloseReason, Denied, ExtAct, ExtEvent, ExtensionInfo, Keypair, Mention,
-    PublicKey, SayId, Scopes, ServerMsg, Token, User, UserId,
+    ChannelId, ClientMsg, CloseReason, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
+    ExtEvent, ExtensionInfo, Keypair, Mention, PublicKey, SayId, Scopes, ServerMsg, Token, User,
+    UserId,
 };
+use tokio::time::advance;
 
 const LOBBY: ChannelId = ChannelId(1);
 const SIDE: ChannelId = ChannelId(2);
@@ -552,6 +554,25 @@ async fn a_bot_disabled_and_hidden_at_once_leaves_the_list() {
             .await;
         assert_eq!(bot.closed().await, CloseReason::Disabled);
         assert!(left_before_pong(&mut bob, bot.id).await, "Bob saw it leave");
+    })
+    .await;
+}
+
+/// A key links at most `EXTENSION_LOGINS` times in any
+/// `EXTENSION_LOGIN_WINDOW`, so linking again and again tells the members
+/// of no more than that.
+#[tokio::test(start_paused = true)]
+async fn a_key_that_links_too_often_waits_for_its_window() {
+    held(async {
+        let mut s = setup().await;
+        let (_bot, me) = s.bot("Dice", Scopes::ALL, PRESENCE).await;
+        for _ in 1..EXTENSION_LOGINS {
+            s.connect(&me, "Dice", None, Scopes::ALL).await.unwrap();
+        }
+        let refused = s.connect(&me, "Dice", None, Scopes::ALL).await.err();
+        assert_eq!(refused, Some(CloseReason::TooOften));
+        advance(EXTENSION_LOGIN_WINDOW).await;
+        s.connect(&me, "Dice", None, Scopes::ALL).await.unwrap();
     })
     .await;
 }

@@ -4,10 +4,11 @@
 
 use howl_proto::{
     BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
-    CloseReason, Color, Denied, ExtAct, ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash,
-    KEPT_MENTIONS, LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST,
-    PUT_REFILL, Picture, Posted, Purpose, RELAY_BITRATES, Scopes, ServerInfo, ServerMsg, ShareEnd,
-    Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, now_ms,
+    CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct, ExtEvent,
+    GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS, LaneId, MAX_CHANNELS, MAX_FILE,
+    MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture, Posted, Purpose,
+    RELAY_BITRATES, Scopes, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS, User, UserId,
+    VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -16,7 +17,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::index::Index;
 use crate::members::Book;
-use crate::pace::Bucket;
+use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
 use crate::store::{MentionRead, Put, Writes};
@@ -288,6 +289,9 @@ struct Hub {
     online: HashMap<UserId, Session>,
     /// By user, while online or while what they spent still counts.
     budgets: HashMap<UserId, Budget>,
+    /// The links each extension's key opened lately, kept while it is
+    /// registered.
+    ext_logins: HashMap<UserId, Window>,
     voice: mpsc::UnboundedSender<ToVoice>,
     writes: Writes,
     book: Book,
@@ -384,6 +388,7 @@ impl Hub {
             reads,
             online: HashMap::new(),
             budgets: HashMap::new(),
+            ext_logins: HashMap::new(),
             voice,
             writes,
             book,
@@ -916,6 +921,7 @@ impl Hub {
                 })
             }
             ClientMsg::RemoveExtension(id) => (self.book.remove_extension(by, id)).map(|()| {
+                self.ext_logins.remove(&id);
                 self.end(id, Ending::Closed(CloseReason::Removed));
                 self.send(To::All, self.extensions());
             }),
@@ -1534,6 +1540,13 @@ impl Hub {
         let Ok(first) = out.tx.try_reserve_many(first) else {
             return;
         };
+        let at = Instant::now();
+        let logins = (self.ext_logins.entry(id))
+            .or_insert_with(|| Window::new(EXTENSION_LOGINS, EXTENSION_LOGIN_WINDOW));
+        if logins.wait(1, at).is_some() {
+            let _ = out.close.send(CloseReason::TooOften);
+            return;
+        }
         let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
         let avatar = avatar.filter(|h| self.index.fits(*h, Purpose::Avatar));
         let (now, book) = (now_ms(), &mut self.book);
@@ -1541,8 +1554,12 @@ impl Hub {
             book.admit_extension(id, ip, &name, avatar, link, &wants, now, online_full)
         {
             let _ = out.close.send(reason);
+            let book = &self.book;
+            self.ext_logins
+                .retain(|id, _| book.extensions.contains_key(id));
             return;
         }
+        self.ext_logins.get_mut(&id).unwrap().spend(1, at);
         let kept = self.keep_book();
         self.end(id, Ending::Closed(CloseReason::Replaced));
         if let Some(hash) = avatar {
