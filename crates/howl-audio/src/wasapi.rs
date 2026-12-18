@@ -139,7 +139,7 @@ impl Platform for Wasapi {
     ) -> Result<Unit, DeviceError> {
         let echo = match cancel_echo {
             true => Echo::Software,
-            false => Echo::Off,
+            false => Echo::Off { levels: false },
         };
         Unit::open(
             &self.devices.enumerator,

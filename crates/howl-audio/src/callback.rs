@@ -66,20 +66,22 @@ impl Shared {
     }
 }
 
-/// Who removes the speaker's echo from a unit's microphone, and so
-/// whether `Media` levels it: only the platform's voice processing may
-/// level it already.
+/// Who removes the speaker's echo from a unit's microphone, and whether
+/// the platform levels it, so that `Media` levels it only where the
+/// platform does not: one gain control on another would raise the voice
+/// twice. `levels`: the platform's automatic gain control is on, or the
+/// platform could not say that it is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Echo {
     /// The platform's voice processing, before the samples reach the
-    /// callback. `levels`: it has automatic gain control too.
+    /// callback.
     #[allow(dead_code, reason = "Windows opens units with Software or Off")]
     Platform { levels: bool },
     /// A `Canceller` of the unit's own, between the microphone and the
     /// callback, fed what the callback plays but the user's own voice.
     Software,
-    /// Nothing: the owner turned echo cancellation off.
-    Off,
+    /// No canceller: the owner turned echo cancellation off.
+    Off { levels: bool },
 }
 
 /// One unit's way into the callback: the Duplex's Shared, and what a period
@@ -121,7 +123,10 @@ impl Feed {
                 canceller,
                 own: vec![0.0; own].into(),
                 epoch: shared.boundary.epoch(),
-                leveled: echo == Echo::Platform { levels: true },
+                leveled: matches!(
+                    echo,
+                    Echo::Platform { levels: true } | Echo::Off { levels: true }
+                ),
                 unit: shared.units.fetch_add(1, Relaxed) + 1,
             }),
         }
@@ -359,7 +364,7 @@ mod tests {
             }
             fed += len;
         }
-        for echo in [Echo::Platform { levels: true }, Echo::Off] {
+        for echo in [Echo::Platform { levels: true }, Echo::Off { levels: false }] {
             let (input, _) = echo_run(echo, None);
             assert_eq!(input.len(), fed, "{echo:?}");
             assert_eq!(input, mic[..fed], "{echo:?}");
@@ -522,7 +527,11 @@ mod tests {
                 mine.lock().unwrap().extend_from_slice(output);
             },
         ));
-        let echo = if deaf { Echo::Off } else { Echo::Software };
+        let echo = if deaf {
+            Echo::Off { levels: false }
+        } else {
+            Echo::Software
+        };
         let feed = Feed::new(&shared, 480, echo);
         let mut canceller = Canceller::new();
         for span in talk.as_chunks::<480>().0 {
@@ -595,8 +604,8 @@ mod tests {
         let boundary = Boundary::default();
         let shared = Arc::new(Shared::new(boundary.clone(), |_, _, _, _| {}));
         let before = boundary.epoch();
-        let _first = Feed::new(&shared, FRAMES, Echo::Off);
-        let second = Feed::new(&shared, FRAMES, Echo::Off);
+        let _first = Feed::new(&shared, FRAMES, Echo::Off { levels: false });
+        let second = Feed::new(&shared, FRAMES, Echo::Off { levels: false });
         assert_eq!(boundary.epoch(), before + 2);
         // Each period's read gets the epoch as it is then.
         boundary.cross();
@@ -620,7 +629,7 @@ mod tests {
                 seen.lock().unwrap().push(mic.unit);
             },
         ));
-        let first = Feed::new(&shared, FRAMES, Echo::Off);
+        let first = Feed::new(&shared, FRAMES, Echo::Off { levels: false });
         let second = Feed::new(&shared, FRAMES, Echo::Software);
         for feed in [&first, &second, &first] {
             feed.run(&mut [0.0; FRAMES], |_, _| true);
@@ -637,7 +646,8 @@ mod tests {
             (Echo::Platform { levels: true }, true),
             (Echo::Platform { levels: false }, false),
             (Echo::Software, false),
-            (Echo::Off, false),
+            (Echo::Off { levels: true }, true),
+            (Echo::Off { levels: false }, false),
         ] {
             let heard = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&heard);

@@ -111,13 +111,13 @@ impl Duplex {
     /// drops: it gets microphone samples and fills as many speaker samples,
     /// 48 kHz mono. It also gets the samples' `Mic`, which `Media::process`
     /// takes: the capture boundary's epoch for them, the unit that
-    /// captured them, and whether the platform's voice processing levels
-    /// them, which only VPIO with its processing on and Android's, where
-    /// it has automatic gain control, do. Where a `Canceller` runs, it gets the buffer that
-    /// `Media::process` takes as `own`, else None. The length can change
-    /// between calls. Where a
-    /// `Canceller` runs, the microphone samples come 9 ms late, and less
-    /// than 10 ms more for periods that are not whole 10 ms chunks.
+    /// captured them, and whether the platform levels them. Only VPIO and
+    /// Android's voice processing do, where their automatic gain control
+    /// reads on, or on VPIO where it would not say. Where a `Canceller`
+    /// runs, it gets the buffer that `Media::process` takes as `own`, else
+    /// None. The length can change between calls. Where a `Canceller`
+    /// runs, the microphone samples come 9 ms late, and less than 10 ms
+    /// more for periods that are not whole 10 ms chunks.
     /// Samples it leaves unwritten play as silence. A switch silences it
     /// until the old audio has gone and the new one runs: on macOS about
     /// 1 s between built-in devices, 1.1 to 1.6 s to or from an iPhone's
