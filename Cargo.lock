@@ -1232,6 +1232,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "howl-bot"
+version = "0.1.4"
+dependencies = [
+ "howl-proto",
+ "howl-server",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "howl-checks"
 version = "0.1.4"
 dependencies = [
