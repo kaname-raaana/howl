@@ -275,10 +275,10 @@ impl Client {
 
     /// Sends a chat message to `channel` on `server`. Each one is a
     /// message of its own, so the text may repeat. Only the core knows
-    /// whether this user is still in that channel when it reads the
-    /// message, so it answers, once it has: `Ok` if it kept the message,
-    /// to send or as failed, else why not. The text goes as `chat_text`
-    /// makes it. Never blocks.
+    /// whether that channel takes it when it reads the message, as
+    /// `Model::say` tells, so it answers, once it has: `Ok` if it kept
+    /// the message, to send or as failed, else why not. The text goes as
+    /// `chat_text` makes it. Never blocks.
     pub fn say(
         &self,
         server: ServerKey,
@@ -319,8 +319,9 @@ impl Client {
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
     }
 
-    /// Sends a failed message again, if the user is in its channel and
-    /// the server is online. The core answers once it has read it: `Ok`,
+    /// Sends a failed message again, in its channel, if the server is
+    /// online and still has that channel; one before wire revision 3 only
+    /// while the user is there. The core answers once it has read it: `Ok`,
     /// or why the message stays failed, as for a new one. Never blocks.
     pub fn resend(&self, id: i64) -> impl Future<Output = Sent> + Send + use<> {
         let (kept, answer) = oneshot::channel();

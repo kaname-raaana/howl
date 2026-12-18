@@ -13,8 +13,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::chat::Line;
 use crate::view::{
-    Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate, ShareFps,
-    ShareQuality, Threshold, Token, Transmit, UserId, Volume,
+    Availability, Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate,
+    ShareFps, ShareQuality, Threshold, Token, Transmit, UserId, Volume,
 };
 
 pub const STORE_FILE: &str = "howl.db";
@@ -47,7 +47,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message this user has read in each channel of each server.
@@ -60,8 +60,11 @@ const READ: &str = "CREATE TABLE read (
 
 /// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next. A migrated
 /// store's columns match a new one's, defaults included.
-const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] =
-    ["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"];
+const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [
+    "ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;",
+    "ALTER TABLE setting ADD COLUMN availability INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE setting ADD COLUMN note TEXT;",
+];
 
 /// The microphone and the sound as one state, so sound off without mute
 /// cannot be stored.
@@ -145,6 +148,10 @@ pub struct Prefs {
     pub talk_key: Option<Trigger>,
     pub cues: bool,
     pub notify: bool,
+    /// Per device: each device of this user's sends its own.
+    pub availability: Availability,
+    /// Holds `valid_name`.
+    pub note: Option<String>,
     /// The largest picture this user's shares send.
     pub share_quality: ShareQuality,
     pub share_fps: ShareFps,
@@ -173,6 +180,8 @@ impl Default for Prefs {
             talk_key: None,
             cues: true,
             notify: true,
+            availability: Availability::Online,
+            note: None,
             share_quality: ShareQuality::default(),
             share_fps: ShareFps::default(),
             share_bitrate: ShareBitrate::default(),
@@ -308,7 +317,9 @@ impl Store {
                      share_fps INTEGER NOT NULL DEFAULT 60,
                      -- Mbit/s, 0 for what the size and frame rate are given.
                      share_bitrate INTEGER NOT NULL DEFAULT 0,
-                     echo_cancel INTEGER NOT NULL DEFAULT 1
+                     echo_cancel INTEGER NOT NULL DEFAULT 1,
+                     availability INTEGER NOT NULL DEFAULT 0,
+                     note TEXT
                  ) STRICT;
                  CREATE TABLE volume (
                      user BLOB PRIMARY KEY,
@@ -371,7 +382,7 @@ impl Store {
                 "SELECT name, mic, active, input_device, output_device, denoise, avatar,
                         transmit, talk_key, cues, notify, share_quality, share_db,
                         share_muted, share_sound, threshold, share_fps, share_bitrate,
-                        echo_cancel
+                        echo_cancel, availability, note
                  FROM setting",
                 [],
                 |row| {
@@ -395,6 +406,11 @@ impl Store {
                         talk_key: row.get::<_, Option<i64>>(8)?.and_then(talk_key_from),
                         cues: on(9)?,
                         notify: on(10)?,
+                        availability: availability_from(row.get(19)?),
+                        // A note a hand edit broke would close the link.
+                        note: row
+                            .get::<_, Option<String>>(20)?
+                            .filter(|n| howl_proto::valid_name(n)),
                         share_quality: quality_from(row.get(11)?),
                         share_volume: Volume {
                             db: clamp_db(row.get(12)?),
@@ -527,9 +543,9 @@ impl Store {
                          (id, name, mic, active, input_device, output_device, denoise, avatar,
                           transmit, talk_key, cues, notify, share_quality, share_db,
                           share_muted, share_sound, threshold, share_fps, share_bitrate,
-                          echo_cancel)
+                          echo_cancel, availability, note)
                      VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18, ?19)",
+                         ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                     params![
                         p.name,
                         mic_to(p.mic),
@@ -550,6 +566,8 @@ impl Store {
                         i64::from(p.share_fps.fps()),
                         i64::from(p.share_bitrate.mbps().unwrap_or(0)),
                         i64::from(p.echo_cancel),
+                        availability_to(p.availability),
+                        p.note,
                     ],
                 )?,
                 Write::Volume(user, Some(Volume { db, muted })) => tx.execute(
@@ -637,6 +655,14 @@ code_enum!(
     2 => Mic::SoundOff { was_muted: false },
     3 => Mic::SoundOff { was_muted: true }
     => Mic::SoundOff { was_muted: true }
+);
+
+code_enum!(
+    availability_to, availability_from, Availability,
+    0 => Availability::Online,
+    1 => Availability::Away,
+    2 => Availability::Busy
+    => Availability::Online
 );
 
 code_enum!(
@@ -863,6 +889,8 @@ mod tests {
             talk_key: Some(Trigger::Button(Button::Back)),
             cues: false,
             notify: false,
+            availability: Availability::Busy,
+            note: Some("写代码".into()),
             share_quality: ShareQuality::Original,
             share_fps: ShareFps::F120,
             share_bitrate: ShareBitrate::M16,
@@ -939,9 +967,10 @@ mod tests {
         assert_eq!(kept.next_line, 3);
     }
 
-    /// A schema 1 store, from before echo cancellation was a setting,
-    /// keeps its servers and settings, turns echo cancellation on, and
-    /// ends with a new store's columns.
+    /// A schema 1 store, from before echo cancellation and availability
+    /// were settings, keeps its servers and settings, turns echo
+    /// cancellation on, shows this user online with no note, and ends with
+    /// a new store's columns.
     #[test]
     fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
         let dir = tempfile::tempdir().unwrap();
@@ -950,6 +979,8 @@ mod tests {
             name: "Ann".into(),
             denoise: false,
             echo_cancel: false,
+            availability: Availability::Busy,
+            note: Some("忙".into()),
             ..Prefs::default()
         };
         let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
@@ -965,14 +996,21 @@ mod tests {
         };
         let new = columns(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
-        file.execute_batch("ALTER TABLE setting DROP COLUMN echo_cancel; PRAGMA user_version = 1;")
-            .unwrap();
+        file.execute_batch(
+            "ALTER TABLE setting DROP COLUMN echo_cancel;
+             ALTER TABLE setting DROP COLUMN availability;
+             ALTER TABLE setting DROP COLUMN note;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
         drop(file);
 
         let kept = Store::open(&path).unwrap().load().unwrap();
         assert_eq!(kept.servers, [saved(1)]);
         let on = Prefs {
             echo_cancel: true,
+            availability: Availability::Online,
+            note: None,
             ..prefs
         };
         assert_eq!(kept.prefs, on);

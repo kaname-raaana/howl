@@ -1010,6 +1010,9 @@ mod tests {
             admin: false,
             avatar: None,
             silenced: false,
+            in_voice: true,
+            availability: Default::default(),
+            note: None,
         };
         Room {
             version: howl_client::VERSION,
@@ -1034,6 +1037,8 @@ mod tests {
                 .map(member)
                 .collect(),
             going: None,
+            viewing: None,
+            presence: true,
             rights: Default::default(),
             notice: None,
             share: None,
