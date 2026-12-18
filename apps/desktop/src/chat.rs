@@ -472,12 +472,12 @@ fn failed_line(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl
         .test_id("resend")
         // The row is the keyboard's stop; its menu holds 重新发送.
         .focusable(false)
-        .on_press(move || resend(state, untracked(get).id))
+        .on_press(move || resend(state, &untracked(get)))
 }
 
-fn resend(state: State, id: i64) {
+fn resend(state: State, m: &Message) {
     let server = untracked(|| state.live.server());
-    state.live.resend(server.as_ref(), id);
+    state.live.resend(server.as_ref(), m);
 }
 
 /// The keys over a message's top right while the pointer is on it: 复制
@@ -518,7 +518,7 @@ fn tools(state: State, get: impl Fn() -> Message + Copy + 'static) -> impl IntoE
             move || get().delivery == Delivery::Failed,
             move || {
                 key("rotate", strings::RESEND, "resend-key")
-                    .on_press(move || resend(state, untracked(get).id))
+                    .on_press(move || resend(state, &untracked(get)))
             },
         ))
 }
@@ -536,11 +536,12 @@ fn message_menu(state: State, m: Message, at: Option<Point<Points>>) {
     if m.delivery == Delivery::Failed {
         let id = m.id;
         let server = move || untracked(|| state.live.server());
+        let can = scene::can_resend(server().as_ref(), &m);
         items.push(
             MenuItem::new(strings::RESEND.get())
-                .disabled(!scene::can_resend(server().as_ref()))
+                .disabled(!can)
                 .on_select(move || {
-                    core(|c| c.resend(server().as_ref(), id));
+                    core(|c| c.resend(server().as_ref(), &m));
                 }),
         );
         items.push(

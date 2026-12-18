@@ -547,7 +547,7 @@ impl Model {
                 let Some(e) = entry(&mut self.servers, server) else {
                     return;
                 };
-                e.messages.mark_read(server, channel, seq, &mut self.fx);
+                (e.messages).mark_read((server, self.me), channel, seq, &mut self.fx);
             }
             Action::FetchFile { server, file } => {
                 let Some(e) = entry(&mut self.servers, server) else {
@@ -1180,7 +1180,10 @@ impl Model {
             return Ok(());
         };
         let key = e.saved.key;
-        if e.messages.resend(key, id, room.max_file, c, &mut self.fx)? {
+        let mine = (key, room.me_id());
+        if e.messages
+            .resend(mine, id, room.max_file, c, &mut self.fx)?
+        {
             self.flush(key);
         }
         Ok(())
@@ -1448,6 +1451,7 @@ impl Model {
         for e in &mut self.servers {
             let again = !matches!(e.conn, Conn::Off);
             e.end(Conn::Off, &mut self.shares, &mut self.fx);
+            e.forget_identity(&mut self.fx);
             if again {
                 let tries = conn::Tries::default();
                 e.dial(
@@ -1745,6 +1749,15 @@ impl Entry {
             device_until: None,
             started: shares::Starts::default(),
         }
+    }
+
+    /// The device is another identity: what the server told the old one
+    /// of itself goes, its read marks, its mentions and its color there.
+    /// The next login tells the new one's.
+    fn forget_identity(&mut self, fx: &mut Fx) {
+        self.messages.forget_identity();
+        self.saved.color = None;
+        fx.write(Write::Server(self.saved.clone()));
     }
 
     /// Who this user may mention: everyone online, by the name they have

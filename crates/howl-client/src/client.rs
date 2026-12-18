@@ -238,6 +238,7 @@ impl Client {
         sink: impl Fn(Vec<Update>) + Send + 'static,
     ) -> io::Result<Self> {
         let me = identity(dir)?;
+        let user = UserId(*me.public());
         let lock = std::fs::File::create(dir.join(LOCK_FILE))?;
         lock.try_lock().map_err(|_| {
             io::Error::new(
@@ -245,10 +246,10 @@ impl Client {
                 format!("another Howl client uses {}", dir.display()),
             )
         })?;
-        let store = Store::open(&dir.join(STORE_FILE))?;
-        let kept = store.load().map_err(io::Error::other)?;
+        let store = Store::open(&dir.join(STORE_FILE), user)?;
+        let kept = store.load(user).map_err(io::Error::other)?;
         let cache = Cache::open(&dir.join(IMAGES_DIR))?;
-        let mut model = Model::new(UserId(*me.public()), kept, cache);
+        let mut model = Model::new(user, kept, cache);
         model.set_output_carries_mic(media.output_carries_mic());
         model.set_outputs_without_input(media.outputs_without_input());
         let (to_store, batches) = std::sync::mpsc::channel::<Vec<Write>>();
@@ -873,6 +874,8 @@ mod tests {
 
     use super::*;
 
+    const ME: UserId = UserId([1; 32]);
+
     /// Media that notes when the loop collects.
     #[derive(Clone, Default)]
     struct Polls(Arc<Mutex<Vec<Instant>>>);
@@ -931,8 +934,12 @@ mod tests {
         let polls = Polls::default();
         let (_actions, rx) = mpsc::unbounded_channel();
         let me = Keypair::generate();
-        let kept = Store::open(":memory:".as_ref()).unwrap().load().unwrap();
-        let model = Model::new(UserId(*me.public()), kept, Cache::empty("/".into()));
+        let user = UserId(*me.public());
+        let kept = Store::open(":memory:".as_ref(), user)
+            .unwrap()
+            .load(user)
+            .unwrap();
+        let model = Model::new(user, kept, Cache::empty("/".into()));
         let (to_store, _batches) = std::sync::mpsc::channel();
         let (_stop, stopped) = oneshot::channel();
         let parts = Parts {
@@ -962,7 +969,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join(STORE_FILE);
-        let store = Store::open(&db_path).unwrap();
+        let store = Store::open(&db_path, ME).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -990,7 +997,7 @@ mod tests {
         // Verify the store thread flushes while the sender is still live.
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
-            let kept = Store::open(&db_path).unwrap().load().unwrap();
+            let kept = Store::open(&db_path, ME).unwrap().load(ME).unwrap();
             if kept.prefs.name == "Ann" && kept.prefs.mic == crate::store::Mic::Muted {
                 break;
             }
@@ -1010,7 +1017,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join(STORE_FILE);
-        let store = Store::open(&db_path).unwrap();
+        let store = Store::open(&db_path, ME).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();

@@ -52,7 +52,11 @@ impl Transfer {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// The file is where the user chose.
     Exported,
+    /// The app the user chose has the file to read, and may not have kept
+    /// it yet.
+    Shared,
     Imported,
     /// The file held the identity this device uses already.
     Same,
@@ -63,6 +67,7 @@ impl Outcome {
     fn line(self) -> &'static str {
         match self {
             Outcome::Exported => strings::IDENTITY_EXPORTED.get(),
+            Outcome::Shared => strings::IDENTITY_SHARED.get(),
             Outcome::Imported => strings::IDENTITY_IMPORTED.get(),
             Outcome::Same => strings::IDENTITY_SAME.get(),
             Outcome::Failed(problem) => problem.line(),

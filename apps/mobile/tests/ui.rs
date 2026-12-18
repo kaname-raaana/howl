@@ -3316,7 +3316,8 @@ fn identity_file(os: Os) {
     assert!(shows(&app, strings::ONE_DEVICE_ONLINE));
 
     let shared = JsonValue::from_iter([("action", JsonValue::from("shared"))]);
-    app.call_fake(SHARE, "answer", &[shared]).unwrap();
+    app.call_fake(SHARE, "answer", std::slice::from_ref(&shared))
+        .unwrap();
     app.tap("id:export-identity");
     app.type_text("id:passphrase", "correct horse").unwrap();
     app.type_text("id:passphrase-again", "correct hors")
@@ -3327,12 +3328,39 @@ fn identity_file(os: Os) {
     });
     app.type_text("id:passphrase-again", "e").unwrap();
     app.tap("id:export");
-    until(&mut app, "exported", |a| {
-        shows(a, strings::IDENTITY_EXPORTED)
-    });
+    // iOS answers once the app finished with the file; Android once the
+    // user chose the app, which reads the file after, so it stays.
+    let (done, stays) = match os {
+        Os::Ios => (strings::IDENTITY_EXPORTED, false),
+        _ => (strings::IDENTITY_SHARED, true),
+    };
+    until(&mut app, "exported", |a| shows(a, done));
     let files = shared_files(&mut app);
     assert_eq!(files.len(), 1, "{os:?}: {files:?}");
     assert!(files[0].ends_with(".howlid"), "{files:?}");
+    let exists = |f: &String| std::path::Path::new(f).exists();
+    assert_eq!(exists(&files[0]), stays, "{os:?}");
+    if stays {
+        // The next export takes a path of its own, and the first file goes.
+        app.call_fake(SHARE, "answer", std::slice::from_ref(&shared))
+            .unwrap();
+        app.tap("id:export-identity");
+        app.type_text("id:passphrase", "correct horse").unwrap();
+        app.type_text("id:passphrase-again", "correct horse")
+            .unwrap();
+        app.tap("id:export");
+        let mut files = Vec::new();
+        for _ in 0..WAIT.as_millis() / 50 {
+            files = shared_files(&mut app);
+            if files.len() == 2 {
+                break;
+            }
+            app.tick(50);
+        }
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_ne!(files[0], files[1]);
+        assert!(!exists(&files[0]) && exists(&files[1]), "{files:?}");
+    }
 
     let file = Keypair::from_private(
         std::fs::read(peer_dir.join(howl_client::IDENTITY_FILE))

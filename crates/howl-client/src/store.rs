@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
 use howl_proto::{ChannelId, ChatFile, Mention, Picture, SayId};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
 
 use crate::chat::Line;
 use crate::view::{
@@ -50,20 +51,32 @@ impl std::error::Error for NewerStore {}
 const VERSION: i32 = 3;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
-/// The newest message this user has read in each channel of each server.
+/// The newest message each identity of this device has read in each
+/// channel of each server. An import changes the identity, and a mark
+/// of another identity is never this one's.
 const READ: &str = "CREATE TABLE read (
+    user BLOB NOT NULL,
     server BLOB NOT NULL,
     channel INTEGER NOT NULL,
     seq INTEGER NOT NULL,
-    PRIMARY KEY (server, channel)
+    PRIMARY KEY (user, server, channel)
 ) STRICT, WITHOUT ROWID;";
 
-/// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next. A migrated
-/// store's columns match a new one's, defaults included.
-const MIGRATIONS: [&str; (VERSION - OLDEST) as usize] = [
-    "ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;",
-    "ALTER TABLE setting ADD COLUMN mute_key INTEGER;
-     ALTER TABLE setting ADD COLUMN deafen_key INTEGER;",
+/// `MIGRATIONS[i]` brings schema `OLDEST + i` to the next, in batches of
+/// statements. A migrated store's columns match a new one's, defaults
+/// included. `?1` in a statement is the identity that opens the store:
+/// read marks named no identity before schema 3, and a build without
+/// import used one.
+const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
+    &["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"],
+    &[
+        "ALTER TABLE setting ADD COLUMN mute_key INTEGER;
+         ALTER TABLE setting ADD COLUMN deafen_key INTEGER;
+         ALTER TABLE read RENAME TO read_2;",
+        READ,
+        "INSERT INTO read SELECT ?1, server, channel, seq FROM read_2;
+         DROP TABLE read_2;",
+    ],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -193,7 +206,8 @@ pub struct Kept {
     pub lines: Vec<(ServerKey, ChannelId, Line)>,
     /// Above every id ever given to a line.
     pub next_line: i64,
-    /// The newest message read in each channel of each server.
+    /// The newest message the identity that loads read in each channel
+    /// of each server.
     pub reads: Vec<(ServerKey, ChannelId, u64)>,
 }
 
@@ -220,8 +234,9 @@ pub enum Write {
         line: Line,
     },
     RemoveLine(i64),
-    /// This user read the channel up to the message `seq`.
+    /// The identity `user` read the channel up to the message `seq`.
     Read {
+        user: UserId,
         server: ServerKey,
         channel: ChannelId,
         seq: u64,
@@ -231,9 +246,10 @@ pub enum Write {
 impl Store {
     /// Opens the file, or memory for `:memory:`, and creates the schema in
     /// an empty one. A store from `OLDEST` on moves up to this schema and
-    /// keeps what it holds, after a copy as `copy_before_migration` says.
-    /// Any other file is refused and left as it was.
-    pub fn open(path: &Path) -> io::Result<Self> {
+    /// keeps what it holds, after a copy as `copy_before_migration` says;
+    /// its read marks become `me`'s. Any other file is refused and left as
+    /// it was.
+    pub fn open(path: &Path, me: UserId) -> io::Result<Self> {
         let db = Connection::open(path).map_err(io::Error::other)?;
         let version: i32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -266,11 +282,7 @@ impl Store {
             .map_err(io::Error::other)?;
         if !create && version < VERSION {
             copy_before_migration(&db, path, version)?;
-            let steps = MIGRATIONS[(version - OLDEST) as usize..].concat();
-            db.execute_batch(&format!(
-                "BEGIN; {steps} PRAGMA user_version = {VERSION}; COMMIT;"
-            ))
-            .map_err(io::Error::other)?;
+            migrate(&db, version, me).map_err(io::Error::other)?;
         }
         if create {
             db.execute_batch(&format!(
@@ -353,7 +365,8 @@ impl Store {
         Ok(Self { db })
     }
 
-    pub fn load(&self) -> rusqlite::Result<Kept> {
+    /// What the store holds, with the read marks of `me` only.
+    pub fn load(&self, me: UserId) -> rusqlite::Result<Kept> {
         let mut servers = self.db.prepare(
             "SELECT key, addr, label, name, connect, invite, avatar, color FROM server ORDER BY id",
         )?;
@@ -449,12 +462,14 @@ impl Store {
                 |row| row.get::<_, i64>(0),
             )
             .optional()?;
-        let reads = (self.db.prepare("SELECT server, channel, seq FROM read")?)
-            .query_map([], |row| {
-                let seq = row.get::<_, i64>(2)? as u64;
-                Ok((ServerKey(row.get(0)?), ChannelId(row.get(1)?), seq))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let reads = (self
+            .db
+            .prepare("SELECT server, channel, seq FROM read WHERE user = ?1")?)
+        .query_map([me.0], |row| {
+            let seq = row.get::<_, i64>(2)? as u64;
+            Ok((ServerKey(row.get(0)?), ChannelId(row.get(1)?), seq))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
         Ok(Kept {
             servers,
             prefs,
@@ -606,12 +621,14 @@ impl Store {
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
                 Write::Read {
+                    user,
                     server,
                     channel,
                     seq,
                 } => tx.execute(
-                    "INSERT OR REPLACE INTO read (server, channel, seq) VALUES (?1, ?2, ?3)",
-                    params![server.0, channel.0, *seq as i64],
+                    "INSERT OR REPLACE INTO read (user, server, channel, seq)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![user.0, server.0, channel.0, *seq as i64],
                 )?,
             };
         }
@@ -725,6 +742,27 @@ fn key_from(code: i64) -> Option<Trigger> {
         }
         _ => Trigger::Key(Key::from_usage(u16::try_from(code).ok()?)?),
     })
+}
+
+/// Brings the store from schema `version` to `VERSION` in one
+/// transaction, `?1` of each statement bound to `me`.
+fn migrate(db: &Connection, version: i32, me: UserId) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for batch in MIGRATIONS[(version - OLDEST) as usize..]
+        .iter()
+        .copied()
+        .flatten()
+    {
+        let mut statements = Batch::new(&tx, batch);
+        while let Some(mut statement) = statements.next()? {
+            match statement.parameter_count() {
+                0 => statement.execute([])?,
+                _ => statement.execute([me.0])?,
+            };
+        }
+    }
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()
 }
 
 /// Copies the store at `path`, of schema `version`, to
@@ -857,6 +895,28 @@ fn is_transient(err: &rusqlite::Error) -> bool {
 mod tests {
     use super::*;
 
+    const ME: UserId = UserId([1; 32]);
+
+    /// The read table before schema 3, which named no identity, with one
+    /// mark: Lobby of server 1 read up to 7.
+    const READ_2: &str = "DROP TABLE read;
+         CREATE TABLE read (
+             server BLOB NOT NULL,
+             channel INTEGER NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (server, channel)
+         ) STRICT, WITHOUT ROWID;
+         INSERT INTO read VALUES (zeroblob(32), 1, 7);";
+
+    /// Each column of `table`: its name, type, NOT NULL and default.
+    fn columns(db: &Connection, table: &str) -> Vec<(String, String, bool, Option<String>)> {
+        let mut info = db.prepare("SELECT * FROM pragma_table_info(?1)").unwrap();
+        let rows = info.query_map([table], |row| {
+            Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
     fn saved(key: u8) -> Saved {
         Saved {
             key: ServerKey([key; 32]),
@@ -973,8 +1033,8 @@ mod tests {
                 line: filed.clone(),
             },
         ];
-        Store::open(&path).unwrap().write(&writes).unwrap();
-        let kept = Store::open(&path).unwrap().load().unwrap();
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         let lobby = |line| (server.key, ChannelId(1), line);
         assert_eq!(kept.lines, [lobby(line), lobby(filed)]);
         assert_eq!(kept.servers, [server, saved(2)]);
@@ -996,28 +1056,21 @@ mod tests {
             ..Prefs::default()
         };
         let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
-        Store::open(&path).unwrap().write(&writes).unwrap();
-        let columns = |db: &Connection| -> Vec<(String, String, bool, Option<String>)> {
-            let mut info = db
-                .prepare("SELECT * FROM pragma_table_info('setting')")
-                .unwrap();
-            let rows = info.query_map([], |row| {
-                Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            });
-            rows.unwrap().map(Result::unwrap).collect()
-        };
-        let new = columns(&Connection::open(&path).unwrap());
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let tables = |db: &Connection| (columns(db, "setting"), columns(db, "read"));
+        let new = tables(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
-        file.execute_batch(
+        file.execute_batch(&format!(
             "ALTER TABLE setting DROP COLUMN echo_cancel;
              ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
-             PRAGMA user_version = 1;",
-        )
+             {READ_2}
+             PRAGMA user_version = 1;"
+        ))
         .unwrap();
         drop(file);
 
-        let kept = Store::open(&path).unwrap().load().unwrap();
+        let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         assert_eq!(kept.servers, [saved(1)]);
         let on = Prefs {
             echo_cancel: true,
@@ -1029,12 +1082,13 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, VERSION);
-        assert_eq!(columns(&file), new);
+        assert_eq!(tables(&file), new);
     }
 
     /// A schema 2 store, from before the mute and deafen keys, keeps its
-    /// talk key and binds neither. A copy of it as it was stays beside
-    /// it under a name that says its schema; a store already up to date
+    /// talk key and binds neither; its read marks become those of the
+    /// identity that opens it. A copy of it as it was stays beside it
+    /// under a name that says its schema; a store already up to date
     /// makes none.
     #[test]
     fn a_schema_2_store_keeps_its_talk_key_and_a_copy() {
@@ -1048,18 +1102,24 @@ mod tests {
             ..Prefs::default()
         };
         let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
-        Store::open(&path).unwrap().write(&writes).unwrap();
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let file = Connection::open(&path).unwrap();
-        file.execute_batch(
+        file.execute_batch(&format!(
             "ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
-             PRAGMA user_version = 2;",
-        )
+             {READ_2}
+             PRAGMA user_version = 2;"
+        ))
         .unwrap();
         drop(file);
 
-        let kept = Store::open(&path).unwrap().load().unwrap();
+        let store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!((kept.servers, kept.prefs), (vec![saved(1)], prefs));
+        let lobby = (ServerKey([0; 32]), ChannelId(1), 7);
+        assert_eq!(kept.reads, [lobby]);
+        assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
+        drop(store);
         let copy = dir.path().join(format!("{STORE_FILE}.schema-2.bak"));
         let copy = Connection::open(copy).unwrap();
         let version: i32 = copy
@@ -1071,19 +1131,37 @@ mod tests {
         drop(copy);
         let files = || std::fs::read_dir(dir.path()).unwrap().count();
         let before = files();
-        drop(Store::open(&path).unwrap());
+        drop(Store::open(&path, ME).unwrap());
         assert_eq!(files(), before, "an up-to-date store makes no copy");
+    }
+
+    /// A read mark is its identity's: another identity loads none of it,
+    /// so an import never shows or sends the old identity's marks.
+    #[test]
+    fn a_read_mark_of_another_identity_does_not_load() {
+        let other = UserId([2; 32]);
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
+        let read = |user, seq| Write::Read {
+            user,
+            server: ServerKey([1; 32]),
+            channel: ChannelId(1),
+            seq,
+        };
+        store.write(&[read(ME, 100), read(other, 20)]).unwrap();
+        let reads = |user| store.load(user).unwrap().reads;
+        assert_eq!(reads(other), [(ServerKey([1; 32]), ChannelId(1), 20)]);
+        assert_eq!(reads(ME), [(ServerKey([1; 32]), ChannelId(1), 100)]);
     }
 
     /// A threshold out of range, such as from a hand edit, loads within it.
     #[test]
     fn a_threshold_out_of_range_loads_within_it() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let load = |db: Option<i64>| {
             let set = "UPDATE setting SET threshold = ?1";
             store.db.execute(set, [db]).unwrap();
-            store.load().unwrap().prefs.threshold
+            store.load(ME).unwrap().prefs.threshold
         };
         assert_eq!(load(None), Threshold::Auto);
         assert_eq!(load(Some(-30)), Threshold::Level(-30));
@@ -1094,12 +1172,12 @@ mod tests {
     /// A share quality no choice has loads as the default.
     #[test]
     fn a_share_quality_no_choice_has_loads_as_the_default() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let load = |lines: i64| {
             let set = "UPDATE setting SET share_quality = ?1";
             store.db.execute(set, [lines]).unwrap();
-            store.load().unwrap().prefs.share_quality
+            store.load(ME).unwrap().prefs.share_quality
         };
         assert_eq!(load(0), ShareQuality::Original);
         assert_eq!(load(720), ShareQuality::P720);
@@ -1111,12 +1189,12 @@ mod tests {
     /// So are a frame rate and a bitrate no choice has.
     #[test]
     fn a_share_frame_rate_or_bitrate_no_choice_has_loads_as_the_default() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let load = |fps: i64, mbps: i64| {
             let set = "UPDATE setting SET share_fps = ?1, share_bitrate = ?2";
             store.db.execute(set, [fps, mbps]).unwrap();
-            let prefs = store.load().unwrap().prefs;
+            let prefs = store.load(ME).unwrap().prefs;
             (prefs.share_fps, prefs.share_bitrate)
         };
         assert_eq!(load(30, 4), (ShareFps::F30, ShareBitrate::M4));
@@ -1143,7 +1221,7 @@ mod tests {
         };
         for other in [0, -1, VERSION + 1] {
             file.pragma_update(None, "user_version", other).unwrap();
-            let e = Store::open(&path).err().unwrap();
+            let e = Store::open(&path, ME).err().unwrap();
             assert_eq!(e.kind(), io::ErrorKind::InvalidData);
             assert!(e.to_string().contains(&path.display().to_string()), "{e}");
             assert_eq!(NewerStore::of(&e).is_some(), other > VERSION, "{e}");
@@ -1155,7 +1233,7 @@ mod tests {
     /// gone while its chat stays.
     #[test]
     fn a_batch_that_fails_changes_nothing() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         let line = Line {
             id: 1,
             seq: Some(1),
@@ -1191,14 +1269,14 @@ mod tests {
             .unwrap();
         let batch = [Write::Server(saved(2)), Write::RemoveServer(server)];
         assert!(store.write(&batch).is_err());
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!((kept.servers.len(), kept.lines.len()), (1, 1));
     }
 
     /// Steps written together that fail cost only the step that fails.
     #[test]
     fn a_step_that_fails_loses_no_other() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         (store.db)
             .execute_batch(
                 "CREATE TRIGGER refuse BEFORE INSERT ON volume
@@ -1222,7 +1300,7 @@ mod tests {
             vec![Write::Server(saved(1)), settings("Bob")],
         ]);
         assert!(deferred.is_empty());
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!(
             (kept.prefs.name.as_str(), kept.prefs.mic),
             ("Bob", Mic::Muted)
@@ -1234,7 +1312,7 @@ mod tests {
     /// that sets it takes it.
     #[test]
     fn an_empty_device_id_loads_as_the_system_default() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         let empty = Write::Settings(Prefs {
             name: "Ann".into(),
             input_device: Some(String::new()),
@@ -1242,7 +1320,7 @@ mod tests {
             ..Prefs::default()
         });
         store.write(&[empty]).unwrap();
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!(
             (kept.prefs.input_device, kept.prefs.output_device),
             (None, None)
@@ -1252,7 +1330,7 @@ mod tests {
     /// A volume set back to the default is no longer kept.
     #[test]
     fn a_volume_back_at_the_default_is_forgotten() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         let user = UserId([2; 32]);
         let loud = Volume {
             db: 6,
@@ -1260,12 +1338,12 @@ mod tests {
         };
         store.write(&[Write::Volume(user, Some(loud))]).unwrap();
         store.write(&[Write::Volume(user, None)]).unwrap();
-        assert!(store.load().unwrap().volumes.is_empty());
+        assert!(store.load(ME).unwrap().volumes.is_empty());
     }
 
     #[test]
     fn a_volume_out_of_range_loads_clamped() {
-        let store = Store::open(":memory:".as_ref()).unwrap();
+        let store = Store::open(":memory:".as_ref(), ME).unwrap();
         for (user, db) in [(1u8, 100), (2, -1000)] {
             let row = params![[user; 32], db, false];
             (store.db)
@@ -1273,7 +1351,7 @@ mod tests {
                 .unwrap();
         }
         let mut dbs: Vec<_> = store
-            .load()
+            .load(ME)
             .unwrap()
             .volumes
             .iter()
@@ -1287,7 +1365,7 @@ mod tests {
     /// a hand edit stored twice binds one hotkey, the last.
     #[test]
     fn a_key_no_binding_could_make_loads_as_none() {
-        let mut store = Store::open(":memory:".as_ref()).unwrap();
+        let mut store = Store::open(":memory:".as_ref(), ME).unwrap();
         store.write(&[Write::Settings(Prefs::default())]).unwrap();
         let columns = [
             (Hotkey::Talk, "talk_key"),
@@ -1298,7 +1376,7 @@ mod tests {
             let load = |code: i64| {
                 let set = format!("UPDATE setting SET {column} = ?1");
                 store.db.execute(&set, [code]).unwrap();
-                store.load().unwrap().prefs.keys.get(hotkey)
+                store.load(ME).unwrap().prefs.keys.get(hotkey)
             };
             assert_eq!(load(0x68), Key::from_usage(0x68).map(Trigger::Key));
             assert_eq!(load(0x105), Some(Trigger::Button(Button::Forward)));
@@ -1308,7 +1386,7 @@ mod tests {
         }
         let twice = "UPDATE setting SET talk_key = 0x68, mute_key = 0x68, deafen_key = NULL";
         store.db.execute(twice, []).unwrap();
-        let keys = store.load().unwrap().prefs.keys;
+        let keys = store.load(ME).unwrap().prefs.keys;
         assert_eq!(
             keys.hotkey(Trigger::Key(Key::from_usage(0x68).unwrap())),
             Some(Hotkey::Mute)
@@ -1320,7 +1398,7 @@ mod tests {
     fn transient_lock_defers_remaining_steps_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("howl.db");
-        let mut store = Store::open(&db_path).unwrap();
+        let mut store = Store::open(&db_path, ME).unwrap();
         store.set_busy_timeout(std::time::Duration::ZERO).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
@@ -1338,7 +1416,7 @@ mod tests {
 
         lock.execute_batch("ROLLBACK").unwrap();
         assert!(store.save_or_defer(deferred).is_empty());
-        let kept = store.load().unwrap();
+        let kept = store.load(ME).unwrap();
         assert_eq!(kept.prefs.name, "Bob");
         assert_eq!(kept.prefs.mic, Mic::Muted);
     }

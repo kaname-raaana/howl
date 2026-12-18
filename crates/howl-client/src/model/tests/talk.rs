@@ -90,7 +90,7 @@ fn the_key_mode_sends_only_from_a_press_to_its_release_and_is_kept() {
         (Transmit::Key, Some(F13))
     );
 
-    let kept = t.store.load().unwrap();
+    let kept = t.store.load(ME).unwrap();
     let mut m = Model::new(ME, kept, Cache::empty("/images".into()));
     let out = m.take_out();
     let keys = [Out::Listen(true), f13, Out::Talk(Some(false))];
@@ -373,7 +373,7 @@ fn a_captured_key_moves_from_the_row_that_had_it() {
     t.key(captured(1, F13));
     let moved = bound(&[(Mute, BACK), (Deafen, F13)]);
     assert_eq!(t.settings().keys, moved);
-    assert_eq!(t.store.load().unwrap().prefs.keys, moved);
+    assert_eq!(t.store.load(ME).unwrap().prefs.keys, moved);
 }
 
 /// The system asks the user for access once a press of a key row starts

@@ -44,6 +44,10 @@ use crate::{grace, invite, scene, theme};
 /// last, under its own name.
 const HANDED_DIR: &str = "handed";
 
+/// Under the core's directory: the identity file of the last export, which
+/// an app the user chose may still read.
+const EXPORTED_DIR: &str = "exported";
+
 /// Each invite link stays valid for two weeks, within the days a server
 /// allows. The user picks no other.
 const INVITE_DAYS: u8 = 14;
@@ -60,6 +64,8 @@ pub struct Core {
     video: Arc<dyn Video>,
     /// Where a phone puts a file it hands to another app.
     handed: PathBuf,
+    /// Where an export puts the identity file: `identity::write_export`.
+    exported: PathBuf,
 }
 
 /// A draft sent, and the core's answer to come.
@@ -192,6 +198,9 @@ impl Core {
         let client = Client::start(dir, media, video.clone(), move |u| {
             let _ = tx.send(u);
         })?;
+        // The app the user chose had the last run to read its export.
+        let exported = dir.join(EXPORTED_DIR);
+        let _ = std::fs::remove_dir_all(&exported);
         let (found, device) = oneshot::channel();
         let probed = video.clone();
         std::thread::Builder::new()
@@ -217,6 +226,7 @@ impl Core {
                 sending,
                 video,
                 handed: dir.join(HANDED_DIR),
+                exported,
             },
             updates,
         ))
@@ -477,6 +487,11 @@ impl Core {
         &self.handed
     }
 
+    /// Where an export puts the identity file.
+    pub fn exported_dir(&self) -> &Path {
+        &self.exported
+    }
+
     /// This user's key as an identity file sealed with `passphrase`:
     /// `Client::export_identity`.
     pub fn export_identity(
@@ -540,15 +555,15 @@ impl Core {
         Ok(())
     }
 
-    /// Sends a failed message of the chat of `server` again, only while
-    /// `scene::can_resend` lets it: a menu keeps the items it opened with.
-    /// The core answers as it does a new message.
+    /// Sends `m`, a failed message of the chat of `server`, again, only
+    /// while `scene::can_resend` lets it: a menu keeps the items it
+    /// opened with. The core answers as it does a new message.
     pub fn resend(
         &self,
         server: Option<&Server>,
-        message: i64,
+        m: &Message,
     ) -> Option<impl Future<Output = Sent> + use<>> {
-        scene::can_resend(server).then(|| self.client.resend(message))
+        scene::can_resend(server, m).then(|| self.client.resend(m.id))
     }
 
     /// The name for every server without one of its own. A name the
@@ -1139,19 +1154,24 @@ mod tests {
     }
 
     /// A failed message goes again only while its server is online, so a
-    /// menu that opened online sends nothing after the link drops.
+    /// menu that opened online sends nothing after the link drops. Only
+    /// its author sends it: one of the identity this device used before an
+    /// import stays failed.
     #[test]
-    fn a_resend_goes_only_while_online() {
+    fn a_resend_goes_only_while_online_and_as_its_author() {
+        let mine = fixture::message(1, 1);
         let online = server(A, Status::Online, true);
-        assert!(scene::can_resend(Some(&online)));
+        assert!(scene::can_resend(Some(&online), &mine));
+        let before_import = fixture::message(2, 7);
+        assert!(!scene::can_resend(Some(&online), &before_import));
         let retrying = Status::Retrying {
             attempt: 1,
             retry_at_ms: 0,
             error: Failure::Dropped,
         };
         let down = server(A, retrying, true);
-        assert!(!scene::can_resend(Some(&down)));
-        assert!(!scene::can_resend(None));
+        assert!(!scene::can_resend(Some(&down), &mine));
+        assert!(!scene::can_resend(None, &mine));
     }
 
     /// With the sound off, the mic offers to unmute, and a press brings

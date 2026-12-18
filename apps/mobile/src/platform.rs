@@ -109,10 +109,12 @@ pub fn hand_off(path: PathBuf) -> impl Future<Output = bool> + 'static {
 }
 
 /// Lets the user keep `path` with the share sheet: to Files, or to
-/// another app or device.
+/// another app or device. iOS answers once the app finished with the
+/// file; Android as soon as the user chose the app, which reads it after.
 pub async fn keep_file(path: PathBuf) -> Kept {
     match share::show(ShareRequest::new().file(path)).await {
-        Ok(outcome) if outcome.action == ShareAction::Shared => Kept::Kept,
+        Ok(outcome) if outcome.action == ShareAction::Shared && ios() => Kept::Kept,
+        Ok(outcome) if outcome.action == ShareAction::Shared => Kept::Shared,
         Ok(_) => Kept::Cancelled,
         Err(_) => Kept::Failed,
     }

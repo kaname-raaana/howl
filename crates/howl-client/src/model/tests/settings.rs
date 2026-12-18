@@ -41,7 +41,11 @@ fn adding_a_saved_server_again_keeps_its_name() {
         (a.addr.as_str(), a.label.as_str(), a.name),
         ("new:1", "new", name)
     );
-    let restarted = Model::new(ME, t.store.load().unwrap(), Cache::empty("/images".into()));
+    let restarted = Model::new(
+        ME,
+        t.store.load(ME).unwrap(),
+        Cache::empty("/images".into()),
+    );
     let a = restarted.servers.iter().find(|e| e.saved.key == A).unwrap();
     assert_eq!(restarted.server(a).label, "new");
 
@@ -61,14 +65,14 @@ fn adding_a_saved_server_again_keeps_its_name() {
 fn the_server_chosen_for_the_mic_is_kept_across_starts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     t.online(B, vec![]);
     t.act(Action::SetActive(B));
     drop(t);
-    let store = Store::open(&path).unwrap();
+    let store = Store::open(&path, ME).unwrap();
     let mut t = T {
-        m: Model::new(ME, store.load().unwrap(), Cache::empty("/images".into())),
+        m: Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into())),
         store,
         now: Instant::now(),
         files: Vec::new(),
@@ -99,7 +103,7 @@ fn every_setting_lasts_across_a_restart() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let quiet = Volume {
         db: -6,
         muted: false,
@@ -169,9 +173,9 @@ fn every_setting_lasts_across_a_restart() {
     assert_eq!(avatar(&before), Some(hash(1)));
     assert_eq!(no_avatar(before), set);
     drop(t);
-    let store = Store::open(&path).unwrap();
+    let store = Store::open(&path, ME).unwrap();
     let mut t = T {
-        m: Model::new(ME, store.load().unwrap(), Cache::empty("/images".into())),
+        m: Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into())),
         store,
         now: Instant::now(),
         files: Vec::new(),
