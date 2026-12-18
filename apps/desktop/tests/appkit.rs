@@ -829,7 +829,7 @@ mod macos {
     }
 
     async fn net_check() {
-        until("the call", |t| has(t, "AXButton", "离开")).await;
+        until("the call", |t| has(t, "AXButton", "离开语音")).await;
         for (ms, lose) in [
             (28, 0),
             (34, 40),
