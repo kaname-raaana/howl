@@ -766,7 +766,7 @@ pub fn denied(server: &Server) -> Option<Denied> {
 }
 
 /// The round trip up to which the signal is good.
-const GOOD_LATENCY_MS: u32 = 150;
+pub const GOOD_LATENCY_MS: u32 = 150;
 
 /// The server's signal: latency belongs to the server, not a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
