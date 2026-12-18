@@ -314,7 +314,7 @@ pub fn dot(size: f32) -> View {
         .bg(move || colors().badge_bg)
 }
 
-/// An outlined tag after a name: 你, 管理员. Screen readers hear it in
+/// An outlined tag after a name: 你, 管理员, 机器人. Screen readers hear it in
 /// the row's own label.
 fn outlined(text: Word) -> View {
     let l = &PHONE;
@@ -334,6 +334,11 @@ pub fn you_tag() -> impl IntoElement {
 
 pub fn admin_tag() -> impl IntoElement {
     outlined(howl_ui::strings::ADMIN)
+}
+
+/// The server's mark on a bot, which no person can show.
+pub fn bot_tag() -> View {
+    outlined(howl_ui::strings::BOT)
 }
 
 /// `word`, as LIVE, on the live color. The control around it says what

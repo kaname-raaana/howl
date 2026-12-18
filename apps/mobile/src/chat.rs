@@ -18,7 +18,7 @@ use howl_ui::theme::{PHONE, colors, dimmed, field, weight};
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
-use crate::look::{avatar, bar_key, floating, icon, label, picture, styled};
+use crate::look::{avatar, bar_key, bot_tag, floating, icon, label, picture, styled};
 use crate::parts::menu_key;
 use crate::state::{Page, State};
 
@@ -373,7 +373,11 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                                         )
                                         .text_color(move || colors().text_tertiary)
                                         .flex_none(),
-                                    ),
+                                    )
+                                    .child(when(
+                                        move || row.with(|(_, m)| m.bot),
+                                        move || bot_tag().ml(px(l.tag_gap)),
+                                    )),
                             )
                             .child(
                                 label(move || clock(m().at_ms), l.meta)
