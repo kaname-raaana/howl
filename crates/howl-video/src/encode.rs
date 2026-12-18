@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, Type as _,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, Type as _,
 };
 use objc2_core_media::{
     CMFormatDescription, CMSampleBuffer, CMTime, CMVideoCodecType,
@@ -22,12 +22,14 @@ use objc2_core_video::{
     kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
 };
 use objc2_video_toolbox::{
-    VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
+    VTCompressionSession, VTCopyVideoEncoderList, VTEncodeInfoFlags, VTSessionSetProperty,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
     kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
-    kVTProfileLevel_HEVC_Main_AutoLevel, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTVideoEncoderList_CodecType,
+    kVTVideoEncoderList_IsHardwareAccelerated,
+    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
@@ -46,8 +48,40 @@ fn codec_type(codec: Codec) -> Option<CMVideoCodecType> {
     }
 }
 
-/// Whether this device encodes `codec` in hardware. A share never falls
-/// back to a software encoder.
+/// Whether the system lists a hardware encoder of `codec`, learned without
+/// starting one. The first session a process starts keeps VideoToolbox's
+/// encoder service up, some 10 MiB, and some 5 MiB in the process, until
+/// the process ends, so only a share starts one.
+pub fn has_encoder(codec: Codec) -> bool {
+    let Some(kind) = codec_type(codec) else {
+        return false;
+    };
+    let mut list = null();
+    // SAFETY: the out pointer lives for the call.
+    let status = unsafe { VTCopyVideoEncoderList(None, NonNull::from(&mut list)) };
+    let Some(list) = NonNull::new(list.cast_mut()).filter(|_| status == 0) else {
+        return false;
+    };
+    // SAFETY: the list came retained, and each entry is a dictionary with
+    // CFString keys.
+    let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+        unsafe { CFRetained::from_raw(list.cast()) };
+    list.iter().any(|encoder| {
+        let field = |name| encoder.get(name);
+        let is_kind = field(key!(kVTVideoEncoderList_CodecType))
+            .and_then(|v| v.downcast::<CFNumber>().ok())
+            .and_then(|n| n.as_i32())
+            .is_some_and(|n| n as u32 == kind);
+        let hardware = field(key!(kVTVideoEncoderList_IsHardwareAccelerated))
+            .and_then(|v| v.downcast::<CFBoolean>().ok())
+            .is_some_and(|b| b.as_bool());
+        is_kind && hardware
+    })
+}
+
+/// Whether this device encodes `codec` in hardware, learned by starting
+/// a session of each codec once. A share never falls back to a software
+/// encoder.
 pub fn encodes(codec: Codec) -> bool {
     static FOUND: OnceLock<[bool; 3]> = OnceLock::new();
     let found = FOUND.get_or_init(|| {
@@ -685,6 +719,14 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Err(Error::System(-12903)))));
         lost(null_mut(), -12903);
         assert!(rx.try_recv().is_err(), "reported once");
+    }
+
+    /// The share button shows from the list; a share starts a session.
+    #[test]
+    fn the_system_lists_a_hardware_encoder_exactly_where_a_session_starts() {
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            assert_eq!(has_encoder(codec), encodes(codec), "{codec:?}");
+        }
     }
 
     #[test]
