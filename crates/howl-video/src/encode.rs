@@ -50,8 +50,8 @@ fn codec_type(codec: Codec) -> Option<CMVideoCodecType> {
 
 /// Whether the system lists a hardware encoder of `codec`, learned without
 /// starting one. The first session a process starts keeps VideoToolbox's
-/// encoder service up, some 10 MiB, and some 5 MiB in the process, until
-/// the process ends, so only a share starts one.
+/// encoder service up, 7-12 MiB, and 5-7 MiB in the process, until the
+/// process ends, so only a share starts one.
 pub fn has_encoder(codec: Codec) -> bool {
     let Some(kind) = codec_type(codec) else {
         return false;

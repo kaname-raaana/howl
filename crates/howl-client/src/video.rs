@@ -802,6 +802,15 @@ mod tests {
         assert_eq!((kept.width, kept.height), (3, 1));
     }
 
+    /// The share button shows from `can_share` as the app starts: no
+    /// button whose share then fails, and none missing.
+    #[test]
+    fn a_device_offers_a_screen_share_at_start_exactly_where_its_encoder_starts() {
+        let video = DeviceVideo::new(|_, _| {}, |_| {});
+        let offered = video.can_share().screen;
+        assert_eq!(offered, video.encodes().has(Codec::H264));
+    }
+
     /// It still decodes H.264, without which the server takes no watcher.
     #[test]
     fn a_device_held_to_a_codec_encodes_no_other_and_decodes_h264_too() {
