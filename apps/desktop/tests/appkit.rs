@@ -12,7 +12,11 @@
 //! pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
-//! server never joined in view), retry, lobby and settings-<page>.
+//! server never joined in view), retry, lobby and settings-<page>. The
+//! network flow bends the path to its server, a ping each 10 s, for about
+//! three minutes: net-good, net-poor and net-reconnecting (the dock's
+//! signal), then 网络 over the dock as net-10m, net-tip (the pointer on
+//! the poor stretch) and net-1h.
 
 #[cfg(target_os = "macos")]
 mod support;
@@ -33,7 +37,7 @@ fn main() -> std::process::ExitCode {
         return macos::run(&flow);
     }
     let mut failed = false;
-    for flow in ["first", "call", "settings"] {
+    for flow in ["first", "call", "settings", "network"] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
             .status()
@@ -66,6 +70,7 @@ mod macos {
     use nsh_platform_macos::objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
 
+    use crate::support::path::Path;
     use crate::support::video::FakeVideo;
     use crate::support::{Peer, named_server, server_with_history, stoppable_server};
 
@@ -75,6 +80,8 @@ mod macos {
     static VIDEO: Mutex<Option<FakeVideo>> = Mutex::new(None);
     /// Brings 老陈 into this user's channel, once the room has been shown.
     static LATE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    /// The network flow's path to its server.
+    static PATH: Mutex<Option<Path>> = Mutex::new(None);
 
     /// One accessibility element as AppKit gives it to assistive apps.
     #[derive(Clone, Debug)]
@@ -304,6 +311,12 @@ mod macos {
     /// posts the event, through Python's ctypes: this crate's tests hold
     /// no `unsafe`.
     fn hover(at: NSRect) {
+        hover_at(at, 0.5);
+    }
+
+    /// Moves the real pointer onto `at`, `across` of its width from its
+    /// left, at its middle's height.
+    fn hover_at(at: NSRect, across: f64) {
         let mtm = MainThreadMarker::new().expect("main thread");
         let high = NSScreen::screens(mtm)
             .firstObject()
@@ -314,7 +327,7 @@ mod macos {
         // AppKit counts up from the main screen's bottom; Quartz down
         // from its top.
         let (x, y) = (
-            at.origin.x + at.size.width / 2.0,
+            at.origin.x + at.size.width * across,
             high - (at.origin.y + at.size.height / 2.0),
         );
         let script = format!(
@@ -724,6 +737,156 @@ mod macos {
         app()
     }
 
+    /// What the path does next: how late it answers and how much voice it
+    /// loses, or that it cuts the link.
+    fn bend(f: impl FnOnce(&Path)) {
+        f(PATH.lock().unwrap().as_ref().expect("the path"));
+    }
+
+    /// The view with this identifier or label in any of the app's
+    /// windows, with its window: a popover over the dock is a window of
+    /// its own.
+    fn anywhere(id: &'static str) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        NSApplication::sharedApplication(mtm)
+            .windows()
+            .iter()
+            .filter(|w| w.isVisible())
+            .find_map(|w| {
+                let root: Retained<NSView> = w.contentView()?;
+                let view = find(&root, id)?;
+                Some((w.clone(), view))
+            })
+    }
+
+    /// Reads the app's windows until the view `id` shows, for up to ten
+    /// seconds.
+    async fn until_shown(id: &'static str) {
+        for _ in 0..100 {
+            if on_main(move || anywhere(id).is_some()).await {
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("{id} never showed");
+    }
+
+    /// The latency the dock's signal says.
+    fn latency(t: &[Element]) -> Option<u32> {
+        let e = t.iter().find(|e| e.id == "signal")?;
+        e.label
+            .strip_prefix("网络详情，延迟 ")?
+            .strip_suffix(" ms")?
+            .parse()
+            .ok()
+    }
+
+    /// Answers `ms` late, losing one in `lose` voice packets, until the
+    /// next ping says so: up to 30 s, as a ping goes out each 10 s. One
+    /// `ms` differs from the one before by 6 or more, so the last ping's
+    /// round trip, a few ms over its delay, never passes for the next.
+    async fn ping_at(ms: u64, lose: u64) {
+        bend(|p| {
+            p.delay(Duration::from_millis(ms));
+            p.lose_one_in(lose);
+        });
+        let wanted = ms as u32..ms as u32 + 6;
+        for _ in 0..300 {
+            let t = on_main(tree).await;
+            if latency(&t).is_some_and(|ms| wanted.contains(&ms)) {
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!(
+            "no ping came {ms} ms late; the tree:\n{}",
+            dump(&on_main(tree).await)
+        );
+    }
+
+    async fn net_check() {
+        until("the call", |t| has(t, "AXButton", "离开")).await;
+        for (ms, lose) in [
+            (28, 0),
+            (34, 40),
+            (26, 0),
+            (31, 0),
+            (45, 25),
+            (38, 0),
+            (29, 0),
+        ] {
+            ping_at(ms, lose).await;
+        }
+        shot("net-good").await;
+        for (ms, lose) in [(190, 12), (240, 9)] {
+            ping_at(ms, lose).await;
+        }
+        shot("net-poor").await;
+        bend(Path::cut);
+        until("the link down", |t| {
+            t.iter()
+                .any(|e| e.id == "signal" && e.label == "网络详情，正在重连")
+        })
+        .await;
+        shot("net-reconnecting").await;
+        // Two pings' time down: the chart's gap.
+        timer(Duration::from_secs(20)).await;
+        bend(|p| {
+            p.delay(Duration::from_millis(30));
+            p.mend();
+        });
+        assert!(on_main(|| press("retry")).await, "AXPress on 立即重试");
+        for (ms, lose) in [(30, 0), (38, 50), (31, 0)] {
+            ping_at(ms, lose).await;
+        }
+        // A click, as a mouse opens it: AXPress would put the keyboard's
+        // ring on the panel's first stop.
+        assert!(on_main(|| click("signal")).await, "a click on the signal");
+        until_shown("network").await;
+        shot("net-10m").await;
+        if std::env::var("HOWL_SHOTS").is_ok() {
+            let at = on_main(|| {
+                let (w, chart) = anywhere("network-chart")?;
+                Some(w.convertRectToScreen(chart.convertRect_toView(chart.bounds(), None)))
+            })
+            .await
+            .expect("the chart");
+            on_main(|| {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                NSApplication::sharedApplication(mtm).activate();
+            })
+            .await;
+            // A poor point: the 60 points end with three good ones after
+            // two or three down, and the poor two before those.
+            let (plot, end) = (28.0, at.size.width - 11.2);
+            let x = plot + 53.0 / 59.0 * (end - plot);
+            on_main(move || hover_at(at, x / at.size.width)).await;
+            until_shown("network-tip").await;
+            shot("net-tip").await;
+        }
+        let pressed =
+            on_main(|| anywhere("1 小时").is_some_and(|(_, v)| v.accessibilityPerformPress()));
+        assert!(pressed.await, "AXPress on 1 小时");
+        for _ in 0..100 {
+            let checked = on_main(|| {
+                anywhere("1 小时").is_some_and(|(_, v)| text(v.accessibilityValue()) == "1")
+            });
+            if checked.await {
+                break;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        shot("net-1h").await;
+        println!("ok");
+        std::process::exit(0);
+    }
+
+    #[component]
+    fn Network() -> impl IntoElement {
+        spawn(net_check());
+        app()
+    }
+
     #[component]
     fn Probe() -> impl IntoElement {
         spawn(check());
@@ -791,6 +954,32 @@ mod macos {
             ..AppOptions::default()
         };
         crate::mac::use_sf_symbols();
+        if flow == "network" {
+            // An identity already here, as after the first launch: no
+            // guide over the dock.
+            drop(howl_client::Client::start(&dir, Box::new(()), Arc::new(()), |_| {}).unwrap());
+            assert!(dir.join(howl_client::IDENTITY_FILE).exists());
+            let (addr, key) = named_server("杭州");
+            let path = Path::to(addr);
+            let talker = Peer::join(&dirs.path().join("阿岚"), addr, key, "阿岚", 0, true);
+            std::mem::forget(talker);
+            configure(Config {
+                dir,
+                name: Some("林舟".into()),
+                server: Some(Invite {
+                    addr: path.addr.to_string(),
+                    key,
+                    token: Some(crate::support::invite(addr)),
+                    channel: None,
+                }),
+                media: Some(Box::new(crate::support::drive::Silent::default())),
+                video: None,
+                at_login: || false,
+                check_updates: false,
+            });
+            *PATH.lock().unwrap() = Some(path);
+            return run_app(AppSource::Rust(Root::of::<Network>()), options);
+        }
         if flow == "first" {
             configure(Config {
                 dir,
