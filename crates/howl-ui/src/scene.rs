@@ -5,8 +5,9 @@ use std::collections::HashSet;
 
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Color, Delivery, Denied, Failure, LEVEL_FLOOR,
-    MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, Names, Notice, NoticeKind, Older,
-    Refusal, Room, Server, ServerKey, Settings, Status, Threshold, Transmit, UserId,
+    MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest, MicTestBlock, Names, Notice,
+    NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings, Status, Threshold, Transmit,
+    UserId,
 };
 use howl_client::{Ban, BanTarget, Channel, ChannelId, Chat, DeviceKind, DeviceName};
 use pinyin::ToPinyin;
@@ -1296,6 +1297,7 @@ pub struct VoiceSettings {
     pub echo_cancel: bool,
     /// `None` in 按键说话, where no gate decides.
     pub gate: Option<GateControl>,
+    pub mic_test: MicTestButton,
     pub error: Option<Word>,
     /// The user denied the microphone: the page offers the system's
     /// settings, where they allow it.
@@ -1309,6 +1311,42 @@ pub struct GateControl {
     pub auto: bool,
     /// The mark, which 自动 shows dimmed where turning it off puts it.
     pub db: i8,
+}
+
+/// 试音 beside the meter: its button, which starts or ends it, and why it
+/// cannot start, which the button's hint and the line under it say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MicTestButton {
+    pub label: Word,
+    /// A press ends it; else a press starts it.
+    pub running: bool,
+    /// The button is off, for this reason.
+    pub blocked: Option<Word>,
+}
+
+impl MicTestButton {
+    fn of(test: MicTest) -> Self {
+        let off = Self {
+            label: strings::MIC_TEST,
+            running: false,
+            blocked: None,
+        };
+        match test {
+            MicTest::Off => off,
+            MicTest::Running => Self {
+                label: strings::STOP_MIC_TEST,
+                running: true,
+                blocked: None,
+            },
+            MicTest::Blocked(why) => Self {
+                blocked: Some(match why {
+                    MicTestBlock::Call => strings::MIC_TEST_IN_CALL,
+                    MicTestBlock::Loudspeaker => strings::MIC_TEST_HEADPHONES,
+                }),
+                ..off
+            },
+        }
+    }
 }
 
 /// Where the mark starts when 自动 turns off: under a voice near the
@@ -1451,6 +1489,7 @@ pub fn voice_settings(audio: &Audio, settings: Option<&Settings>) -> VoiceSettin
             Some((Transmit::Voice, threshold)) => Some(GateControl::of(threshold)),
             None => Some(GateControl::of(Threshold::Auto)),
         },
+        mic_test: MicTestButton::of(audio.mic_test),
         error: audio_problem(audio),
         allow_mic: audio.mic_denied,
     }
@@ -2271,6 +2310,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(name.into()),
             default,
+            loudspeaker: false,
         }
     }
 
@@ -2447,6 +2487,31 @@ mod tests {
         let apart = voice_settings(&listed(false), Some(&base_settings()));
         assert_eq!(name(&apart.input), Some(strings::INPUT_DEVICE));
         assert_eq!(name(&apart.output), Some(strings::OUTPUT_DEVICE));
+    }
+
+    /// 试音 says what a press does, and while it cannot start, why.
+    #[test]
+    fn the_mic_test_button_says_what_a_press_does_or_why_it_is_off() {
+        let button = |mic_test| {
+            let audio = Audio {
+                mic_test,
+                ..Audio::default()
+            };
+            voice_settings(&audio, None).mic_test
+        };
+        let start = button(MicTest::Off);
+        assert_eq!(
+            (start.label, start.running, start.blocked),
+            (strings::MIC_TEST, false, None)
+        );
+        let stop = button(MicTest::Running);
+        assert_eq!((stop.label, stop.running), (strings::STOP_MIC_TEST, true));
+        let why = |block| button(MicTest::Blocked(block)).blocked;
+        assert_eq!(why(MicTestBlock::Call), Some(strings::MIC_TEST_IN_CALL));
+        assert_eq!(
+            why(MicTestBlock::Loudspeaker),
+            Some(strings::MIC_TEST_HEADPHONES)
+        );
     }
 
     /// 自动 is the default; turning it off puts the mark where it showed,

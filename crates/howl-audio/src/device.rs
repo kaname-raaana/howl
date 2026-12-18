@@ -32,6 +32,9 @@ pub struct Device {
     pub name: DeviceName,
     /// Whether the system default resolves to this device now.
     pub default: bool,
+    /// An output that plays through the device's own loudspeaker, which
+    /// its microphone hears. False where the platform cannot tell.
+    pub loudspeaker: bool,
 }
 
 /// What a device is called.
@@ -109,7 +112,8 @@ pub enum DeviceEvent {
         outputs: Vec<Device>,
     },
     /// Audio runs on these devices. Comes when audio starts, after each
-    /// switch, and after a `choose` that keeps the devices.
+    /// switch, after a `choose` that keeps the devices, and when what the
+    /// system says of a running device changes, such as `loudspeaker`.
     Switched { input: Device, output: Device },
     /// Audio stopped, or could not start. Comes when audio fails, after a
     /// `choose` that fails, and when the error changes. The Duplex tries

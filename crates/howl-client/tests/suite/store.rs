@@ -199,11 +199,13 @@ fn audio_events_flow_through_client_updates() {
         uid: "m1".into(),
         name: howl_client::DeviceName::Given("Built-in Mic".into()),
         default: true,
+        loudspeaker: false,
     };
     let spk = AudioDevice {
         uid: "s1".into(),
         name: howl_client::DeviceName::Given("Built-in Speakers".into()),
         default: true,
+        loudspeaker: false,
     };
     user.media.push_event(AudioEvent::Devices {
         inputs: vec![mic.clone()],

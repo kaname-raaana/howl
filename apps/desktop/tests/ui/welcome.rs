@@ -312,6 +312,7 @@ impl Devices {
             uid,
             name: DeviceName::Given(name),
             default,
+            loudspeaker: false,
         };
         Self(Some(AudioEvent::Devices {
             inputs: vec![device("mic".into(), "麦克风".into(), true)],

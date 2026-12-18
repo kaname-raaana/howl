@@ -8,6 +8,8 @@ mod floating;
 mod keys;
 #[path = "voice/mic.rs"]
 mod mic;
+#[path = "voice/mic_test.rs"]
+mod mic_test;
 #[path = "voice/start_mic.rs"]
 mod start_mic;
 #[path = "voice/switch.rs"]

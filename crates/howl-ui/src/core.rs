@@ -320,6 +320,10 @@ impl Core {
         /// while muted, and the microphone is in use. `feeds::Feed::Meter`
         /// turns it on and off.
         pub(crate) fn show_meter(on: bool) => Action::Meter(on);
+        /// 试音: starts or ends it. It starts only while the meter shows and
+        /// `scene::MicTestButton::blocked` is `None`; it ends by itself with
+        /// the meter, a call, or a move to the loudspeaker.
+        pub fn set_mic_test(on: bool) => Action::MicTest(on);
         /// 语音激活 or 按键说话. A new mode starts with nothing held.
         pub fn set_transmit(transmit: Transmit) => Action::SetTransmit(transmit);
         /// The next key or mouse button pressed, in any app, becomes the talk

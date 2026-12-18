@@ -578,10 +578,38 @@ fn threshold(state: State) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
+                .gap(px(theme::SPACE_6))
                 .px(px(theme::SPACE_8))
                 .pb(px(theme::SPACE_3))
-                .child(bar),
+                .child(bar)
+                .child(dynamic(move || mic_test(state))),
         )
+        .child(dynamic(move || {
+            let why = state.live.voice_settings().mic_test.blocked?;
+            Some(
+                text(why)
+                    .font(theme::FONT_NOTE)
+                    .text_color(move || colors().text_secondary)
+                    .px(px(theme::SPACE_8))
+                    .pb(px(theme::SPACE_3))
+                    .role(AccessibilityRole::Text)
+                    .test_id("mic-test-why"),
+            )
+        }))
+}
+
+/// 试音, which starts or ends with a press; off, with the line under the
+/// meter saying why, while it cannot start.
+fn mic_test(state: State) -> View {
+    let test = state.live.voice_settings().mic_test;
+    let off = test.blocked.is_some();
+    button(Button::Secondary, test.label)
+        .test_id("mic-test")
+        .disabled(off)
+        .opacity(theme::dimmed(off))
+        .on_press(move || {
+            core(|c| c.set_mic_test(!test.running));
+        })
 }
 
 /// A banner's place under a group of rows.

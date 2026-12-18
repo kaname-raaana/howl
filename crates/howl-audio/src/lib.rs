@@ -27,6 +27,7 @@ mod gate;
 #[cfg(any(target_os = "ios", test))]
 mod ios_ports;
 mod jitter;
+mod loopback;
 mod media;
 mod network;
 #[allow(unsafe_code)]

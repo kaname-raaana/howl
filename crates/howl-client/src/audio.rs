@@ -343,6 +343,10 @@ impl Media for Voice {
         self.port.set_metering(on);
     }
 
+    fn set_loopback(&mut self, on: bool) {
+        self.port.set_loopback(on);
+    }
+
     /// What the last frames read, while the callbacks run.
     fn level(&mut self) -> MicLevel {
         self.poll_playback_liveness();
