@@ -298,6 +298,7 @@ impl Outbox {
                         mentions: line.mentions.clone(),
                         image: line.image,
                         file: line.file.clone(),
+                        channel: None,
                     }
                 }
                 Queue::Image(setting, image) => {

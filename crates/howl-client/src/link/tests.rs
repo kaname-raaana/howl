@@ -192,6 +192,8 @@ fn me() -> Keypair {
 /// The link's user as the `Welcome` lists them.
 fn me_user() -> howl_proto::User {
     howl_proto::User {
+        availability: Default::default(),
+        note: None,
         id: UserId(*me().public()),
         name: "Ann".into(),
         color: howl_proto::Color::default(),
@@ -488,6 +490,8 @@ fn a_server_closed_ends_the_link_before_its_socket_is_writable() {
 async fn a_message_that_breaks_the_protocol_ends_the_link() {
     let me = UserId(*me().public());
     let stranger = |channel| howl_proto::User {
+        availability: Default::default(),
+        note: None,
         id: UserId([1; 32]),
         name: "Bob".into(),
         color: howl_proto::Color::default(),
@@ -880,6 +884,7 @@ async fn a_write_the_server_never_takes_times_out() {
         let text = "x".repeat(howl_proto::MAX_CHAT_CHARS);
         for _ in 0..4_000 {
             handle.send(ClientMsg::Say {
+                channel: None,
                 say_id: SayId::generate(),
                 text: text.clone(),
                 mentions: Vec::new(),

@@ -1035,6 +1035,7 @@ impl Model {
             | ServerMsg::Silenced { .. }
             | ServerMsg::Removed(_)
             | ServerMsg::Avatar { .. }
+            | ServerMsg::Availability { .. }
             | ServerMsg::Denied(_)) => {
                 let own_admin = match msg {
                     ServerMsg::Admin { id: who, admin } if who == me => Some(admin),
@@ -1662,6 +1663,7 @@ impl Model {
             let state = VoiceState {
                 muted: muted || self.prefs.active != Some(key),
                 deafened,
+                off: false,
             };
             presence.reconcile(key, name, state, want, &mut self.fx);
         }

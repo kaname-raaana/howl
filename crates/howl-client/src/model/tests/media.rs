@@ -46,6 +46,7 @@ fn the_media_follows_sound_and_the_server_hears_the_state() {
     let me = |deafened| ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted: deafened,
             deafened,
         },
@@ -259,6 +260,7 @@ fn speech_ends_when_the_mic_closes_or_the_link_goes() {
         ServerMsg::State {
             id: ME,
             state: VoiceState {
+                off: false,
                 muted: true,
                 deafened: false,
             },
@@ -293,6 +295,7 @@ fn speech_heard_while_the_mic_is_closed_never_shows() {
     let held = |muted| ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted,
             deafened: false,
         },

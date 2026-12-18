@@ -88,6 +88,7 @@ fn a_picture_goes_once_both_blobs_are_stored_and_text_goes_at_once() {
         Out::Send(
             A,
             ClientMsg::Say {
+                channel: None,
                 say_id: ANY,
                 text,
                 mentions: Vec::new(),
@@ -149,6 +150,7 @@ fn a_picture_whose_upload_failed_fails_and_lets_the_next_message_go() {
     t.blob(A, link, BlobEvent::Stored(q.thumb));
     let out = t.blob(A, link, BlobEvent::Unstored(p.full));
     let next = ClientMsg::Say {
+        channel: None,
         say_id: ANY,
         text: String::new(),
         mentions: Vec::new(),
@@ -185,6 +187,7 @@ fn a_picture_does_not_follow_the_user_to_another_channel() {
     t.blob(A, link, BlobEvent::Stored(p.full));
     let out = t.blob(A, link, BlobEvent::Stored(p.thumb));
     let say = ClientMsg::Say {
+        channel: None,
         say_id: ANY,
         text: String::new(),
         mentions: Vec::new(),

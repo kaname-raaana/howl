@@ -18,6 +18,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
         [Out::Send(
             A,
             ClientMsg::Say {
+                channel: None,
                 say_id: ANY,
                 text: "@user 2 hi".into(),
                 mentions: vec![bob],
@@ -222,6 +223,7 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
     let (kept, out) = t.say("one");
     let first = echo(&out, 5);
     let say = ClientMsg::Say {
+        channel: None,
         say_id: ANY,
         text: "one".into(),
         mentions: Vec::new(),
@@ -660,6 +662,7 @@ fn a_failed_message_is_resent_in_its_channel_only() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: None,
             say_id: ANY,
             text: "again".into(),
             mentions: Vec::new(),
@@ -862,6 +865,7 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: None,
             say_id: ANY,
             text: "keep".into(),
             mentions: Vec::new(),
@@ -1063,6 +1067,7 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
     assert!(masked(t.say("still online").1).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: None,
             say_id: ANY,
             text: "still online".into(),
             mentions: Vec::new(),

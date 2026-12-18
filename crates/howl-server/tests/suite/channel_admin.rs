@@ -25,6 +25,7 @@ fn names(channels: &[ChannelInfo]) -> Vec<(u32, &str)> {
 
 async fn says(who: &mut Session, text: &str) {
     who.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: text.into(),
         mentions: Vec::new(),

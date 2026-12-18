@@ -741,6 +741,8 @@ mod tests {
             watching: None,
         };
         let user = |n: u8, channel: u32| howl_proto::User {
+            availability: Default::default(),
+            note: None,
             id: UserId([n; 32]),
             name: format!("u{n}"),
             voice: howl_proto::VoiceId(n.into()),
@@ -769,6 +771,7 @@ mod tests {
     async fn moves_beyond_their_budget_wait_and_what_follows_waits_behind() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         let say = || ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: "hi".into(),
             mentions: Vec::new(),
@@ -1027,6 +1030,7 @@ mod tests {
         let (mut link, mut hub) = served(1 << 20).await;
         link.send(&hello()).await.unwrap();
         let empty = ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: String::new(),
             mentions: Vec::new(),
@@ -1047,6 +1051,7 @@ mod tests {
     async fn a_say_whose_mention_misses_its_text_closes_with_bad_message() {
         let (mut link, _out, _hub) = logged_in(1 << 20).await;
         let say = ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: "hi Ann".into(),
             mentions: vec![howl_proto::Mention {
