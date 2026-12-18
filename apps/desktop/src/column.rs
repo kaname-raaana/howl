@@ -401,7 +401,7 @@ fn channel(
     let current = move || highlight.is_selected(id);
     let in_call = move || {
         let mine = state.live.room().and_then(|r| scene::destination(&r));
-        mine == Some(id) && state.voice_here()
+        mine == Some(id) && state.call_here()
     };
     let can_join = move || state.live.can_join_channel();
     let unread = move || {

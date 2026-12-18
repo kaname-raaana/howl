@@ -643,8 +643,8 @@ pub fn watch(room: &Room) -> Option<Watch> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
     /// Its sharer, in this user's channel now, on a device that may
-    /// watch it.
-    Watch(Member),
+    /// watch it. Boxed: a member is far larger than the other cases.
+    Watch(Box<Member>),
     /// Not yet: this user is not in its channel yet, or the server has
     /// not listed its shares since the link came back.
     Wait,
@@ -661,7 +661,7 @@ pub fn pending(servers: &[Server], server: ServerKey, share: ShareId, decodes: b
     };
     let sharer = (room.members.iter()).find(|m| m.sharing.is_some_and(|s| s.id == share));
     match sharer {
-        Some(m) if can_watch(room, m, decodes) => Pending::Watch(m.clone()),
+        Some(m) if can_watch(room, m, decodes) => Pending::Watch(Box::new(m.clone())),
         Some(m)
             if m.sharing
                 .is_some_and(|s| may_watch(room, m.id, &s, decodes)) =>

@@ -248,28 +248,22 @@ impl State {
         untracked(|| self.live.server())
     }
 
-    /// The call is on the server in view: the stage holds no 加入.
+    /// The call is on the server in view: the stage holds the call bar.
     pub fn call_here(&self) -> bool {
         let call = self.live.call().map(|s| s.key);
         call.is_some() && call == self.live.server().map(|s| s.key)
     }
 
-    /// The call while this user is in its voice, or on the way to its
-    /// room. Out of voice the server keeps the call, which 加入语音 takes
-    /// back, but no call bar, voice line or voice badge shows it.
+    /// The call as the window shows it. Out of voice there is none: the
+    /// column's 加入语音 brings it back.
     pub fn voice_call(&self) -> Option<Server> {
-        let call = self.live.call().map(|s| self.live.shown(s))?;
-        call.room
-            .as_ref()
-            .is_none_or(scene::in_voice)
-            .then_some(call)
+        self.live.call().map(|s| self.live.shown(s))
     }
 
-    /// The call is on the server in view, with this user in its voice:
-    /// the stage holds the call bar.
-    pub fn voice_here(&self) -> bool {
-        let call = self.voice_call().map(|s| s.key);
-        call.is_some() && call == self.live.server().map(|s| s.key)
+    /// The stage's 加入 takes the call to the server in view, where this
+    /// user is in voice. Out of voice the column holds 加入语音 instead.
+    pub fn joins_here(&self) -> bool {
+        !self.call_here() && self.live.room().is_some_and(|r| scene::in_voice(&r))
     }
 
     /// Shows the call's server, as a press on the dock's voice line does.

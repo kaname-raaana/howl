@@ -34,7 +34,6 @@ use crate::{call, chat, lobby, share, volume};
 
 pub fn stage(state: State) -> impl IntoElement {
     let joins = move || state.live.phase().asks_to_join();
-    let room = move || state.live.room().is_some();
     view()
         .flex_1()
         // The call bar keeps inside it: the chat panel gives way first.
@@ -46,11 +45,8 @@ pub fn stage(state: State) -> impl IntoElement {
             when(joins, move || lobby::own_card(state).into_element())
                 .otherwise(move || body(state).into_element()),
         )
-        .child(when(move || state.voice_here(), move || call::bar(state)))
-        .child(when(
-            move || room() && !state.call_here(),
-            move || join(state),
-        ))
+        .child(when(move || state.call_here(), move || call::bar(state)))
+        .child(when(move || state.joins_here(), move || join(state)))
         .child(chat::toast(state))
 }
 
@@ -91,7 +87,7 @@ fn header(state: State) -> impl IntoElement {
                 .test_id("stage-title"),
         )
         .child(when(
-            move || state.voice_here() && room(),
+            move || state.call_here() && room(),
             move || {
                 view()
                     .test_id("signal")
@@ -156,12 +152,12 @@ fn chat_toggle(state: State) -> impl IntoElement {
 /// The pictures give way to the people as the window gets short.
 fn body(state: State) -> impl IntoElement {
     let foot = move || {
-        let controls = if state.voice_here() {
+        let controls = if state.call_here() {
             call::bar_height()
-        } else if state.call_here() {
-            0.0
-        } else {
+        } else if state.joins_here() {
             join_height() + theme::SPACE_4
+        } else {
+            0.0
         };
         px(controls + theme::CALL_BAR_BOTTOM + theme::SPACE_6)
     };
@@ -190,7 +186,7 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
     let shape = computed(move || {
         (
             Shell::chat_shown(state).is_some(),
-            state.voice_here(),
+            state.call_here(),
             state.live.watch().is_some(),
             share::preview_big(state),
             notes.with(Vec::len),
