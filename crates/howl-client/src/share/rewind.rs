@@ -1,5 +1,5 @@
 //! What a watch keeps of its share to play again, and where it plays:
-//! the last minute of whole frames and sound as they came, from a
+//! up to the last minute of whole frames and sound as they came, from a
 //! keyframe on, and a playhead that is live, plays behind, or holds still.
 
 use std::collections::VecDeque;
@@ -12,10 +12,12 @@ use crate::view::{Playback, Transport};
 
 /// How far behind live a watch may play.
 pub const WINDOW: Duration = Duration::from_secs(60);
-/// The most a watch keeps, frames and sound with what holds them: a
-/// minute of 1080p at about 6 Mbit/s. A share that sends more keeps less
-/// than a minute.
-pub const CAP: usize = 48 << 20;
+/// The most a watch keeps, frames and sound with what holds them: what a
+/// phone spares. It holds `WINDOW` of a share that sends under about
+/// 2 Mbit/s, and about 16 s at the 8 Mbit/s a 1080p60 share is given.
+/// A trim cuts at keyframes, which such a watch asks for about each 12 s,
+/// so the way back is up to that much shorter.
+pub const CAP: usize = 16 << 20;
 /// How far back and on a step goes.
 pub const STEP: Duration = Duration::from_secs(10);
 /// A watch that would play less than this behind live plays live: a
@@ -392,10 +394,11 @@ mod tests {
     fn it_keeps_at_most_the_cap_cutting_at_keyframes() {
         let t = Instant::now();
         let mut r = Rewind::default();
-        // 4 MiB a second: the cap holds 12 s, so 10 s from a keyframe.
+        // The cap holds 12 s, so 10 s from a keyframe.
+        let len = CAP / 120;
         for n in 0..300u64 {
             r.push(
-                frame(n.is_multiple_of(100), 400 << 10),
+                frame(n.is_multiple_of(100), len),
                 false,
                 t + Duration::from_millis(n * 100),
             );
@@ -408,7 +411,7 @@ mod tests {
         let mut r = Rewind::default();
         for n in 0..150 {
             r.push(
-                frame(n == 0, 400 << 10),
+                frame(n == 0, len),
                 false,
                 t + Duration::from_millis(n * 100),
             );
