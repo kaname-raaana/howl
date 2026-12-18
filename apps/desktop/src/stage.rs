@@ -293,6 +293,7 @@ fn card(
     cell: impl Fn() -> grid::Cell + Copy + 'static,
 ) -> impl IntoElement {
     let at = element_ref();
+    let source = element_ref();
     let mark = move || state.mark(&m.get());
     let speaking = move || mark() == Mark::Speaking;
     let mine = move || state.live.room().is_some_and(|r| r.me == m.with(|m| m.id));
@@ -369,7 +370,8 @@ fn card(
         .label(label)
         .focusable(actionable)
         .test_id("member-card")
-        .map(|v| drag::draggable(v, state.mover, move || m.with(|m| m.id)))
+        .element_ref(&source)
+        .map(|v| drag::draggable(v, state.mover, source, move || m.with(|m| m.id)))
         .on_press(move |event: &PressEvent| {
             if untracked(preview) {
                 state.preview_big.set(true);

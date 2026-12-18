@@ -71,6 +71,8 @@ pub fn column(state: State) -> impl IntoElement {
         let _ = shown.get();
         editing.set(None);
     });
+    let list = element_ref();
+    state.mover.part(drag::Part::List, list);
     view()
         .w(px(theme::COLUMN_WIDTH))
         .flex_none()
@@ -84,36 +86,42 @@ pub fn column(state: State) -> impl IntoElement {
                 .map(|u| update_banner(state, u))
         }))
         .child(
-            scroll().flex_1().min_h(px(0.0)).test_id("tree").child(
-                view()
-                    .px(px(theme::SPACE_4))
-                    .pt(px(theme::SPACE_2))
-                    .pb(px(theme::COLUMN_FOOT))
-                    .gap(px(theme::SPACE_HAIRLINE))
-                    .opacity(move || theme::dimmed(dim()))
-                    .child(
-                        highlight
-                            .marker()
-                            .left(px(theme::SPACE_4))
-                            .right(px(theme::SPACE_4))
-                            .rounded(px(look::radius_row()))
-                            .bg(|| colors().fill_selected)
-                            .test_id("channel-highlight"),
-                    )
-                    .child(each(
-                        channels(state),
-                        |c| c.0,
-                        move |c, _| channel(state, c, editing, highlight),
-                    ))
-                    .child(when(
-                        move || editing.get() == Some(Editing::New),
-                        move || {
-                            name_editor(state, editing, Editing::New, String::new())
-                                .h(px(theme::ROW_CHANNEL))
-                                .px(px(theme::SPACE_4))
-                        },
-                    )),
-            ),
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .test_id("tree")
+                .element_ref(&list)
+                .on_scroll(move |_: &ScrollEvent| state.mover.shifted())
+                .child(
+                    view()
+                        .px(px(theme::SPACE_4))
+                        .pt(px(theme::SPACE_2))
+                        .pb(px(theme::COLUMN_FOOT))
+                        .gap(px(theme::SPACE_HAIRLINE))
+                        .opacity(move || theme::dimmed(dim()))
+                        .child(
+                            highlight
+                                .marker()
+                                .left(px(theme::SPACE_4))
+                                .right(px(theme::SPACE_4))
+                                .rounded(px(look::radius_row()))
+                                .bg(|| colors().fill_selected)
+                                .test_id("channel-highlight"),
+                        )
+                        .child(each(
+                            channels(state),
+                            |c| c.0,
+                            move |c, _| channel(state, c, editing, highlight),
+                        ))
+                        .child(when(
+                            move || editing.get() == Some(Editing::New),
+                            move || {
+                                name_editor(state, editing, Editing::New, String::new())
+                                    .h(px(theme::ROW_CHANNEL))
+                                    .px(px(theme::SPACE_4))
+                            },
+                        )),
+                ),
         )
         // The dock covers the column's foot; the guide's room sits on it.
         .child(when(
@@ -489,7 +497,7 @@ fn channel(
             .child(when(unread, unread_dot))
     };
     let block = element_ref();
-    state.mover.zone(id, block);
+    state.mover.part(drag::Part::Channel(id), block);
     view()
         .element_ref(&block)
         .child(
@@ -611,7 +619,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .label(label)
                 .focusable(move || !mine())
                 .element_ref(&at)
-                .map(|v| drag::draggable(v, state.mover, move || m.with(|m| m.id)))
+                .map(|v| drag::draggable(v, state.mover, at, move || m.with(|m| m.id)))
                 .on_press(move || {
                     if let Some(node) = at.node() {
                         state.open_volume(&m.get(), OverlayAnchor::Node(node));
