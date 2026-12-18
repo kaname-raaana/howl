@@ -38,16 +38,38 @@ pub fn call_bar() -> f32 {
 }
 
 /// Room the bars take at the bottom of `page`: the dock, or the room
-/// page's call bar or 加入语音. Its content ends above it, so its last row
-/// scrolls clear. It goes by the page, not by the top of the stack, so a
-/// page keeps its layout while another covers it and as it comes back.
+/// page's foot. Its content ends above it, so its last row scrolls clear.
+/// It goes by the page, not by the top of the stack, so a page keeps its
+/// layout while another covers it and as it comes back.
 pub fn room(state: State, page: Page) -> f32 {
     let l = &PHONE;
     match page {
         Page::Root if keyboard_height().0 == 0.0 => bottom() + height() + l.bar_stack_gap,
-        Page::Room if state.live.call().is_some() => bottom() + call_bar() + l.bar_stack_gap,
-        Page::Room if joins_voice(state) => bottom() + l.primary_button + l.bar_stack_gap,
+        Page::Room => match room_foot(state) {
+            Some(Foot::JoinVoice) => bottom() + l.primary_button + l.bar_stack_gap,
+            Some(Foot::Call) => bottom() + call_bar() + l.bar_stack_gap,
+            None => safe_area().bottom.0,
+        },
         _ => safe_area().bottom.0,
+    }
+}
+
+/// The one control at the room page's foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foot {
+    Call,
+    JoinVoice,
+}
+
+/// The room page's foot holds one control, so two never overlap: out of
+/// the voice of the page's server, 加入语音, the page's own step, even
+/// while a call on another server goes on; else the call bar while there
+/// is a call.
+pub fn room_foot(state: State) -> Option<Foot> {
+    if joins_voice(state) {
+        Some(Foot::JoinVoice)
+    } else {
+        state.live.call().map(|_| Foot::Call)
     }
 }
 

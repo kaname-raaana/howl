@@ -78,7 +78,10 @@ pub fn page(state: State) -> impl IntoElement {
 fn join_voice(state: State) -> impl IntoElement {
     let l = &PHONE;
     when(
-        move || keyboard_height().0 == 0.0 && crate::dock::joins_voice(state),
+        move || {
+            keyboard_height().0 == 0.0
+                && crate::dock::room_foot(state) == Some(crate::dock::Foot::JoinVoice)
+        },
         move || {
             crate::parts::primary(|| strings::JOIN_VOICE)
                 .absolute()

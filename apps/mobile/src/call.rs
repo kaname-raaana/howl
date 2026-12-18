@@ -43,7 +43,10 @@ fn panel_transition(dragged: bool) -> LayoutTransition {
 
 pub fn bar(state: State) -> impl IntoElement {
     when(
-        move || state.live.call().is_some() && keyboard_height().0 == 0.0,
+        move || {
+            crate::dock::room_foot(state) == Some(crate::dock::Foot::Call)
+                && keyboard_height().0 == 0.0
+        },
         move || visible_bar(state),
     )
 }

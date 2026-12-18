@@ -990,8 +990,9 @@ fn settle(state: State) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use howl_ui::core::Settings;
     use howl_ui::core::{Channel, ChannelId, Status, Update, VoiceQuality};
-    use howl_ui::fixture::{member, room, server};
+    use howl_ui::fixture::{self, member, room, server};
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
@@ -1275,6 +1276,37 @@ pub(crate) mod tests {
                 Route::Room(on(&a, 2), Some(Over::Chat))
             );
             assert!(!untracked(|| crate::dock::joins_voice(state)), "in voice");
+        });
+    }
+
+    /// The room page's foot holds one control: out of the voice of the
+    /// page's server, 加入语音 alone, though a call on another server goes
+    /// on; the room the page reserves is its height.
+    #[test]
+    fn a_room_page_out_of_voice_holds_join_voice_alone_beside_a_call_elsewhere() {
+        use crate::dock::{Foot, room, room_foot};
+        in_app(|| {
+            let state = State::new();
+            let a = mk_server(1, 2, Status::Online);
+            let mut out = a.clone();
+            out.room.as_mut().unwrap().members[0].in_voice = false;
+            let b = mk_server(3, 4, Status::Online);
+            state.live.settings.set(Some(Settings {
+                active: Some(b.key),
+                ..fixture::settings()
+            }));
+            state
+                .live
+                .apply(state, Update::Servers(vec![out, b.clone()]));
+            state.live.picked.set(Some(a.key));
+            state.route.set(Route::Room(on(&a, 1), None));
+            assert!(untracked(|| state.live.call()).is_some(), "a call on B");
+            assert_eq!(untracked(|| room_foot(state)), Some(Foot::JoinVoice));
+            let join = untracked(|| room(state, Page::Room));
+            state.live.picked.set(Some(b.key));
+            state.route.set(Route::Room(on(&b, 1), None));
+            assert_eq!(untracked(|| room_foot(state)), Some(Foot::Call));
+            assert_ne!(untracked(|| room(state, Page::Room)), join);
         });
     }
 
