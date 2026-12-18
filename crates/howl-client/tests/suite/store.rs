@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::common::{TestServer, User};
+use howl_client::trigger::Bindings;
 use howl_client::{
     Action, AudioDevice, AudioDirection, AudioError, AudioEvent, Choice, Settings, ShareBitrate,
     ShareFps, ShareQuality, Threshold, Transmit, Volume,
@@ -80,7 +81,7 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
         avatar: None,
         transmit: Transmit::Voice,
         threshold: Threshold::Level(-35),
-        talk_key: None,
+        keys: Bindings::default(),
         cues: false,
         notify: false,
         share_quality: ShareQuality::P720,

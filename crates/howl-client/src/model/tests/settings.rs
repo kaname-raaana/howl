@@ -93,7 +93,7 @@ fn the_server_chosen_for_the_mic_is_kept_across_starts() {
 /// Every setting the user changes comes back the same after a restart.
 #[test]
 fn every_setting_lasts_across_a_restart() {
-    use howl_audio::trigger::{Key, Trigger};
+    use howl_audio::trigger::{Bindings, Hotkey, Key, Trigger};
 
     use crate::view::Transmit;
 
@@ -115,7 +115,11 @@ fn every_setting_lasts_across_a_restart() {
         Action::SetDenoise(false),
         Action::SetTransmit(Transmit::Key),
         Action::SetThreshold(Threshold::Level(-30)),
-        Action::SetTalkKey(Some(key)),
+        Action::SetKey(Hotkey::Talk, Some(key)),
+        Action::SetKey(
+            Hotkey::Deafen,
+            Some(Trigger::Key(Key::from_usage(0x69).unwrap())),
+        ),
         Action::SetCues(false),
         Action::SetNotify(false),
         Action::ShareQuality(ShareQuality::P720),
@@ -143,7 +147,15 @@ fn every_setting_lasts_across_a_restart() {
         avatar: None,
         transmit: Transmit::Key,
         threshold: Threshold::Level(-30),
-        talk_key: Some(key),
+        keys: {
+            let mut keys = Bindings::default();
+            keys.set(Hotkey::Talk, Some(key));
+            keys.set(
+                Hotkey::Deafen,
+                Some(Trigger::Key(Key::from_usage(0x69).unwrap())),
+            );
+            keys
+        },
         share_quality: ShareQuality::P720,
         share_fps: ShareFps::F30,
         share_bitrate: ShareBitrate::M4,

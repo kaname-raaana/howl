@@ -4,7 +4,7 @@
 
 use crate::support::drive::{named, picked, pressed, until};
 use crate::support::keys::{Fake, in_room};
-use howl_client::trigger::{Access, Key, Report, Trigger};
+use howl_client::trigger::{Access, Hotkey, Key, Report, Trigger};
 use nsh_core::Checked;
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
@@ -37,16 +37,12 @@ fn the_talk_key_binds_from_settings_and_talks_while_held() {
     assert!(named(&app, "请设置说话按键").is_some());
     assert!(named(&app, "按住说话").is_some());
 
-    // macOS asks for Input Monitoring only on the user's press.
+    // macOS asks for Input Monitoring only on the user's press: of 允许,
+    // or of a key row, as `hotkeys` drives.
     fake.report(Report::Access(Access::Undetermined));
     until(&mut app, "the ask", |a| named(a, "允许").is_some());
     assert!(shows(&app, "需要输入监控权限"));
     assert_eq!(fake.told(|t| t.asked), 0);
-    let off = app.press("role:button[说话按键]").unwrap_err();
-    assert!(
-        off.contains("disabled"),
-        "a capture sees nothing before access"
-    );
     app.press("role:button[允许]").unwrap();
     until(&mut app, "the system asked", |_| {
         fake.told(|t| t.asked) == 1
@@ -66,12 +62,12 @@ fn the_talk_key_binds_from_settings_and_talks_while_held() {
         picked(a, "说话按键").as_deref() == Some("F13") && named(a, "按住 F13 说话").is_some()
     });
 
-    fake.report(Report::Down);
+    fake.report(Report::Down(Hotkey::Talk));
     until(&mut app, "talking", |a| {
         pressed(a, "按住 F13 说话") == Some(Checked::True)
             && fake.told(|t| t.talk == Some(Some(true)))
     });
-    fake.report(Report::Up);
+    fake.report(Report::Up(Hotkey::Talk));
     until(&mut app, "silent again", |a| {
         pressed(a, "按住 F13 说话") == Some(Checked::False)
             && fake.told(|t| t.talk == Some(Some(false)))

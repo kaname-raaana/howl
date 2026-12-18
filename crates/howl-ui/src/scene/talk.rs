@@ -1,7 +1,7 @@
-//! Push to talk: the talk key's name, what the 按键说话 rows show, and the
-//! line under this user's name.
+//! The hotkeys: a key's name, what the 按键说话 and hotkey rows show, and
+//! the line under this user's name.
 
-use howl_client::trigger::{Access, Button, Trigger};
+use howl_client::trigger::{Access, Button, Hotkey, Trigger};
 use howl_client::{Settings, Talk, Transmit};
 
 use crate::language::Word;
@@ -82,30 +82,57 @@ fn key_name_for(key: Trigger, apple: bool) -> String {
     }
 }
 
-/// What the 按键说话 rows of the 语音 settings show.
+/// The label of a hotkey's row.
+pub fn key_label(hotkey: Hotkey) -> Word {
+    match hotkey {
+        Hotkey::Talk => strings::TALK_KEY,
+        Hotkey::Mute => strings::MUTE_KEY,
+        Hotkey::Deafen => strings::DEAFEN_KEY,
+    }
+}
+
+/// What the 按键说话 and hotkey rows of the 语音 settings show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TalkSettings {
     pub transmit: Transmit,
-    /// The talk key's row, in the key mode only.
-    pub key: Option<KeyRow>,
-    /// Why the talk key does not talk now, in the key mode only.
+    /// The rows that bind a key, in order: 说话按键 in the key mode only,
+    /// then 闭麦快捷键 and 关闭声音快捷键.
+    pub keys: Vec<KeyRow>,
+    /// Why no key can act or be bound now, or, in the key mode, why the
+    /// talk key does not talk.
     pub problem: Option<TalkProblem>,
+}
+
+impl TalkSettings {
+    pub fn row(&self, hotkey: Hotkey) -> Option<&KeyRow> {
+        self.keys.iter().find(|row| row.hotkey == hotkey)
+    }
+
+    /// A capture waits while secure input hides keys: only the window
+    /// sees Esc, so the window ends the capture on it.
+    pub fn keys_hidden(&self) -> bool {
+        self.keys.iter().any(|row| row.keys_hidden)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRow {
+    pub hotkey: Hotkey,
     /// The key's name, 未设置, or what to do while a capture waits.
     pub value: String,
     /// A press of the row ends the capture.
     pub capturing: bool,
-    /// A capture can see the next press now; else the row does nothing.
+    /// A press of the row starts a capture: no listener runs yet, or it
+    /// sees the next press, or the system has yet to ask for access,
+    /// which the capture asks for. Else the row does nothing.
     pub can_bind: bool,
     /// A key is bound and no capture waits: 清除 unbinds it.
     pub can_clear: bool,
     /// The capture waits while secure input hides keys from the listener:
-    /// only a modifier or a mouse button binds, and only the window sees
-    /// Esc, so the window ends the capture on it.
+    /// only a modifier or a mouse button binds.
     pub keys_hidden: bool,
+    /// Why the bound key does not act now, once the listener has access.
+    pub problem: Option<Word>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,59 +148,77 @@ pub fn talk_settings(settings: Option<&Settings>, talk: &Talk) -> TalkSettings {
 
 fn talk_settings_for(settings: Option<&Settings>, talk: &Talk, apple: bool) -> TalkSettings {
     let transmit = settings.map_or_else(Transmit::default, |s| s.transmit);
-    let bound = settings.and_then(|s| s.talk_key);
-    let keys_hidden = talk.capturing && talk.access == Some(Access::KeysHidden);
-    let key = (transmit == Transmit::Key).then(|| KeyRow {
-        value: match bound {
-            _ if keys_hidden => strings::PRESS_A_MODIFIER.get().to_owned(),
-            _ if talk.capturing => strings::PRESS_A_KEY.get().to_owned(),
-            Some(key) => key_name_for(key, apple),
-            None => strings::NO_TALK_KEY.get().to_owned(),
-        },
-        capturing: talk.capturing,
-        can_bind: matches!(talk.access, Some(Access::Ready | Access::KeysHidden)),
-        can_clear: bound.is_some() && !talk.capturing,
-        keys_hidden,
-    });
+    let bound = settings.map(|s| s.keys).unwrap_or_default();
+    let key_mode = transmit == Transmit::Key;
+    let access_problem = access_problem(talk.access);
+    let row = |hotkey| {
+        let key = bound.get(hotkey);
+        let capturing = talk.capturing == Some(hotkey);
+        let keys_hidden = capturing && talk.access == Some(Access::KeysHidden);
+        KeyRow {
+            hotkey,
+            value: match key {
+                _ if keys_hidden => strings::PRESS_A_MODIFIER.get().to_owned(),
+                _ if capturing => strings::PRESS_A_KEY.get().to_owned(),
+                Some(key) => key_name_for(key, apple),
+                None => strings::NO_KEY.get().to_owned(),
+            },
+            capturing,
+            can_bind: matches!(
+                talk.access,
+                None | Some(Access::Ready | Access::KeysHidden | Access::Undetermined)
+            ),
+            can_clear: key.is_some() && !capturing,
+            keys_hidden,
+            problem: key
+                .filter(|_| !capturing && access_problem.is_none())
+                .and_then(|key| key_problem(hotkey, key, talk)),
+        }
+    };
+    let keys = (Hotkey::ALL.into_iter())
+        .filter(|&h| h != Hotkey::Talk || key_mode)
+        .map(row)
+        .collect();
+    let line = |line| Some(TalkProblem { line, ask: false });
+    let problem = match () {
+        _ if access_problem.is_some() => access_problem,
+        _ if talk.capturing.is_some() && talk.access == Some(Access::KeysHidden) => {
+            line(strings::KEYS_HIDDEN_CAPTURE)
+        }
+        _ if key_mode && bound.get(Hotkey::Talk).is_none() => line(strings::NEED_TALK_KEY),
+        _ => None,
+    };
     TalkSettings {
         transmit,
-        key,
-        problem: (transmit == Transmit::Key)
-            .then(|| problem(bound, talk))
-            .flatten(),
+        keys,
+        problem,
     }
 }
 
-/// The first reason, in the order the user can act on them: what the
-/// system refuses, then the key.
-fn problem(key: Option<Trigger>, talk: &Talk) -> Option<TalkProblem> {
+/// What the system refuses, which no key can get past.
+fn access_problem(access: Option<Access>) -> Option<TalkProblem> {
     let line = |line| Some(TalkProblem { line, ask: false });
-    match talk.access {
-        Some(Access::Unsupported) => return line(strings::KEYS_UNSUPPORTED),
-        Some(Access::Busy) => return line(strings::KEYS_BUSY),
-        Some(Access::Denied) => return line(strings::KEYS_DENIED),
-        Some(Access::Undetermined) => {
-            return Some(TalkProblem {
-                line: strings::KEYS_UNDETERMINED,
-                ask: true,
-            });
-        }
-        Some(Access::Failed) => return line(strings::KEYS_FAILED),
-        Some(Access::Ready | Access::KeysHidden) | None => {}
+    match access {
+        Some(Access::Unsupported) => line(strings::KEYS_UNSUPPORTED),
+        Some(Access::Busy) => line(strings::KEYS_BUSY),
+        Some(Access::Denied) => line(strings::KEYS_DENIED),
+        Some(Access::Undetermined) => Some(TalkProblem {
+            line: strings::KEYS_UNDETERMINED,
+            ask: true,
+        }),
+        Some(Access::Failed) => line(strings::KEYS_FAILED),
+        Some(Access::Ready | Access::KeysHidden) | None => None,
     }
+}
+
+fn key_problem(hotkey: Hotkey, key: Trigger, talk: &Talk) -> Option<Word> {
     match key {
-        _ if talk.capturing && talk.access == Some(Access::KeysHidden) => {
-            line(strings::KEYS_HIDDEN_CAPTURE)
-        }
-        None => line(strings::NEED_TALK_KEY),
-        Some(_) if talk.unseen => line(strings::KEY_UNSEEN),
+        _ if talk.unseen.get(hotkey).is_some() => Some(strings::KEY_UNSEEN),
         // Secure input hides keys only: modifiers and buttons still count.
-        Some(Trigger::Key(key))
-            if talk.access == Some(Access::KeysHidden) && !key.is_modifier() =>
-        {
-            line(strings::KEYS_HIDDEN)
+        Trigger::Key(key) if talk.access == Some(Access::KeysHidden) && !key.is_modifier() => {
+            Some(strings::KEYS_HIDDEN)
         }
-        Some(_) => None,
+        _ => None,
     }
 }
 
@@ -203,15 +248,17 @@ pub fn talk_line(settings: Option<&Settings>, talk: &Talk) -> Option<TalkLine> {
 
 fn talk_line_for(settings: Option<&Settings>, talk: &Talk, apple: bool) -> Option<TalkLine> {
     let shown = talk_settings_for(settings, talk, apple);
-    shown.key.as_ref()?;
+    let row = shown.row(Hotkey::Talk)?;
     if talk.held {
         return Some(TalkLine::Talking);
     }
-    Some(match (shown.problem, settings.and_then(|s| s.talk_key)) {
-        (None, Some(key)) => TalkLine::Hint(strings::hold_to_talk(&key_name_for(key, apple))),
-        (Some(p), _) if p.line != strings::NEED_TALK_KEY => {
+    let bound = settings.and_then(|s| s.keys.get(Hotkey::Talk));
+    Some(match (shown.problem, row.problem, bound) {
+        (None, None, Some(key)) => TalkLine::Hint(strings::hold_to_talk(&key_name_for(key, apple))),
+        (Some(p), ..) if p.line != strings::NEED_TALK_KEY => {
             TalkLine::Problem(strings::KEY_UNAVAILABLE)
         }
+        (_, Some(_), _) => TalkLine::Problem(strings::KEY_UNAVAILABLE),
         _ => TalkLine::Problem(strings::NEED_TALK_KEY),
     })
 }
@@ -223,7 +270,7 @@ pub fn shows_talk_button(settings: Option<&Settings>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::trigger::Key;
+    use howl_client::trigger::{Bindings, Key};
 
     use super::*;
 
@@ -235,12 +282,25 @@ mod tests {
     const RIGHT_ALT: Trigger = key(0xE6);
     const BACK: Trigger = Trigger::Button(Button::Back);
 
+    fn bound(table: &[(Hotkey, Trigger)]) -> Bindings {
+        let mut keys = Bindings::default();
+        for &(hotkey, trigger) in table {
+            keys.set(hotkey, Some(trigger));
+        }
+        keys
+    }
+
     fn settings(transmit: Transmit, talk_key: Option<Trigger>) -> Settings {
+        let talk: Vec<_> = talk_key.map(|k| (Hotkey::Talk, k)).into_iter().collect();
         Settings {
             transmit,
-            talk_key,
+            keys: bound(&talk),
             ..crate::fixture::settings()
         }
+    }
+
+    fn talk_row(shown: &TalkSettings) -> KeyRow {
+        shown.row(Hotkey::Talk).cloned().unwrap()
     }
 
     fn talk(access: Option<Access>) -> Talk {
@@ -278,11 +338,18 @@ mod tests {
         assert_eq!(names(Trigger::Button(Button::Forward), true), "鼠标 5");
     }
 
+    /// The voice mode has no talk key row: the mute and deafen rows stay.
     #[test]
-    fn the_voice_mode_shows_no_key_row_and_no_problem() {
+    fn the_voice_mode_shows_no_talk_key_row_and_no_problem() {
         let voice = settings(Transmit::Voice, Some(F13));
         let shown = talk_settings_for(Some(&voice), &talk(None), false);
-        assert_eq!((shown.key, shown.problem), (None, None));
+        let rows: Vec<_> = shown.keys.iter().map(|r| r.hotkey).collect();
+        assert_eq!(rows, [Hotkey::Mute, Hotkey::Deafen]);
+        assert_eq!(shown.problem, None);
+        let key = settings(Transmit::Key, None);
+        let shown = talk_settings_for(Some(&key), &talk(None), false);
+        let rows: Vec<_> = shown.keys.iter().map(|r| r.hotkey).collect();
+        assert_eq!(rows, Hotkey::ALL);
         assert_eq!(
             talk_settings_for(None, &talk(None), false).transmit,
             Transmit::Voice
@@ -292,22 +359,22 @@ mod tests {
         assert!(shows_talk_button(Some(&settings(Transmit::Key, None))));
     }
 
-    /// A capture sees a press only once the listener runs with access:
-    /// on macOS, none comes before the user allows Input Monitoring.
+    /// A press of a row starts a capture unless the listener cannot see
+    /// keys for good: before the listener runs, a press starts it, and
+    /// before the user answered on macOS, the capture asks.
     #[test]
-    fn the_key_row_binds_only_while_the_listener_sees_keys() {
+    fn a_key_row_binds_unless_the_system_refuses() {
         let key = settings(Transmit::Key, Some(F13));
-        let row = |access| {
-            talk_settings_for(Some(&key), &talk(access), false)
-                .key
-                .unwrap()
-        };
-        for access in [Some(Access::Ready), Some(Access::KeysHidden)] {
+        let row = |access| talk_row(&talk_settings_for(Some(&key), &talk(access), false));
+        for access in [
+            None,
+            Some(Access::Ready),
+            Some(Access::KeysHidden),
+            Some(Access::Undetermined),
+        ] {
             assert!(row(access).can_bind, "{access:?}");
         }
         for access in [
-            None,
-            Some(Access::Undetermined),
             Some(Access::Denied),
             Some(Access::Failed),
             Some(Access::Busy),
@@ -320,16 +387,14 @@ mod tests {
         assert!(row(None).can_clear);
         let none = settings(Transmit::Key, None);
         let shown = talk_settings_for(Some(&none), &talk(Some(Access::Ready)), false);
-        let shown = shown.key.unwrap();
-        assert_eq!(shown.value, strings::NO_TALK_KEY);
+        let shown = talk_row(&shown);
+        assert_eq!(shown.value, strings::NO_KEY);
         assert!(!shown.can_clear, "nothing to clear");
         let capturing = Talk {
-            capturing: true,
+            capturing: Some(Hotkey::Talk),
             ..talk(Some(Access::Ready))
         };
-        let row = talk_settings_for(Some(&key), &capturing, false)
-            .key
-            .unwrap();
+        let row = talk_row(&talk_settings_for(Some(&key), &capturing, false));
         assert_eq!(
             (row.value.as_str(), row.capturing, row.can_clear),
             (strings::PRESS_A_KEY.get(), true, false)
@@ -342,13 +407,14 @@ mod tests {
     #[test]
     fn a_capture_under_secure_input_says_why_and_leaves_esc_to_the_window() {
         let capturing = |access| Talk {
-            capturing: true,
+            capturing: Some(Hotkey::Talk),
             ..talk(Some(access))
         };
         for bound in [None, Some(F13), Some(RIGHT_ALT)] {
             let s = settings(Transmit::Key, bound);
             let shown = talk_settings_for(Some(&s), &capturing(Access::KeysHidden), false);
-            let row = shown.key.unwrap();
+            assert!(shown.keys_hidden());
+            let row = talk_row(&shown);
             assert_eq!(
                 (row.value.as_str(), row.keys_hidden),
                 (strings::PRESS_A_MODIFIER.get(), true),
@@ -360,17 +426,24 @@ mod tests {
         let s = settings(Transmit::Key, Some(F13));
         let ready = talk_settings_for(Some(&s), &capturing(Access::Ready), false);
         assert_eq!(ready.problem, None);
-        assert!(!ready.key.unwrap().keys_hidden);
+        assert!(!ready.keys_hidden());
         let idle = talk_settings_for(Some(&s), &talk(Some(Access::KeysHidden)), false);
-        assert_eq!(idle.problem.map(|p| p.line), Some(strings::KEYS_HIDDEN));
-        assert!(!idle.key.unwrap().keys_hidden);
+        assert_eq!(idle.problem, None);
+        assert_eq!(talk_row(&idle).problem, Some(strings::KEYS_HIDDEN));
+        assert!(!idle.keys_hidden());
     }
 
+    /// The section's line names what the system refuses, then a missing
+    /// talk key; once the system lets the listener see keys, a row says
+    /// why its own key does not act.
     #[test]
     fn the_problem_line_names_the_first_thing_to_fix() {
         let problem = |key, talk: Talk| {
             let s = settings(Transmit::Key, key);
-            talk_settings_for(Some(&s), &talk, false).problem
+            let shown = talk_settings_for(Some(&s), &talk, false);
+            (shown.problem).or(talk_row(&shown)
+                .problem
+                .map(|line| TalkProblem { line, ask: false }))
         };
         let line = |key, talk| problem(key, talk).map(|p| p.line);
         let ready = Some(Access::Ready);
@@ -394,11 +467,17 @@ mod tests {
             let p = problem(None, talk(Some(access))).unwrap();
             assert_eq!((p.line, p.ask), (expected, false), "{access:?}");
         }
+        let caps_lock = key(0x39);
         let unseen = Talk {
-            unseen: true,
+            unseen: bound(&[(Hotkey::Talk, caps_lock)]),
             ..talk(ready)
         };
-        assert_eq!(line(Some(key(0x39)), unseen), Some(strings::KEY_UNSEEN));
+        assert_eq!(line(Some(caps_lock), unseen), Some(strings::KEY_UNSEEN));
+        let denied = Talk {
+            access: Some(Access::Denied),
+            ..unseen
+        };
+        assert_eq!(line(Some(caps_lock), denied), Some(strings::KEYS_DENIED));
         let hidden = talk(Some(Access::KeysHidden));
         assert_eq!(line(Some(F13), hidden), Some(strings::KEYS_HIDDEN));
         assert_eq!(
@@ -436,5 +515,44 @@ mod tests {
             line(&none, &ready).as_deref(),
             Some(strings::NEED_TALK_KEY.get())
         );
+    }
+
+    /// The mute and deafen rows bind as the talk key's does, each shows
+    /// its own key and capture, and a key one of them cannot use says so
+    /// on that row only.
+    #[test]
+    fn the_mute_and_deafen_rows_show_their_own_keys() {
+        let s = Settings {
+            keys: bound(&[(Hotkey::Mute, F13), (Hotkey::Deafen, BACK)]),
+            ..settings(Transmit::Voice, None)
+        };
+        let rows = |talk: &Talk| talk_settings_for(Some(&s), talk, false).keys;
+        let values =
+            |talk: &Talk| -> Vec<String> { rows(talk).into_iter().map(|r| r.value).collect() };
+        assert_eq!(values(&talk(Some(Access::Ready))), ["F13", "鼠标 4"]);
+        let capturing = Talk {
+            capturing: Some(Hotkey::Deafen),
+            ..talk(Some(Access::Ready))
+        };
+        assert_eq!(values(&capturing), ["F13", strings::PRESS_A_KEY.get()]);
+        let clear: Vec<_> = rows(&capturing).iter().map(|r| r.can_clear).collect();
+        assert_eq!(clear, [true, false]);
+        let hidden = talk(Some(Access::KeysHidden));
+        let problems: Vec<_> = rows(&hidden).iter().map(|r| r.problem).collect();
+        assert_eq!(
+            problems,
+            [Some(strings::KEYS_HIDDEN), None],
+            "a button still counts"
+        );
+        let denied = talk_settings_for(Some(&s), &talk(Some(Access::Denied)), false);
+        assert_eq!(denied.problem.map(|p| p.line), Some(strings::KEYS_DENIED));
+        assert!(
+            denied
+                .keys
+                .iter()
+                .all(|r| !r.can_bind && r.problem.is_none())
+        );
+        assert_eq!(key_label(Hotkey::Mute), strings::MUTE_KEY);
+        assert_eq!(key_label(Hotkey::Deafen), strings::DEAFEN_KEY);
     }
 }

@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use howl_audio::Choice;
-use howl_audio::trigger::{Access, Busy, Listener, Report, Trigger};
+use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
 use howl_proto::{Keypair, UserId, load_or_create_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
@@ -123,7 +123,7 @@ pub trait Media: Send + 'static {
     fn close_device(&mut self) {}
     /// Refreshes available device lists without opening a duplex device.
     fn refresh_devices(&mut self) {}
-    /// Starts the talk key's listener, which reports to `sink` from any
+    /// Starts the hotkeys' listener, which reports to `sink` from any
     /// thread. The default sees no keys at all.
     fn listen(&mut self, mut sink: KeySink) -> Result<Box<dyn TalkKeys>, Busy> {
         sink(Report::Access(Access::Unsupported));
@@ -131,19 +131,19 @@ pub trait Media: Send + 'static {
     }
 }
 
-/// Takes a talk key listener's reports; it never blocks.
+/// Takes a hotkey listener's reports; it never blocks.
 pub type KeySink = Box<dyn FnMut(Report) + Send>;
 
-/// What the loop tells the talk key's listener. Dropping it stops it.
+/// What the loop tells the hotkeys' listener. Dropping it stops it.
 pub trait TalkKeys: Send {
-    fn bind(&self, trigger: Option<Trigger>);
+    fn bind(&self, bindings: Bindings);
     fn capture(&self, request: Option<u64>);
     fn request_access(&self);
 }
 
 impl TalkKeys for Listener {
-    fn bind(&self, trigger: Option<Trigger>) {
-        Listener::bind(self, trigger);
+    fn bind(&self, bindings: Bindings) {
+        Listener::bind(self, bindings);
     }
 
     fn capture(&self, request: Option<u64>) {
@@ -158,7 +158,7 @@ impl TalkKeys for Listener {
 struct NoKeys;
 
 impl TalkKeys for NoKeys {
-    fn bind(&self, _: Option<Trigger>) {}
+    fn bind(&self, _: Bindings) {}
     fn capture(&self, _: Option<u64>) {}
     fn request_access(&self) {}
 }
@@ -592,9 +592,9 @@ async fn run(
                         }
                     }
                 }
-                Out::Bind(key) => {
+                Out::Bind(bindings) => {
                     if let Some(listener) = &listener {
-                        listener.bind(key);
+                        listener.bind(bindings);
                     }
                 }
                 Out::Capture(request) => {
