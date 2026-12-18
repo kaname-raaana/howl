@@ -523,7 +523,7 @@ fn short_answers_after_silence_open_and_keep_first_frame() {
                     epoch: boundary.epoch(),
                     leveled: false,
                 };
-                m.process(&f, mic, &mut [0.0; FRAME]);
+                m.process(&f, mic, &mut [0.0; FRAME], None);
                 port.collect(|frame, pkt| {
                     // The gate opens on the frame the pre-roll goes with.
                     open_at.get_or_insert(at);

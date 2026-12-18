@@ -165,6 +165,7 @@ impl FakeRig {
                     ..Mic::default()
                 },
                 output,
+                None,
             );
         }
     }
@@ -639,17 +640,17 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();
     // Frame 0: Silero has no full window yet, so the gate holds it.
-    media.process(talk.next().unwrap(), mic(&boundary), &mut out);
+    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(talk.next().unwrap(), mic(&boundary), &mut out);
+    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
     for chunk in talk {
-        media.process(chunk, mic(&boundary), &mut out);
+        media.process(chunk, mic(&boundary), &mut out, None);
         voice.collect(&mut |f, _| sent.push(f));
     }
     assert!(!sent.is_empty(), "the gate sends speech again");

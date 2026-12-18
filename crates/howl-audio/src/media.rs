@@ -332,7 +332,17 @@ impl Media {
     /// `mic` says what `input` is, as the Duplex gives it: a crossing after
     /// the Duplex read its epoch counts from the next call, as it does for
     /// the Duplex.
-    pub fn process(&mut self, input: &[f32], mic: Mic, output: &mut [f32]) {
+    ///
+    /// `own`, where the Duplex gives it, is as long as `output` and silent:
+    /// this adds to it the part of `output` that is the user's own voice
+    /// in 试音, which a canceller must not take for echo.
+    pub fn process(
+        &mut self,
+        input: &[f32],
+        mic: Mic,
+        output: &mut [f32],
+        mut own: Option<&mut [f32]>,
+    ) {
         // From the last call's end, so a slow call is no stall.
         if self.ended.is_some_and(|at| at.elapsed() >= STALL) {
             self.shared.playback_epoch.fetch_add(1, AcqRel);
@@ -426,7 +436,7 @@ impl Media {
 
         let len = output.len() as u64;
         self.heard.begin(output.len());
-        for sample in output {
+        for (i, sample) in output.iter_mut().enumerate() {
             if self.cursor == FRAME {
                 self.tick();
             }
@@ -439,8 +449,11 @@ impl Media {
             // with a cue over it turns down rather than clips. The user's
             // own voice plays deafened too: they asked for it.
             let cue = self.next_cue();
-            let own = self.heard.next();
-            *sample = self.mixer.limit(voice + cue + own);
+            let mine = self.heard.next();
+            *sample = self.mixer.limit(voice + cue + mine);
+            if let Some(own) = own.as_mut().and_then(|own| own.get_mut(i)) {
+                *own += mine * self.mixer.gain();
+            }
             self.cursor += 1;
         }
         // Only once it is played: the Port frees a track by this clock.
@@ -1036,6 +1049,7 @@ mod tests {
                         ..Mic::default()
                     },
                     &mut [0.0; FRAME],
+                    None,
                 );
                 port.collect(|_, _| {});
             }

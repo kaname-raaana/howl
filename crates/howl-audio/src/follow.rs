@@ -244,7 +244,7 @@ mod tests {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
         start: impl FnOnce(&Arc<Control>) -> Result<FakePlatform, DeviceError> + Send + 'static,
     ) -> Result<Duplex, DeviceError> {
         Duplex::start(
@@ -472,7 +472,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |_| Ok(FakePlatform::new(look, open)),
         )
         .unwrap();
@@ -617,7 +617,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |_| Ok(platform),
         )
         .unwrap();
@@ -741,7 +741,7 @@ mod tests {
                         }
                         let _ = tx.send(event);
                     },
-                    |_, _, _| {},
+                    |_, _, _, _| {},
                     move |_| {
                         let look = look.clone();
                         Ok(FakePlatform::new(
@@ -901,7 +901,7 @@ mod tests {
                         let _ = dropped_tx.send(took);
                     }
                 },
-                move |_, _, _| {
+                move |_, _, _, _| {
                     called_cb.fetch_add(1, SeqCst);
                 },
                 move |_| {
@@ -987,7 +987,7 @@ mod tests {
                     let _ = go.recv_timeout(Duration::from_secs(2));
                 }
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |_| {
                 Ok(FakePlatform::new(
                     || Ok(FakeLook::all()),
@@ -1019,7 +1019,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _, _| {},
+            |_, _, _, _| {},
             |_| Err(DeviceError::NoVoiceProcessing),
         );
         assert_eq!(failed.err(), Some(DeviceError::NoVoiceProcessing));
@@ -1028,7 +1028,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _, _| {},
+            |_, _, _, _| {},
             |_| panic!("platform start failed"),
         );
         assert_eq!(
@@ -1055,7 +1055,7 @@ mod tests {
                     panic!("on_event failed");
                 }
             },
-            move |_, _, _| {
+            move |_, _, _, _| {
                 called_cb.fetch_add(1, SeqCst);
             },
             move |_| {
@@ -1097,7 +1097,7 @@ mod tests {
             move |event| {
                 let _ = tx.send(event);
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |control| {
                 let control = Arc::clone(control);
                 let mut platform = FakePlatform::new(|| Ok(FakeLook::all()), plain);
@@ -1155,7 +1155,7 @@ mod tests {
                     }
                     let _ = tx.send(event);
                 },
-                |_, _, _| {},
+                |_, _, _, _| {},
                 move |_| {
                     Ok(FakePlatform::new(
                         move || Ok(lock(&look_f).clone()),

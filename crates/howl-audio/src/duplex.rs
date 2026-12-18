@@ -20,7 +20,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// Microphone and speaker, with the speaker's echo removed from the
 /// microphone: by the platform's voice processing where it has it, else by
 /// a `Canceller` between the microphone and `callback`, which learns from
-/// all that `callback` plays. A Choice without `cancel_echo` removes
+/// all that `callback` plays but the user's own voice in 试音. A Choice
+/// without `cancel_echo` removes
 /// nothing, for headphones. A thread of the Duplex follows the Choice and
 /// reports what it finds as events.
 ///
@@ -112,7 +113,9 @@ impl Duplex {
     /// takes: the capture boundary's epoch for them, and whether the
     /// platform's voice processing levels them, which only VPIO with its
     /// processing on and Android's, where it has automatic gain control,
-    /// do. The length can change between calls. Where a
+    /// do. Where a `Canceller` runs, it gets the buffer that
+    /// `Media::process` takes as `own`, else None. The length can change
+    /// between calls. Where a
     /// `Canceller` runs, the microphone samples come 9 ms late, and less
     /// than 10 ms more for periods that are not whole 10 ms chunks.
     /// Samples it leaves unwritten play as silence. A switch silences it
@@ -154,7 +157,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
     ) -> Result<Self, DeviceError> {
         Self::start(choice, boundary, on_event, callback, backend::start)
     }
@@ -164,7 +167,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], Mic, &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
         start: impl FnOnce(&Arc<Control>, &Arc<Shared>, Emit) -> Result<B, DeviceError> + Send + 'static,
     ) -> Result<Self, DeviceError> {
         let shared = Arc::new(Shared::new(boundary, callback));
@@ -308,7 +311,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |_, _, _| Ok(Probe(looks)),
         )
         .unwrap();

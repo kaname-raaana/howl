@@ -40,7 +40,7 @@ fn capture(
         epoch: boundary.epoch(),
         leveled,
     };
-    without_heap("process", || media.process(input, mic, output));
+    without_heap("process", || media.process(input, mic, output, None));
 }
 
 /// What a plain Opus decoder makes of `packets`.
@@ -724,6 +724,40 @@ fn a_mic_test_plays_what_would_go_out_until_it_ends() {
 
     port.set_loopback(false);
     assert!(run(&mut media).iter().all(|&s| s == 0.0), "test off");
+}
+
+/// Where a canceller listens, `own` gets the part of the output that is
+/// 试音, and nothing else: the output less it is what plays without 试音,
+/// a cue included.
+#[test]
+fn own_holds_the_mic_test_and_nothing_else() {
+    let tone = sine(440.0, 0.3, 1);
+    let run = |looping: bool| {
+        let (mut media, port) = keyed();
+        port.mute().set(true);
+        port.set_loopback(looping);
+        port.cue(Cue::ALL[0]);
+        let boundary = port.boundary();
+        let (mut rest, mut mine) = (Vec::new(), 0.0_f32);
+        for period in tone.chunks(FRAME / 2) {
+            let (mut out, mut own) = ([0.0; FRAME / 2], [0.0; FRAME / 2]);
+            let mic = Mic {
+                epoch: boundary.epoch(),
+                leveled: true,
+            };
+            without_heap("process", || {
+                media.process(period, mic, &mut out, Some(&mut own))
+            });
+            rest.extend(out.iter().zip(&own).map(|(out, own)| out - own));
+            mine = own.iter().fold(mine, |m, s| m.max(s.abs()));
+        }
+        (rest, mine)
+    };
+    let ((with, mine), (without, none)) = (run(true), run(false));
+    assert!(mine > 0.1 && none == 0.0, "{mine} {none}");
+    assert!(without.iter().any(|&s| s != 0.0), "the cue played");
+    let off = with.iter().zip(&without).map(|(a, b)| (a - b).abs());
+    assert!(off.fold(0.0, f32::max) < 1e-6);
 }
 
 /// In the voice mode, 试音 plays each run of frames that goes out whole

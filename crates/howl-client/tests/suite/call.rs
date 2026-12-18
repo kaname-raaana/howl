@@ -174,7 +174,7 @@ fn talk(phones: &mut [Phone], periods: usize, clock: &mut usize) -> Vec<f32> {
                 epoch: phone.boundary.epoch(),
                 ..Mic::default()
             };
-            phone.media.process(input, mic, &mut out);
+            phone.media.process(input, mic, &mut out, None);
             let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             loudest[i] = loudest[i].max(peak);
         }
