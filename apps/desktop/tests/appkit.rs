@@ -16,7 +16,7 @@
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (the pointer on
-//! the poor stretch) and net-1h.
+//! the poor stretch), net-1h and net-slow (one ping of 3 s).
 
 #[cfg(target_os = "macos")]
 mod support;
@@ -856,10 +856,12 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            // A poor point: the 60 points end with three good ones after
-            // two or three down, and the poor two before those.
+            // A poor point. Each point is 10 s, the newest centred on the
+            // newest ping: the three good pings take the last three, the
+            // 20 s down about one before them, and the poor two the two
+            // before that.
             let (plot, end) = (28.0, at.size.width - 11.2);
-            let x = plot + 53.0 / 59.0 * (end - plot);
+            let x = plot + 54.5 / 60.0 * (end - plot);
             on_main(move || hover_at(at, x / at.size.width)).await;
             until_shown("network-tip").await;
             shot("net-tip").await;
@@ -877,6 +879,13 @@ mod macos {
             timer(Duration::from_millis(100)).await;
         }
         shot("net-1h").await;
+        // One ping of 3 s, as when TCP sends it again: the scale stops at
+        // 1000 ms and the grid stays apart.
+        let pressed =
+            on_main(|| anywhere("10 分钟").is_some_and(|(_, v)| v.accessibilityPerformPress()));
+        assert!(pressed.await, "AXPress on 10 分钟");
+        ping_at(3000, 0).await;
+        shot("net-slow").await;
         println!("ok");
         std::process::exit(0);
     }
