@@ -275,6 +275,7 @@ impl Entry {
         users: Vec<User>,
         server: ServerInfo,
         version: Version,
+        rev: u16,
         voices: &mut Voices,
         now: Instant,
         fx: &mut Fx,
@@ -308,7 +309,7 @@ impl Entry {
         let title = server.name.clone();
         let room = self
             .room
-            .insert(RoomState::new(me, version, server, members));
+            .insert(RoomState::new(me, version, rev, server, members));
         // The login used the token this dial carried. One saved after
         // this dial started is used in the session, and stays until the
         // next login or the promotion.
@@ -318,7 +319,7 @@ impl Entry {
         let later = self.saved.invite;
         self.saved.title = title;
         self.saved.color = Some(color);
-        let asks = self.lists.asks(admin);
+        let asks = self.lists.asks(admin, room.extensions());
         self.messages.welcome(key, &room.channels, fx);
         fx.write(Write::Server(self.saved.clone()));
         self.messages.forget_gone(room, fx);

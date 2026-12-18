@@ -783,6 +783,7 @@ impl Shown {
             }
             Update::Chat { .. } | Update::Invite { .. } | Update::Members { .. } => return,
             Update::Added { .. } | Update::Bans { .. } | Update::Invites { .. } => return,
+            Update::Extensions { .. } | Update::ExtensionLink { .. } => return,
             Update::Talk(_) => return,
             Update::Meter(level) => {
                 let open = if level.open { " open" } else { "" };
@@ -1008,11 +1009,13 @@ mod tests {
             }),
             volume: howl_client::Volume::default(),
             admin: false,
+            bot: false,
             avatar: None,
             silenced: false,
         };
         Room {
             version: howl_client::VERSION,
+            extensions: true,
             me: UserId([9; 32]),
             latency: None,
             icon: None,
@@ -1127,6 +1130,7 @@ mod tests {
                     image: None,
                     file: None,
                     delivery: Delivery::Sent,
+                    bot: false,
                     live: true,
                 }],
             }),

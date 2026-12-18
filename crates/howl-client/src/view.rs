@@ -11,9 +11,9 @@ pub use howl_audio::{
     DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Threshold,
 };
 pub use howl_proto::{
-    Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite, InviteInfo,
-    MemberInfo, Mention, RELAY_BITRATES, Reach, ServerKey, ShareId, ShareKind, Token, UserId,
-    Version, Via, VoiceQuality, relay_bitrates,
+    Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, ExtensionInfo, Hash, Invite,
+    InviteInfo, MemberInfo, Mention, RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind,
+    Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -227,9 +227,24 @@ pub enum Action {
         server: ServerKey,
         token: Token,
     },
+    /// Asks an online server for its extensions, which every member sees;
+    /// they arrive as `Update::Extensions`, and again whenever one
+    /// registers, changes, comes, goes or is removed. The core asks again
+    /// at each new session once asked. A server without
+    /// `Room::extensions` has none and gets nothing.
+    ListExtensions(ServerKey),
+    /// Asks an online server for a link that lets one extension register
+    /// within a day (admins only); the answer is the
+    /// `Update::ExtensionLink` with the same `request`. It goes as
+    /// `CreateInvite` does, and only to a server with `Room::extensions`.
+    CreateExtensionLink {
+        server: ServerKey,
+        request: u64,
+    },
     /// A change only an admin may make. A server that does not allow it
     /// says so in a notice. Asked as the server's link dropped, it goes as
-    /// `CreateInvite` does, and so does `RevokeInvite`.
+    /// `CreateInvite` does, and so do `RevokeInvite` and
+    /// `CreateExtensionLink`.
     Admin {
         server: ServerKey,
         change: AdminChange,
@@ -692,6 +707,18 @@ pub enum AdminChange {
         user: UserId,
         channel: ChannelId,
     },
+    /// Grants the extension `scopes`, within what it asks for, and
+    /// enables or disables it; a disabled one keeps its grant and may not
+    /// connect. Sent only to a server with `Room::extensions`. The news
+    /// is `Update::Extensions`.
+    SetExtension {
+        id: UserId,
+        scopes: Scopes,
+        enabled: bool,
+    },
+    /// Removes the extension and its grant: only a new extension link
+    /// lets it register again. Sent as `SetExtension` is.
+    RemoveExtension(UserId),
 }
 
 /// A whole block of the state. The front end replaces its copy of the
@@ -749,6 +776,20 @@ pub enum Update {
     Invites {
         server: ServerKey,
         invites: Vec<InviteInfo>,
+    },
+    /// The server's extensions, in no set order, as it answered
+    /// `ListExtensions` or told a change. Not state: it comes with each.
+    Extensions {
+        server: ServerKey,
+        extensions: Vec<ExtensionInfo>,
+    },
+    /// The answer to the `CreateExtensionLink` with this `request`: the
+    /// link, which an extension's runner takes, or why the server refused
+    /// it, which the room's notice also shows. Not state: it comes once.
+    ExtensionLink {
+        server: ServerKey,
+        request: u64,
+        link: Result<Invite, Denied>,
     },
     /// The core could not use an image the user picked, and changed
     /// nothing. Not state: it comes once.
@@ -954,6 +995,9 @@ pub struct Room {
     pub me: UserId,
     /// The server's build, as it told it at this session's start.
     pub version: Version,
+    /// The server marks bots and lists its extensions: its session is of
+    /// `EXTENSIONS_REV` at least. An older one's bots show as people.
+    pub extensions: bool,
     /// The last ping's round trip, in milliseconds.
     pub latency: Option<u32>,
     /// The server's icon, as an admin set it.
@@ -1188,6 +1232,8 @@ pub struct Member {
     pub volume: Volume,
     /// May run the server.
     pub admin: bool,
+    /// An extension's program, not a person, as the server says.
+    pub bot: bool,
     /// As the server gave it: one person's on that server.
     pub color: Color,
     pub avatar: Option<Img>,
@@ -1289,6 +1335,8 @@ pub struct Message {
     pub image: Option<MessageImage>,
     pub file: Option<MessageFile>,
     pub delivery: Delivery,
+    /// An extension's program said it, as the server marked it then.
+    pub bot: bool,
     /// News to this run: it came as the server got it, or in a history that
     /// caught up after the link dropped; not in the first history of a
     /// channel, a page, or from local storage.

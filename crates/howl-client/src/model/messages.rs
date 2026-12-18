@@ -131,6 +131,7 @@ pub(super) fn own(
         image,
         file,
         delivery: Delivery::Failed,
+        bot: false,
         live: true,
     }
 }
@@ -524,13 +525,15 @@ impl Messages {
             false => None,
         };
         if waiting.is_none()
-            && let Some((id, kept)) = self.chats.numbered(said.seq).map(|l| (l.id, l.color))
+            && let Some((id, kept)) =
+                (self.chats.numbered(said.seq)).map(|l| (l.id, (l.color, l.bot)))
         {
-            // A cache from before server colors holds a stand-in color.
-            if kept != said.color {
+            // A cache from before server colors holds a stand-in color,
+            // and one from before the bot mark holds none.
+            if kept != (said.color, said.bot) {
                 let (channel, line) = self.chats.take(id).unwrap();
-                let color = said.color;
-                self.add_line(key, channel, Line { color, ..line }, fx);
+                let (color, bot) = (said.color, said.bot);
+                self.add_line(key, channel, Line { color, bot, ..line }, fx);
             }
             return;
         }
@@ -561,6 +564,7 @@ impl Messages {
                 image: said.image,
                 file: said.file,
                 delivery: Delivery::Sent,
+                bot: said.bot,
                 live: came != Came::Old,
             },
         };
