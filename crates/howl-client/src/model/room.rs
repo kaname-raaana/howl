@@ -132,12 +132,14 @@ impl RoomState {
     }
 
     /// Applies a change of who is here or of their state, with notice
-    /// `id` for one in this user's channel; whether it showed.
+    /// `id` for one in the call of this user's channel while they are
+    /// `in_voice`, as they chose; whether it showed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn on_msg(
         &mut self,
         key: ServerKey,
         msg: ServerMsg,
+        in_voice: bool,
         lists: &mut Lists,
         voices: &mut Voices,
         id: u64,
@@ -145,8 +147,10 @@ impl RoomState {
         fx: &mut Fx,
     ) -> bool {
         let here = self.here();
-        // Out of voice, a member is in no call: as if they left it.
-        let in_call = |channel: ChannelId, state: VoiceState| channel == here && !state.off;
+        // Out of voice, a member is in no call: as if they left it. This
+        // user out of it is in none, so no one comes or goes.
+        let in_call =
+            |channel: ChannelId, state: VoiceState| in_voice && channel == here && !state.off;
         let mut noticed = false;
         let mut ended = None;
         match msg {

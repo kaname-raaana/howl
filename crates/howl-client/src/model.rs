@@ -327,8 +327,15 @@ impl Model {
                 if let Some(e) = entry(&mut self.servers, key) {
                     e.saved.addr = addr;
                     e.saved.invite = invite.or(e.saved.invite);
+                    let named = channel.is_some();
                     let want = channel.map_or(Want::First, Want::Named);
                     (e.want).choose(want, key, e.room.as_ref(), &mut self.shares);
+                    // A link to a channel shows it, in voice or out of it.
+                    if let Some(room) = e.room.as_ref().filter(|_| named) {
+                        let to = e.want.among(&room.channels);
+                        e.messages.view(None, to, Some(room));
+                        self.fx.chat_changed(key);
+                    }
                     // A session already in uses the invite at once, so an
                     // admin invite makes the member an admin and the voice
                     // goes on. The server answers only a promotion, and a
@@ -1094,7 +1101,8 @@ impl Model {
                     _ => None,
                 };
                 let own_state = matches!(msg, ServerMsg::State { id: who, .. } if who == me);
-                noticed = room.on_msg(key, msg, lists, &mut self.voices, id, now, &mut self.fx);
+                let (voices, fx) = (&mut self.voices, &mut self.fx);
+                noticed = room.on_msg(key, msg, saved.voice, lists, voices, id, now, fx);
                 // The token saved for a `Redeem` did its work.
                 if own_admin == Some(true) && saved.invite.take().is_some() {
                     self.fx.write(Write::Server(saved.clone()));

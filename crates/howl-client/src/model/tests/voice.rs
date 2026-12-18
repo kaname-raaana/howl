@@ -400,3 +400,42 @@ fn sends_of(out: Vec<Out>) -> Vec<ClientMsg> {
         })
         .collect()
 }
+
+/// Out of voice, an invite link to a channel of a server already joined
+/// moves the user there and shows its chat, still out of voice, whichever
+/// chat showed before.
+#[test]
+fn out_of_voice_a_link_to_a_channel_shows_it() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.act(Action::LeaveVoice(A));
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(LOBBY),
+    });
+    let out = t.act(Action::AddServer {
+        key: A,
+        addr: "a:1".into(),
+        invite: None,
+        channel: Some("Side".into()),
+    });
+    assert_eq!(sends(&out), [&ClientMsg::Move(SIDE)]);
+    assert_eq!(t.chat(A).unwrap().channel, SIDE);
+    assert!(!in_voice(&mut t, A));
+}
+
+/// A chat chosen to see goes with the session the user ends: connected
+/// again, the chat follows them.
+#[test]
+fn a_disconnect_forgets_the_chat_chosen() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    t.act(Action::Disconnect(A));
+    t.online(A, vec![]);
+    assert_eq!(t.room(A).viewing, None);
+    assert_eq!(t.chat(A).unwrap().channel, LOBBY);
+}

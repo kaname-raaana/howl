@@ -78,9 +78,10 @@ pub enum Action {
     /// Leaves the voice of `server` and stays online there, in the same
     /// channel, to read and write its chat: the server relays no voice
     /// from or to this user, and their share and watch there end. With no
-    /// other call the audio device closes. It holds through dropped links
-    /// until the user's own `Disconnect`, or a refusal, ends the session.
-    /// Only where `Room::presence` holds.
+    /// other call the audio device closes. Its sound stops here at once.
+    /// It holds through dropped links and restarts until the user's own
+    /// `Disconnect`, or a refusal, ends the session. Only where
+    /// `Room::presence` holds.
     LeaveVoice(ServerKey),
     /// Moves to `channel`, as `Join` does, and back into its voice.
     JoinVoice {

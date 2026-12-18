@@ -394,9 +394,11 @@ impl Messages {
         self.fail(key, sending, fx);
     }
 
-    /// The link ended for good: the next login's catch-up is no news.
+    /// The link ended for good: the next login's catch-up is no news, and
+    /// the chat follows the user again.
     pub(super) fn end(&mut self) {
         (self.summed, self.followed) = (false, None);
+        self.viewing = None;
     }
 
     /// A login: its server's `channels` are known now.
