@@ -196,6 +196,7 @@ pub fn media() -> Result<(Media, Port), OpusError> {
         leveled: false,
         looping: false,
         decoder: Decoder::new()?,
+        held: PreRoll::new(),
         heard: Loopback::new(),
         captured: [0.0; FRAME],
         filled: 0,
@@ -254,6 +255,9 @@ pub struct Media {
     looping: bool,
     /// Decodes what `encoder` made, so 试音 plays the codec's sound too.
     decoder: Decoder,
+    /// The decoded frames the voice gate holds, which 试音 plays when it
+    /// opens, as the Port sends them.
+    held: PreRoll<[f32; FRAME]>,
     heard: Loopback,
     captured: [f32; FRAME],
     filled: usize,
@@ -346,6 +350,7 @@ impl Media {
         let looping = self.shared.loopback.load(Relaxed);
         if looping != self.looping {
             self.looping = looping;
+            self.held.clear();
             self.heard.clear();
             self.decoder.reset();
         }
@@ -504,6 +509,7 @@ impl Media {
         self.captured.fill(0.0);
         self.encoder.reset();
         self.decoder.reset();
+        self.held.clear();
         self.denoiser.reset();
         self.vad.reset();
         self.gate.close();
@@ -573,9 +579,11 @@ impl Media {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    /// Hands 试音 the frame as a receiver would play it, or silence where
-    /// the voice gate holds it. The pre-roll the gate then lets go is not
-    /// played: it would add 80 ms to all that follows.
+    /// Hands 试音 the frame as a receiver would play it. The voice gate
+    /// holds it as the Port does, and when the gate opens the pre-roll
+    /// plays before the opening frame. So the frames that follow play up
+    /// to `PRE_ROLL` frames later, until the loopback runs dry, as a
+    /// receiver's jitter buffer plays them.
     fn hear(&mut self, packet: Option<&[u8]>, talk: Talk) {
         let mut frame = [0.0; FRAME];
         // Every frame, so the decoder follows the encoder.
@@ -583,10 +591,17 @@ impl Media {
             Some(packet) => self.decoder.decode(packet, &mut frame),
             None => self.decoder.conceal(&mut frame),
         };
-        if decoded.is_err() || talk == Talk::Voice(Step::Hold) {
+        if decoded.is_err() {
             frame.fill(0.0);
         }
-        self.heard.push(&frame);
+        let heard = &mut self.heard;
+        match talk {
+            Talk::Voice(step) => self.held.take(frame, step, |frame| heard.push(&frame)),
+            Talk::Held | Talk::Idle => {
+                self.held.clear();
+                heard.push(&frame);
+            }
+        }
     }
 
     /// Every other frame, so a meter's reader gets 25 a second.
@@ -970,10 +985,11 @@ impl Port {
     /// 试音: while on, the output plays each frame of the microphone as a
     /// receiver would, after the voice gate, noise suppression, AGC and
     /// Opus, muted too, behind by the frame it waits for, up to a frame of
-    /// lead (`Loopback`) and the codec's delay. A frame the voice gate
-    /// holds plays as silence; one in the key mode plays as if the key were
-    /// down. It sends nothing the microphone would not send anyway. Off at
-    /// first.
+    /// lead (`Loopback`) and the codec's delay. The voice gate holds frames
+    /// and lets its pre-roll go as for a receiver, who then hears the rest
+    /// of the talk up to `PRE_ROLL` frames later. A frame in the key mode
+    /// plays as if the key were down. It sends nothing the microphone would
+    /// not send anyway. Off at first.
     pub fn set_loopback(&self, on: bool) {
         self.shared.loopback.store(on, Relaxed);
     }

@@ -726,6 +726,56 @@ fn a_mic_test_plays_what_would_go_out_until_it_ends() {
     assert!(run(&mut media).iter().all(|&s| s == 0.0), "test off");
 }
 
+/// In the voice mode, 试音 plays each run of frames that goes out whole
+/// and in order, the gate's pre-roll first, as a receiver plays them. The
+/// talk key's 试音, which plays every frame, gives each frame's sound.
+#[test]
+fn a_mic_test_plays_the_pre_roll_that_goes_out() {
+    let talk = quiet_speech();
+    let run = |key: bool| {
+        let (mut media, mut port) = media().unwrap();
+        port.set_loopback(true);
+        if key {
+            port.talk().set(Some(true));
+        }
+        let (mut heard, mut sent) = (Vec::new(), Vec::new());
+        for period in talk.chunks(FRAME / 2) {
+            let mut out = [0.0; FRAME / 2];
+            process(&mut media, &port.boundary(), period, &mut out);
+            heard.extend(out);
+            port.collect(|frame, _| sent.push(frame as usize));
+        }
+        (heard, sent)
+    };
+    let (every, _) = run(true);
+    let (heard, sent) = run(false);
+    // As in `a_mic_test_plays_what_would_go_out_until_it_ends`.
+    let frame = |k: usize| &every[FRAME + k * FRAME..FRAME + (k + 1) * FRAME];
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for &k in &sent {
+        match runs.last_mut() {
+            Some(run) if run.last() == Some(&(k - 1)) => run.push(k),
+            _ => runs.push(vec![k]),
+        }
+    }
+    assert!(runs.len() >= 2, "{} runs", runs.len());
+    let mut from = 0;
+    for run in runs
+        .iter()
+        .filter(|run| run[run.len() - 1] < talk.len() / FRAME - 10)
+    {
+        let want: Vec<f32> = run.iter().flat_map(|&k| frame(k).to_vec()).collect();
+        let at = (from..heard.len() - want.len()).find(|&at| heard[at..at + want.len()] == want);
+        assert!(
+            at.is_some(),
+            "frames {}..={} not played whole",
+            run[0],
+            run[run.len() - 1]
+        );
+        from = at.unwrap() + want.len();
+    }
+}
+
 /// A crossing of the capture boundary drops queued packets, half-frames,
 /// and encoder/denoiser history without touching the heap on the audio
 /// thread.
