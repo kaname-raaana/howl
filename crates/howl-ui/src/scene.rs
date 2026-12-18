@@ -1070,10 +1070,15 @@ pub fn countdown(retry_at_ms: u64, now_ms: u64) -> String {
     )
 }
 
-/// Whether 重新发送 can send a failed message of the chat shown, which is
-/// this user's channel: only while the server is online.
-pub fn can_resend(server: Option<&Server>) -> bool {
+/// Whether 重新发送 can send `m`, a failed message of the chat shown,
+/// which is this user's channel: only while the server is online, and
+/// only as its author. A message of an identity this device used before
+/// an import stays failed.
+pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
     Phase::of(server) == Phase::Online
+        && server
+            .and_then(|s| s.room.as_ref())
+            .is_some_and(|r| r.me == m.author)
 }
 
 /// Whether a server needs the user: it retries, or it refused them. The
@@ -1916,7 +1921,8 @@ mod tests {
         assert_eq!(Phase::of(Some(&s)), Phase::Connecting);
         s.room = Some(room(1, vec![member(1, 1)]));
         assert_eq!(Phase::of(Some(&s)), Phase::Online);
-        assert!(can_resend(Some(&s)));
+        let mine = fixture::message(1, 1);
+        assert!(can_resend(Some(&s), &mine));
         s.status = Status::Connecting { attempt: 1 };
         assert!(Phase::of(Some(&s)).shows_room());
         s.status = retrying(2, 3200);
@@ -1927,7 +1933,7 @@ mod tests {
                 room: true
             }
         );
-        assert!(!can_resend(Some(&s)), "a room shown, but offline");
+        assert!(!can_resend(Some(&s), &mine), "a room shown, but offline");
         s.status = Status::Refused(Refusal::Full);
         assert_eq!(Phase::of(Some(&s)), Phase::Lobby(Some(Refusal::Full)));
         assert!(Phase::of(Some(&s)).asks_to_join());
