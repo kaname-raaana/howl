@@ -107,6 +107,8 @@ pub enum Out {
     Threshold(Threshold),
     /// Whether a meter reads the microphone, muted too.
     Meter(bool),
+    /// 试音: whether the output plays the microphone as it would go out.
+    Loopback(bool),
     /// The voice's Opus bitrate from the next frame on.
     Bitrate(u32),
     /// The audio path the user chose. Emitted only while a call is online
@@ -564,7 +566,12 @@ impl Model {
                 self.images.touch(file, &mut self.fx);
             }
             Action::NetworkChanged => self.dial_each(Entry::redial),
-            Action::Background(background) => self.shares.set_background(background),
+            Action::Background(background) => {
+                if background {
+                    self.media.background();
+                }
+                self.shares.set_background(background);
+            }
             Action::SetInputDevice(uid) => {
                 let uid = uid.filter(|u| !u.is_empty());
                 self.set_pref(|p| &mut p.input_device, uid);
@@ -592,6 +599,7 @@ impl Model {
                 self.set_pref(|p| &mut p.threshold, threshold.clamped());
             }
             Action::Meter(on) => self.media.meter(on),
+            Action::MicTest(on) => self.media.mic_test(on),
             Action::SetCues(on) => {
                 self.set_pref(|p| &mut p.cues, on);
             }

@@ -543,6 +543,14 @@ words! {
     AVATAR: "头像", "Avatar";
     NOISE_SUPPRESSION: "降噪", "Noise suppression";
     ECHO_CANCELLATION: "回声消除", "Echo cancellation";
+    /// Beside the meter: the user hears their own voice as a call sends it.
+    MIC_TEST: "试音", "Test mic";
+    STOP_MIC_TEST: "停止试音", "Stop test";
+    /// Why 试音 is off: a call has the microphone.
+    MIC_TEST_IN_CALL: "通话中无法试音", "Not available during a call";
+    /// Why 试音 is off: the speaker would play the voice back to the
+    /// microphone.
+    MIC_TEST_HEADPHONES: "请戴上耳机再试音", "Use headphones to test";
     /// The settings that tell the user of what happens: sounds and
     /// notifications.
     NOTIFICATIONS: "通知", "Notifications";

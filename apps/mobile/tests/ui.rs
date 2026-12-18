@@ -2235,6 +2235,8 @@ fn every_flow(os: Os) {
     covered.push(flows::LANGUAGE);
     check_update(os);
     covered.push(flows::CHECK_UPDATE);
+    mic_test(os);
+    covered.push(flows::MIC_TEST);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -3285,6 +3287,53 @@ fn drafts_stay_per_channel_and_through_a_pending_move() {
         until(&mut app, "游戏开黑 draft untouched", |a| {
             a.screen().input_text("id:message").unwrap() == Some("给开黑的话")
         });
+    });
+}
+
+/// 试音 beside the meter: off in a call, with why under the group; out
+/// of a call a tap plays the microphone back, labelled 停止试音. The
+/// loudspeaker, the app going to the background and the page going each
+/// end it.
+fn mic_test(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let (link, _) = server("杭州");
+    let system = System::default();
+    let mut app = start_on(os, &dirs.path().join("me"), system.media(os));
+    welcome(&mut app, &link);
+    let off =
+        |a: &Headless, why| named(a, "试音").is_some_and(|n| n.disabled) && named(a, why).is_some();
+    let on = |a: &Headless| named(a, "试音").is_some_and(|n| !n.disabled);
+    open_setting(&mut app, "me-voice");
+    until(&mut app, "off in a call", |a| off(a, "通话中无法试音"));
+    open_my_channel(&mut app);
+    app.tap("role:button[离开]");
+    until(&mut app, "the call bar gone", |a| a.count("id:call") == 0);
+
+    open_setting(&mut app, "me-voice");
+    until(&mut app, "on out of a call", on);
+    app.tap("role:button[试音]");
+    until(&mut app, "the test runs", |a| {
+        system.loopback() && named(a, "停止试音").is_some()
+    });
+    system.say(System::on_loudspeaker());
+    until(&mut app, "the loudspeaker ends it", |a| {
+        !system.loopback() && off(a, "请戴上耳机再试音")
+    });
+    system.say(System::running());
+    until(&mut app, "on again", on);
+    app.tap("role:button[试音]");
+    until(&mut app, "the test runs again", |_| system.loopback());
+    let away = |e: &mut Environment| e.lifecycle = Lifecycle::Background;
+    app.set_environment("background", away).unwrap();
+    until(&mut app, "the back ends it", |_| !system.loopback());
+    app.set_environment("active", |e| e.lifecycle = Lifecycle::Active)
+        .unwrap();
+    until(&mut app, "on in front", on);
+    app.tap("role:button[试音]");
+    until(&mut app, "the test runs once more", |_| system.loopback());
+    to_channels(&mut app);
+    until(&mut app, "the page going ends it", |_| {
+        !system.loopback() && !system.metering()
     });
 }
 

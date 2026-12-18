@@ -10,11 +10,11 @@ use std::{array, iter, mem};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::agc::Agc;
-use crate::loopback::Loopback;
 use crate::gate::{LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold, level};
+use crate::loopback::Loopback;
 use crate::{
-    Cue, DEFAULT_BITRATE, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError, Pace,
-    SAMPLE_RATE, Track, Vad,
+    Cue, DEFAULT_BITRATE, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_PACKET, Mixer, OpusError,
+    Pace, SAMPLE_RATE, Track, Vad,
 };
 
 /// Longer than a Track keeps a stream without packets, so a track is never

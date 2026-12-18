@@ -422,7 +422,12 @@ fn internal_speaker(id: AudioObjectID) -> bool {
         // SAFETY: `address` outlives the call, and `changed` takes no
         // client data.
         let status = unsafe {
-            AudioObjectAddPropertyListener(id, NonNull::from(&address), Some(changed), ptr::null_mut())
+            AudioObjectAddPropertyListener(
+                id,
+                NonNull::from(&address),
+                Some(changed),
+                ptr::null_mut(),
+            )
         };
         if status == 0 {
             watched.push(id);

@@ -81,6 +81,9 @@ pub trait Media: Send + 'static {
     /// While on, the microphone is rated for `level` also while muted;
     /// it sends nothing more.
     fn set_metering(&mut self, _on: bool) {}
+    /// 试音: while on, the output plays the microphone as it would go out,
+    /// muted too, and sends nothing more.
+    fn set_loopback(&mut self, _on: bool) {}
     /// The microphone as a meter shows it now; the floor while no device
     /// runs.
     fn level(&mut self) -> MicLevel {
@@ -569,6 +572,7 @@ async fn run(
                 Out::Denoise(on) => media.set_denoise(on),
                 Out::Threshold(threshold) => media.set_threshold(threshold),
                 Out::Meter(on) => media.set_metering(on),
+                Out::Loopback(on) => media.set_loopback(on),
                 Out::Bitrate(bitrate) => media.set_bitrate(bitrate),
                 Out::Devices(choice) => media.choose(&choice),
                 Out::CloseDevice => media.close_device(),

@@ -706,7 +706,8 @@ mod tests {
         let _turn = lock(&TESTS);
         let look = Arc::new(Mutex::new(FakeLook::all()));
         let look_f = Arc::clone(&look);
-        let (handle, events) = open_fake(Choice::default(), move || Ok(lock(&look_f).clone()), plain);
+        let (handle, events) =
+            open_fake(Choice::default(), move || Ok(lock(&look_f).clone()), plain);
         assert_eq!(recv(&events), FakeLook::all().listed());
         assert_eq!(recv(&events), on_mic());
         let mut speaker = FakeLook::all();

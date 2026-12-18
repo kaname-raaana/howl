@@ -180,6 +180,9 @@ pub enum Action {
     /// does, the device stays open out of a call, the muted microphone is
     /// rated too, and `Update::Meter` comes 25 times a second.
     Meter(bool),
+    /// Starts or ends 试音. It starts only while a meter runs and
+    /// `Audio::mic_test` is not `Blocked`.
+    MicTest(bool),
     /// Binds the talk key, or with `None` unbinds it. A trigger that
     /// `Trigger::bindable` refuses changes nothing. It ends a capture.
     SetTalkKey(Option<Trigger>),
@@ -862,6 +865,28 @@ pub struct Audio {
     /// The output chosen carries the microphone too, and `inputs` stays
     /// empty: one choice routes the whole call.
     pub output_carries_mic: bool,
+    pub mic_test: MicTest,
+}
+
+/// 试音: the user hears their own voice as a call would send it, through
+/// the meter's microphone. It keeps nothing: it ends with the meter, a
+/// call, the app going to the background, or a move to the loudspeaker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MicTest {
+    #[default]
+    Off,
+    Running,
+    /// It cannot start now, nor run.
+    Blocked(MicTestBlock),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicTestBlock {
+    /// A call has the microphone.
+    Call,
+    /// The output is the device's own loudspeaker, which the microphone
+    /// would hear and feed back.
+    Loudspeaker,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

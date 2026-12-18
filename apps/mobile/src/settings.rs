@@ -30,8 +30,8 @@ use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 
 use crate::look::{avatar, label, reach};
 use crate::parts::{
-    Surface, Tile, bad_image, card, choices, group, item, link, menu_key, picture_menu, side_page,
-    slider_thumb, toggle,
+    Surface, Tile, bad_image, card, choices, footer, group, item, link, menu_key, picture_menu,
+    side_page, slider_thumb, text_key, toggle,
 };
 use crate::state::{Page, Setting, Side, State, seen};
 
@@ -857,7 +857,9 @@ fn threshold(state: State) -> impl IntoElement {
     let meter = move || scene::meter(state.live.meter.get());
     state.live.shows(Feed::Meter, seen);
     let db_ref = element_ref();
-    group(
+    let test = move || state.live.voice_settings().mic_test;
+    let test_off = move || test().blocked.is_some();
+    let threshold = group(
         strings::VOICE_THRESHOLD,
         view()
             .child(
@@ -933,7 +935,27 @@ fn threshold(state: State) -> impl IntoElement {
                             .tabular_nums()
                             .text_color(move || colors().text_secondary)
                             .element_ref(&db_ref),
+                    )
+                    .child(
+                        text_key(move || test().label)
+                            .test_id("mic-test")
+                            .disabled(test_off)
+                            .opacity(move || if test_off() { l.disabled } else { 1.0 })
+                            .on_press(move || {
+                                let on = !untracked(test).running;
+                                core(|c| c.set_mic_test(on));
+                            }),
                     ),
             ),
-    )
+    );
+    // Why 试音 is off, under the group.
+    let why = move || test().blocked;
+    view().child(threshold).child(when(
+        move || why().is_some(),
+        move || {
+            footer(move || why().unwrap_or_default().get())
+                .role(AccessibilityRole::Text)
+                .test_id("mic-test-why")
+        },
+    ))
 }

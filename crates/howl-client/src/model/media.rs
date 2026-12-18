@@ -4,7 +4,9 @@
 use super::fx::Fx;
 use super::{MIC, Out};
 use crate::store::Prefs;
-use crate::view::{Audio, AudioEvent, MicLevel, Threshold, Update, UserId, Volume};
+use crate::view::{
+    Audio, AudioEvent, MicLevel, MicTest, MicTestBlock, Threshold, Update, UserId, Volume,
+};
 use howl_audio::Choice;
 use howl_proto::VoiceQuality;
 
@@ -29,6 +31,11 @@ pub(super) struct Media {
     metering: bool,
     /// The meter as the media read it last, while `metering`.
     level: MicLevel,
+    /// 试音 runs. Only while `metering`, out of a call, and off the
+    /// loudspeaker; nothing of it is kept.
+    testing: bool,
+    /// A call holds the device, as of the last reconcile.
+    call: bool,
     /// Whether the microphone itself hears speech.
     mic_speaking: bool,
     /// What the media was last told.
@@ -37,6 +44,7 @@ pub(super) struct Media {
     sent_denoise: bool,
     sent_threshold: Threshold,
     sent_metering: bool,
+    sent_loopback: bool,
     /// The media starts at the default quality's.
     sent_bitrate: u32,
     device_open: bool,
@@ -65,12 +73,15 @@ impl Media {
         Self {
             metering: false,
             level: MicLevel::default(),
+            testing: false,
+            call: false,
             mic_speaking: false,
             mic_open: false,
             sound,
             sent_denoise: prefs.denoise,
             sent_threshold: prefs.threshold,
             sent_metering: false,
+            sent_loopback: false,
             sent_bitrate: VoiceQuality::default().bitrate(),
             device_open: false,
             sent_choice: choice(prefs),
@@ -108,10 +119,12 @@ impl Media {
                 if std::mem::take(&mut self.mic_speaking) {
                     fx.server_changed();
                 }
+                self.settle_test(fx);
                 return true;
             }
             AudioEvent::Microphone { allowed } => self.audio.mic_denied = !allowed,
         }
+        self.settle_test(fx);
         false
     }
 
@@ -135,12 +148,53 @@ impl Media {
         self.audio.output_carries_mic = on;
     }
 
-    /// A page that asks again keeps the level shown.
+    /// A page that asks again keeps the level shown. 试音 ends with the
+    /// meter, as the page that shows it went.
     pub(super) fn meter(&mut self, on: bool) {
         if on != self.metering {
             self.metering = on;
+            self.testing &= on;
             self.level = MicLevel::default();
             self.shown_level = None;
+        }
+    }
+
+    /// A start where it cannot run changes nothing: `Audio::mic_test`
+    /// already says why.
+    pub(super) fn mic_test(&mut self, on: bool) {
+        self.testing = on && self.metering && self.test_blocked().is_none();
+    }
+
+    /// The app went to the background, where no one hears it.
+    pub(super) fn background(&mut self) {
+        self.testing = false;
+    }
+
+    fn test_blocked(&self) -> Option<MicTestBlock> {
+        let output = self.audio.active_output.as_ref();
+        if self.call {
+            Some(MicTestBlock::Call)
+        } else if output.is_some_and(|o| o.loudspeaker) {
+            Some(MicTestBlock::Loudspeaker)
+        } else {
+            None
+        }
+    }
+
+    /// Ends 试音 where it can no longer run, and tells the media and the
+    /// front end.
+    fn settle_test(&mut self, fx: &mut Fx) {
+        let blocked = self.test_blocked();
+        self.testing &= self.metering && blocked.is_none();
+        sync(&mut self.sent_loopback, self.testing, fx, Out::Loopback);
+        let shown = match (self.testing, blocked) {
+            (true, _) => MicTest::Running,
+            (false, Some(why)) => MicTest::Blocked(why),
+            (false, None) => MicTest::Off,
+        };
+        if self.audio.mic_test != shown {
+            self.audio.mic_test = shown;
+            self.audio_changed = true;
         }
     }
 
@@ -174,6 +228,9 @@ impl Media {
     /// mic sends, the sound, the voice gate, the meter and the device a
     /// call or the meter needs.
     pub(super) fn reconcile(&mut self, prefs: &Prefs, open: bool, call: bool, fx: &mut Fx) {
+        // First: a call's microphone never plays back to the user.
+        self.call = call;
+        self.settle_test(fx);
         if open != self.mic_open {
             self.mic_open = open;
             // A closed mic hears nothing, so it never reports the end of
@@ -207,6 +264,7 @@ impl Media {
             // The next device says again what the system allows.
             self.audio.mic_denied = false;
             self.audio_changed = true;
+            self.settle_test(fx);
             // Each server that went offline cleared its own rings.
             fx.out(Out::CloseDevice);
         }
