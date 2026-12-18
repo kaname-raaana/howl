@@ -210,9 +210,10 @@ pub enum Action {
     },
     /// Asks an online server for its members; they arrive as
     /// `Update::Members`. The core asks again at each new session for
-    /// each list asked for once (`ListMembers`, `ListBans` and
-    /// `ListInvites`): a list open through a dropped link may have lost
-    /// its answer. It asks for the bans only while this user is an admin.
+    /// each list asked for once (`ListMembers`, `ListBans`, `ListInvites`
+    /// and `ListExtensions`): a list open through a dropped link may have
+    /// lost its answer. It asks for the bans only while this user is an
+    /// admin.
     ListMembers(ServerKey),
     /// Asks an online server for its bans; they arrive as `Update::Bans`.
     ListBans(ServerKey),

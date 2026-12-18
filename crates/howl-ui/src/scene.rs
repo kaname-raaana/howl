@@ -124,17 +124,17 @@ pub fn me(room: &Room) -> Option<&Member> {
     room.members.iter().find(|m| m.id == room.me)
 }
 
-/// Puts people in the order every list shows them: by name, then by id.
-/// The server lists them in no set order, so a list in its order would
-/// reshuffle after each reconnect.
+/// Puts people in the order every list shows them: people before bots,
+/// then by name, then by id. The server lists them in no set order, so a
+/// list in its order would reshuffle after each reconnect.
 pub fn in_order(members: &mut [Member]) {
-    members.sort_by_cached_key(|m| (name_key(&m.name), m.id.0));
+    members.sort_by_cached_key(|m| (m.bot, name_key(&m.name), m.id.0));
 }
 
 /// Where a name sorts: each Chinese character by its pinyin, every other
 /// letter in lower case, so Chinese and Latin names share one order, as
 /// 阿岚, Bob, 老陈.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     let mut key = String::with_capacity(name.len());
     for c in name.chars() {
         match c.to_pinyin() {
@@ -271,7 +271,8 @@ impl Answer {
 /// someone online, and stop being an admin only while another one is.
 /// Only while the server is online, so a dimmed retrying room never
 /// offers dead commands. The room's flags win over `target_admin` and
-/// `target_silenced`, a member list's, which may be stale.
+/// `target_silenced`, a member list's, which may be stale. A bot is no
+/// member, so none applies: the 扩展 page manages it.
 pub fn person_menu(
     server: &Server,
     target: UserId,
@@ -285,6 +286,9 @@ pub fn person_menu(
         return Vec::new();
     }
     let live = room.members.iter().find(|m| m.id == target);
+    if live.is_some_and(|m| m.bot) {
+        return Vec::new();
+    }
     let mut menu = Vec::new();
     if !live.map_or(target_admin, |m| m.admin) {
         menu.push(PersonAction::GrantAdmin);
@@ -448,6 +452,10 @@ pub struct ServerMenu {
     /// Open every member, offline ones too, without the settings: any
     /// other online member.
     pub members: bool,
+    /// The server's extensions: a group of the members page, and an
+    /// admin's 扩展 page of the server settings. Only a server that has
+    /// them (`Room::extensions`), online.
+    pub extensions: bool,
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
@@ -466,6 +474,7 @@ pub fn server_menu(server: Option<&Server>) -> ServerMenu {
         invites: online,
         server_settings: admin,
         members: online && !admin,
+        extensions: online && room.is_some_and(|r| r.extensions),
         remove: true,
     }
 }
@@ -1547,15 +1556,19 @@ pub fn audio_error_line(error: &AudioError, output_carries_mic: bool) -> Word {
     }
 }
 
-/// A message as assistive technology reads it: who, when, what, a
-/// picture if it has one, and whether it is still on its way or failed.
+/// A message as assistive technology reads it: who, a bot's mark, when,
+/// what, a picture if it has one, and whether it is still on its way or
+/// failed.
 pub fn spoken_message(m: &Message) -> String {
     let state = match m.delivery {
         Delivery::Sending => Some(strings::SENDING),
         Delivery::Failed => Some(strings::NOT_SENT),
         Delivery::Sent => None,
     };
-    let name = full_name(&m.name, m.suffix.as_deref(), false);
+    let mut name = full_name(&m.name, m.suffix.as_deref(), false);
+    if m.bot {
+        name = format!("{name} {}", strings::BOT.get());
+    }
     let said = strings::said(&format!("{name} {}", clock(m.at_ms)), &message_words(m));
     match state {
         Some(state) => strings::spoken(&[&said, state.get()]),
@@ -1777,6 +1790,33 @@ mod tests {
         assert_eq!(names, ["阿岚", "Bob", "老许"]);
     }
 
+    /// Bots come after the people of a channel, each group in the order
+    /// of names.
+    #[test]
+    fn bots_come_after_people() {
+        let named = |m: Member, name: &str| Member {
+            name: name.into(),
+            ..m
+        };
+        let r = room(
+            1,
+            vec![
+                named(fixture::bot(5, 1), "阿骰"),
+                named(member(2, 1), "Zed"),
+                named(fixture::bot(4, 1), "Echo"),
+                named(member(1, 1), "Bob"),
+                named(fixture::bot(6, 2), "Away"),
+            ],
+        );
+        let names =
+            |people: Vec<Member>| -> Vec<String> { people.into_iter().map(|m| m.name).collect() };
+        assert_eq!(
+            names(people_in(&r, ChannelId(1))),
+            ["Bob", "Zed", "阿骰", "Echo"]
+        );
+        assert_eq!(names(stage(&r)), ["Bob", "Zed", "阿骰", "Echo"]);
+    }
+
     #[test]
     fn this_users_channel_lists_its_people_as_the_tree_does() {
         let r = room(
@@ -1855,6 +1895,8 @@ mod tests {
             state: howl_client::FileState::Remote,
         });
         assert_eq!(spoken_message(&m), format!("林 {at}：报告.pdf"));
+        m.bot = true;
+        assert_eq!(spoken_message(&m), format!("林 机器人 {at}：报告.pdf"));
     }
 
     fn dropped_at(at_ms: u64) -> Retry {
@@ -2729,6 +2771,15 @@ mod tests {
         );
         assert_eq!(person_menu(&retrying_admin, bob.id, false, false), []);
         assert!(has_volume(&retrying_admin, bob.id));
+        // A bot is no member: the 扩展 page manages it.
+        let dice = fixture::bot(5, 1);
+        let mut with_bot = s.clone();
+        with_bot.room.as_mut().unwrap().members.push(dice.clone());
+        assert_eq!(person_menu(&with_bot, dice.id, false, false), []);
+        assert_eq!(
+            person_menu(&with_bot, bob.id, false, false),
+            [GrantAdmin, Silence, Kick, Remove, BAN]
+        );
         // Non-admin sees volume on others, no admin actions.
         let r_bob = room(2, vec![ann, bob, cy]);
         assert!(!is_admin(&r_bob));
@@ -2883,6 +2934,7 @@ mod tests {
                 invites: false,
                 server_settings: false,
                 members: false,
+                extensions: false,
                 remove: false,
             }
         );
@@ -2904,6 +2956,7 @@ mod tests {
                 invites: true,
                 server_settings: true,
                 members: false,
+                extensions: true,
                 remove: true,
             }
         );
@@ -2918,8 +2971,15 @@ mod tests {
                 invites: false,
                 server_settings: false,
                 members: false,
+                extensions: false,
                 remove: true,
             }
+        );
+        let mut older = closed_admin.clone();
+        older.room.as_mut().unwrap().extensions = false;
+        assert!(
+            !server_menu(Some(&older)).extensions,
+            "a server before extensions"
         );
         let mut plain_bob = bob.clone();
         plain_bob.admin = false;
@@ -2932,6 +2992,7 @@ mod tests {
                 invites: true,
                 server_settings: false,
                 members: true,
+                extensions: true,
                 remove: true,
             }
         );

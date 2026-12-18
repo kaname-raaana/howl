@@ -27,6 +27,9 @@ use crate::core::{
 };
 use crate::cues::{self, Heard};
 use crate::drafts::{self, Drafts, Place};
+use crate::extensions::{
+    self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet, Scopes,
+};
 use crate::feeds::{Feed, Feeds};
 use crate::files::{self, FileProblem};
 use crate::images::{self, Chosen, Target};
@@ -253,6 +256,10 @@ pub struct Live {
     /// Each server's invite links still open that this user sees, as the
     /// server last answered.
     pub invites: Signal<HashMap<ServerKey, Vec<InviteInfo>>>,
+    /// Each server's extensions, as the server last told them.
+    pub extensions: Signal<HashMap<ServerKey, Vec<ExtensionInfo>>>,
+    /// The extension link 添加扩展 asked for, until its sheet closes.
+    pub extension_link: Signal<Option<ExtensionLinkAsk>>,
     /// Now in ms since the Unix epoch: as each change lands, and a few
     /// times a second while [`Shell::shows_time`]. Else it stands still,
     /// so a deadline counts from `now_ms`, not from it.
@@ -324,6 +331,8 @@ impl Default for Live {
             address: signal(None),
             bans: signal(HashMap::new()),
             invites: signal(HashMap::new()),
+            extensions: signal(HashMap::new()),
+            extension_link: signal(None),
             now: signal(now_ms()),
             loaded: signal(false),
             encodes: signal(None),
@@ -557,6 +566,13 @@ impl Live {
                         }
                     });
                 }
+                let listed = |k: &ServerKey| servers.iter().any(|s| s.key == *k);
+                if self
+                    .extensions
+                    .with_untracked(|all| all.keys().any(|k| !listed(k)))
+                {
+                    self.extensions.update(|all| all.retain(|k, _| listed(k)));
+                }
                 shell.listed(&servers);
                 self.servers.set(servers);
                 self.loaded.set(true);
@@ -609,6 +625,15 @@ impl Live {
             Update::Invites { server, invites } => self.invites.update(|all| {
                 all.insert(server, invites);
             }),
+            Update::Extensions { server, extensions } => self.extensions.update(|all| {
+                all.insert(server, extensions);
+            }),
+            Update::ExtensionLink { .. } => {
+                let mut asked = self.extension_link.get_untracked();
+                if asked.as_mut().is_some_and(|a| a.answer(&block)) {
+                    self.extension_link.set(asked);
+                }
+            }
             Update::BadImage(why) => self.refuse_image(why),
             Update::Fetched { server, file, got } => {
                 let mut asked = self.handing.get_untracked();
@@ -1053,6 +1078,51 @@ impl Live {
         })
     }
 
+    /// The 扩展 page of `server`, or the members page's group of its
+    /// extensions, while it shows: `None` until the server listed them,
+    /// which no page may show as empty, and on a server that has none.
+    pub fn extension_page(&self, server: ServerKey) -> Option<ExtensionPage> {
+        let shown = self.server().filter(|s| s.key == server)?;
+        let shown = self.shown(shown);
+        (self.extensions).with(|all| extensions::extension_page(&shown, all.get(&server)?))
+    }
+
+    /// The sheet of the extension `id` of `server`, while its page shows
+    /// it.
+    pub fn extension_sheet(&self, server: ServerKey, id: UserId) -> Option<ExtensionSheet> {
+        let shown = self.server().filter(|s| s.key == server)?;
+        let shown = self.shown(shown);
+        (self.extensions).with(|all| extensions::extension_sheet(&shown, all.get(&server)?, id))
+    }
+
+    /// 添加扩展 on `server`: its sheet shows `extension_link` from now.
+    pub fn add_extension(self, server: ServerKey) {
+        self.extension_link.set(core(|c| c.add_extension(server)));
+    }
+
+    /// `button` of `sheet` on `server`, with `chosen` the scopes switched
+    /// on, as the user answered what `ExtensionButton::confirm` asks;
+    /// `ask` shows it and resolves to the button the user pressed.
+    pub fn extension_button<F>(
+        self,
+        server: ServerKey,
+        sheet: ExtensionSheet,
+        button: ExtensionButton,
+        chosen: Scopes,
+        ask: impl FnOnce(Confirm) -> F,
+    ) where
+        F: Future<Output = Answer> + 'static,
+    {
+        let question = button.confirm(&sheet.row.name);
+        let run = move || {
+            core(|c| c.extension_button(server, &sheet, button, chosen));
+        };
+        match question {
+            None => run(),
+            Some(question) => confirmed(question, ask, run),
+        }
+    }
+
     pub fn invite_rows(&self, server: ServerKey) -> Option<Vec<crate::invite::InviteRow>> {
         let shown = self.server().filter(|s| s.key == server)?;
         let now = self.now.get();
@@ -1474,6 +1544,62 @@ mod tests {
             );
             assert_eq!(live.ban_rows(A), Some(Vec::new()));
             assert_eq!(live.ban_rows(B), None);
+        });
+    }
+
+    /// The extensions show once the server told them, kept as it tells
+    /// each change, and go with their server; the link asked for takes
+    /// its own answer.
+    #[test]
+    fn the_extensions_show_once_told_and_go_with_their_server() {
+        with_live(|live, app| {
+            live.apply(app, Update::Servers(vec![online(A), online(B)]));
+            live.picked.set(Some(A));
+            assert_eq!(live.extension_page(A), None, "not told yet");
+            let dice = ExtensionInfo {
+                id: UserId([5; 32]),
+                name: "Dice".into(),
+                avatar: None,
+                version: "1.0".into(),
+                wants: Scopes::PRESENCE,
+                grant: Scopes::NONE,
+                enabled: true,
+                online: true,
+                by: None,
+                at: 0,
+            };
+            let told = |extensions| Update::Extensions {
+                server: A,
+                extensions,
+            };
+            live.apply(app, told(vec![dice.clone()]));
+            let page = live.extension_page(A).unwrap();
+            assert_eq!(page.rows.len(), 1);
+            assert!(!page.add, "a member");
+            assert!(live.extension_sheet(A, dice.id).is_some());
+            assert_eq!(live.extension_page(B), None, "not in view");
+            live.apply(app, told(Vec::new()));
+            assert_eq!(live.extension_page(A).unwrap().rows, []);
+            assert_eq!(live.extension_sheet(A, dice.id), None);
+            live.apply(app, Update::Servers(vec![online(B)]));
+            assert!(live.extensions.with_untracked(|all| all.is_empty()));
+
+            let asked = crate::extensions::ExtensionLinkAsk::new(B, 9);
+            live.extension_link.set(Some(asked));
+            let link = Err(howl_client::Denied::NotAdmin);
+            let answer = |request| Update::ExtensionLink {
+                server: B,
+                request,
+                link: link.clone(),
+            };
+            live.apply(app, answer(8));
+            let made = || live.extension_link.get_untracked().unwrap().made;
+            assert_eq!(made(), crate::extensions::Made::Waiting);
+            live.apply(app, answer(9));
+            assert_eq!(
+                made(),
+                crate::extensions::Made::Refused(howl_client::Denied::NotAdmin)
+            );
         });
     }
 
