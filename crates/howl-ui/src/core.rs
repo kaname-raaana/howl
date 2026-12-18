@@ -1090,13 +1090,15 @@ mod tests {
     fn an_extension_sheet_asks_for_the_grant_it_shows() {
         use crate::extensions::{ExtensionButton, ExtensionInfo, Scopes, extension_sheet};
         let id = UserId([5; 32]);
-        let info = |grant, by, enabled| ExtensionInfo {
+        let wants = Scopes::PRESENCE | Scopes::CHAT_WRITE;
+        let info = |grant, by: Option<UserId>, enabled| ExtensionInfo {
             id,
             name: "Dice".into(),
             avatar: None,
             version: "1.0".into(),
-            wants: Scopes::PRESENCE | Scopes::CHAT_WRITE,
+            wants,
             grant,
+            decided: by.map_or(Scopes::NONE, |_| wants),
             enabled,
             online: false,
             by,

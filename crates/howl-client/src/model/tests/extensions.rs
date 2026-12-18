@@ -27,6 +27,7 @@ fn extension(n: u8, name: &str) -> ExtensionInfo {
         version: "1.0".into(),
         wants: Scopes::PRESENCE | Scopes::CHAT_WRITE,
         grant: Scopes::NONE,
+        decided: Scopes::NONE,
         enabled: true,
         online: false,
         by: None,

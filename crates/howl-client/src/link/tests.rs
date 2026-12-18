@@ -514,6 +514,7 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         version: version.into(),
         wants: howl_proto::Scopes::ALL,
         grant: howl_proto::Scopes::NONE,
+        decided: howl_proto::Scopes::NONE,
         enabled: true,
         online: false,
         by: None,

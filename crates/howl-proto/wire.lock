@@ -1040,6 +1040,7 @@ ExtensionInfo = struct
   version: String
   wants: Scopes
   grant: Scopes
+  decided: Scopes
   enabled: bool
   online: bool
   by: Option<UserId>

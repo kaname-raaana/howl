@@ -671,8 +671,9 @@ fn create(db: &Transaction, seed: &[String]) -> rusqlite::Result<()> {
 /// Schema 2: the extensions, their links, and the bot mark of a message.
 fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
     db.execute_batch(
-        "-- wants and granted hold Scopes bits. approver is NULL until an
-         -- admin sets the grant; at is when one did, or when it registered.
+        "-- wants, granted and decided hold Scopes bits. approver is NULL
+         -- until an admin sets the grant; at is when one did, or when it
+         -- registered.
          CREATE TABLE extension (
              user BLOB PRIMARY KEY,
              name TEXT NOT NULL,
@@ -680,6 +681,7 @@ fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
              version TEXT NOT NULL,
              wants INTEGER NOT NULL,
              granted INTEGER NOT NULL,
+             decided INTEGER NOT NULL,
              enabled INTEGER NOT NULL,
              approver BLOB,
              at INTEGER NOT NULL
@@ -802,7 +804,7 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
         })?;
         let extensions = query_all(
             db,
-            "SELECT user, name, avatar, version, wants, granted, enabled, approver, at
+            "SELECT user, name, avatar, version, wants, granted, decided, enabled, approver, at
              FROM extension",
             |row| {
                 let extension = Extension {
@@ -811,9 +813,10 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
                     version: row.get(3)?,
                     wants: Scopes(row.get(4)?),
                     grant: Scopes(row.get(5)?),
-                    enabled: row.get(6)?,
-                    by: row.get::<_, Option<[u8; 32]>>(7)?.map(UserId),
-                    at: row.get::<_, i64>(8)? as u64,
+                    decided: Scopes(row.get(6)?),
+                    enabled: row.get(7)?,
+                    by: row.get::<_, Option<[u8; 32]>>(8)?.map(UserId),
+                    at: row.get::<_, i64>(9)? as u64,
                 };
                 Ok((UserId(row.get(0)?), extension))
             },
@@ -1308,8 +1311,9 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
          DELETE FROM extension; DELETE FROM extension_link;",
     )?;
     let mut extension = tx.prepare_cached(
-        "INSERT INTO extension (user, name, avatar, version, wants, granted, enabled, approver, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO extension
+             (user, name, avatar, version, wants, granted, decided, enabled, approver, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for (id, e) in &book.extensions {
         extension.execute(params![
@@ -1319,6 +1323,7 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
             e.version,
             e.wants.0,
             e.grant.0,
+            e.decided.0,
             e.enabled,
             e.by.map(|b| b.0),
             e.at as i64
@@ -2150,6 +2155,7 @@ mod tests {
             version: "0.1.0".into(),
             wants: Scopes::ALL,
             grant: Scopes::PRESENCE,
+            decided: Scopes::PRESENCE | Scopes::CHAT_READ,
             enabled: false,
             by: Some(UserId([1; 32])),
             at: 9,

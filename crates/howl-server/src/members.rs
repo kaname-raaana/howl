@@ -55,8 +55,10 @@ pub struct Extension {
     pub avatar: Option<Hash>,
     pub version: String,
     pub wants: Scopes,
-    /// Within `wants` as they were when an admin set it.
+    /// Within `decided`.
     pub grant: Scopes,
+    /// `wants` as they were when an admin last set the grant.
+    pub decided: Scopes,
     pub enabled: bool,
     /// The admin who last set the grant; `None` until one does.
     pub by: Option<UserId>,
@@ -577,6 +579,7 @@ impl Book {
                 version: String::new(),
                 wants: Scopes::NONE,
                 grant: Scopes::NONE,
+                decided: Scopes::NONE,
                 enabled: true,
                 by: None,
                 at: now,
@@ -621,6 +624,8 @@ impl Book {
 
     /// An admin grants the extension `id` `scopes` within what it wants,
     /// and enables or disables it: `Ok(false)` when that is no change.
+    /// Either way the admin decided on all it wants now, so a scope left
+    /// out of the grant asks for nothing until its link wants it anew.
     pub fn set_extension(
         &mut self,
         by: UserId,
@@ -633,10 +638,11 @@ impl Book {
         let e = self.extensions.get_mut(&id).ok_or(Denied::NotMember)?;
         let grant = scopes.known() & e.wants;
         let approved = e.by.is_some();
-        if e.grant == grant && e.enabled == enabled && approved {
+        if e.grant == grant && e.enabled == enabled && e.decided == e.wants && approved {
             return Ok(false);
         }
         e.grant = grant;
+        e.decided = e.wants;
         e.enabled = enabled;
         e.by = Some(by);
         e.at = now;
@@ -663,6 +669,7 @@ impl Book {
             version: String::new(),
             wants: scopes,
             grant: scopes,
+            decided: scopes,
             enabled: true,
             by: None,
             at: now,
@@ -681,6 +688,7 @@ impl Book {
                 version: e.version.clone(),
                 wants: e.wants,
                 grant: e.grant,
+                decided: e.decided,
                 enabled: e.enabled,
                 online: online(*id),
                 by: e.by,
@@ -1384,6 +1392,38 @@ mod tests {
             Err(Denied::NotMember),
             "not an extension"
         );
+    }
+
+    /// The book keeps what the extension wanted when an admin last set
+    /// its grant: a narrower grant asks for nothing, and only a link that
+    /// wants more than that asks again, until an admin decides once more.
+    #[test]
+    fn an_admin_decides_on_what_the_extension_wanted_then() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let few = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
+        register(&mut book, DICE, Some(link), few, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].decided, Scopes::NONE);
+        book.set_extension(ANN, DICE, Scopes::PRESENCE, true, NOW)
+            .unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.decided), (Scopes::PRESENCE, few), "narrowed");
+
+        register(&mut book, DICE, None, few, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].decided, few, "the same wants");
+        register(&mut book, DICE, None, Scopes::ALL, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.wants, e.decided), (Scopes::ALL, few), "wants more");
+        let listed = book.list_extensions(|_| false);
+        assert_eq!((listed[0].wants, listed[0].decided), (Scopes::ALL, few));
+
+        // Keeping the grant as it is still decides on the new wants.
+        let kept = book.set_extension(ANN, DICE, Scopes::PRESENCE, true, NOW + 1);
+        assert_eq!(kept, Ok(true));
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.decided), (Scopes::PRESENCE, Scopes::ALL));
+        let again = book.set_extension(ANN, DICE, Scopes::PRESENCE, true, NOW + 2);
+        assert_eq!(again, Ok(false), "nothing left to decide");
     }
 
     /// A disabled extension is refused; a removed one needs a new link.

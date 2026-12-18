@@ -24,8 +24,9 @@ pub enum ExtensionState {
     /// No admin approved it yet. One the server's operator granted shows
     /// so too, as no admin set its grant.
     Pending,
-    /// An admin approved it, and its program now asks for more than its
-    /// grant; it runs on the grant until an admin approves again.
+    /// An admin approved it, and its program now asks for scopes beyond
+    /// what it asked for then; it runs on the grant until an admin
+    /// decides again. A scope an admin left out asks for nothing.
     WantsMore,
     Active,
     /// It keeps its grant, and the server refuses its connection.
@@ -38,7 +39,7 @@ impl ExtensionState {
             Self::Disabled
         } else if e.by.is_none() {
             Self::Pending
-        } else if !e.grant.contains(e.wants) {
+        } else if !e.decided.contains(e.wants) {
             Self::WantsMore
         } else {
             Self::Active
@@ -152,7 +153,7 @@ pub struct ScopeRow {
     pub wanted: bool,
     /// An admin granted it.
     pub granted: bool,
-    /// Asked for since an admin last approved: `strings::NEW_REQUEST`.
+    /// Asked for since an admin last decided: `strings::NEW_REQUEST`.
     pub new: bool,
 }
 
@@ -198,8 +199,8 @@ pub struct ExtensionSheet {
     pub row: ExtensionRow,
     /// Every scope it asks for or holds, always in the same order.
     pub scopes: Vec<ScopeRow>,
-    /// Where the switches start: what its program asks for while an
-    /// admin has that to decide, else its grant.
+    /// Where the switches start: its grant, with what an admin has yet to
+    /// decide on switched on.
     pub chosen: Scopes,
     /// An online admin turns the switches and has `buttons`; anyone else
     /// reads them.
@@ -224,6 +225,7 @@ pub fn extension_sheet(
     let page = extension_page(server, list)?;
     let e = list.iter().find(|e| e.id == id)?;
     let row = ExtensionRow::of(e);
+    let undecided = e.wants - e.decided;
     let scopes = (SCOPES.into_iter())
         .filter(|(scope, _)| (e.wants | e.grant).contains(*scope))
         .map(|(scope, label)| ScopeRow {
@@ -231,7 +233,7 @@ pub fn extension_sheet(
             label,
             wanted: e.wants.contains(scope),
             granted: e.grant.contains(scope),
-            new: e.by.is_some() && e.wants.contains(scope) && !e.grant.contains(scope),
+            new: e.by.is_some() && undecided.contains(scope),
         })
         .collect();
     let decide = row.state.asks_admin();
@@ -249,7 +251,7 @@ pub fn extension_sheet(
     Some(ExtensionSheet {
         row,
         scopes,
-        chosen: if decide { e.wants } else { e.grant },
+        chosen: if decide { e.grant | undecided } else { e.grant },
         manage: page.add,
         at_once: page.add && !decide,
         buttons,
@@ -263,7 +265,7 @@ impl ExtensionSheet {
     pub fn toggled(chosen: Scopes, scope: Scopes, on: bool) -> Scopes {
         match on {
             true => chosen | scope,
-            false => Scopes(chosen.0 & !scope.0),
+            false => chosen - scope,
         }
     }
 
@@ -364,6 +366,7 @@ mod tests {
             version: "1.2".into(),
             wants: Scopes::PRESENCE | Scopes::CHAT_MENTIONS | Scopes::CHAT_WRITE,
             grant: Scopes::NONE,
+            decided: Scopes::NONE,
             enabled: true,
             online: false,
             by: None,
@@ -371,12 +374,22 @@ mod tests {
         }
     }
 
-    /// Approved by an admin with `grant`.
+    /// Approved by an admin with `grant`, on all it asks for.
     fn approved(n: u8, name: &str, grant: Scopes) -> ExtensionInfo {
         ExtensionInfo {
             grant,
+            decided: WANTS,
             by: Some(UserId([2; 32])),
             ..extension(n, name)
+        }
+    }
+
+    /// Approved by an admin with `grant` when it asked for `decided`; it
+    /// asks for `WANTS` now.
+    fn asks_more(n: u8, name: &str, grant: Scopes, decided: Scopes) -> ExtensionInfo {
+        ExtensionInfo {
+            decided,
+            ..approved(n, name, grant)
         }
     }
 
@@ -392,21 +405,33 @@ mod tests {
     const WANTS: Scopes =
         Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
 
-    /// Each extension stands where its grant, its asks and its switch put
-    /// it: a grant short of what it asks counts only once an admin
-    /// approved it.
+    /// Each extension stands where its asks, an admin's last decision and
+    /// its switch put it: it asks for new scopes only once an admin
+    /// approved it and its program asks beyond what it asked for then. A
+    /// grant an admin narrowed asks for nothing.
     #[test]
-    fn an_extension_stands_where_its_grant_puts_it() {
+    fn an_extension_stands_where_its_asks_and_the_last_decision_put_it() {
         let state = |e: &ExtensionInfo| ExtensionState::of(e);
         assert_eq!(state(&extension(1, "a")), ExtensionState::Pending);
         let operator = ExtensionInfo {
             grant: WANTS,
+            decided: WANTS,
             ..extension(1, "a")
         };
         assert_eq!(state(&operator), ExtensionState::Pending, "no admin set it");
         assert_eq!(state(&approved(1, "a", WANTS)), ExtensionState::Active);
         assert_eq!(
-            state(&approved(1, "a", Scopes::NONE)),
+            state(&approved(1, "a", Scopes::PRESENCE)),
+            ExtensionState::Active,
+            "narrowed by an admin"
+        );
+        assert_eq!(
+            state(&asks_more(1, "a", WANTS, Scopes::PRESENCE)),
+            ExtensionState::WantsMore,
+            "a grant as wide as the old asks"
+        );
+        assert_eq!(
+            state(&asks_more(1, "a", Scopes::NONE, Scopes::PRESENCE)),
             ExtensionState::WantsMore
         );
         let narrower = ExtensionInfo {
@@ -436,7 +461,8 @@ mod tests {
                 online: true,
                 ..approved(3, "Echo", WANTS)
             },
-            approved(4, "Moon", Scopes::PRESENCE),
+            asks_more(4, "Moon", Scopes::PRESENCE, Scopes::PRESENCE),
+            approved(6, "Narrow", Scopes::PRESENCE),
             ExtensionInfo {
                 version: String::new(),
                 ..extension(5, "骰子")
@@ -444,7 +470,7 @@ mod tests {
         ];
         let rows = extension_rows(&list);
         let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Moon", "骰子", "Echo", "Zed", "Alarm"]);
+        assert_eq!(names, ["Moon", "骰子", "Echo", "Narrow", "Zed", "Alarm"]);
         let details: Vec<_> = rows.iter().map(ExtensionRow::detail).collect();
         assert_eq!(
             details,
@@ -452,6 +478,7 @@ mod tests {
                 "v1.2 · 请求新权限 · 离线",
                 "待批准 · 离线",
                 "v1.2 · 已启用 · 在线",
+                "v1.2 · 已启用 · 离线",
                 "v1.2 · 已启用 · 离线",
                 "v1.2 · 已停用 · 离线",
             ]
@@ -483,10 +510,10 @@ mod tests {
     }
 
     /// The sheet lists each scope asked for or held, marks those asked
-    /// for since the last approval, and starts its switches at what an
-    /// admin has to decide on, else at the grant. Its buttons follow the
-    /// state, for an admin alone, and a switch goes at once only on an
-    /// extension with nothing new to decide.
+    /// for since an admin last decided, and starts its switches at the
+    /// grant with what is new switched on. Its buttons follow the state,
+    /// for an admin alone, and a switch goes at once only on an extension
+    /// with nothing new to decide.
     #[test]
     fn the_sheet_follows_the_state_and_the_role() {
         let sheet = |e: ExtensionInfo, admin| {
@@ -510,12 +537,22 @@ mod tests {
         assert_eq!(pending.buttons, [Approve, Remove]);
         assert!(pending.manage && !pending.at_once);
 
-        let more = sheet(approved(5, "Dice", Scopes::PRESENCE), true);
+        // An admin left 读取提到它的消息 out; its program then asked for
+        // 发消息 too.
+        let was = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
+        let more = sheet(asks_more(5, "Dice", Scopes::PRESENCE, was), true);
         let new: Vec<_> = (more.scopes.iter()).map(|s| (s.granted, s.new)).collect();
-        assert_eq!(new, [(true, false), (false, true), (false, true)]);
-        assert_eq!(more.chosen, WANTS);
+        assert_eq!(new, [(true, false), (false, false), (false, true)]);
+        assert_eq!(more.chosen, Scopes::PRESENCE | Scopes::CHAT_WRITE);
         assert_eq!(more.buttons, [Approve, Disable, Remove]);
         assert!(!more.at_once);
+
+        let narrowed = sheet(approved(5, "Dice", Scopes::PRESENCE), true);
+        assert!(narrowed.scopes.iter().all(|s| !s.new));
+        assert_eq!(narrowed.row.state, ExtensionState::Active);
+        assert_eq!(narrowed.chosen, Scopes::PRESENCE);
+        assert_eq!(narrowed.buttons, [Disable, Remove]);
+        assert!(narrowed.at_once);
 
         // A scope granted that the program no longer asks for still shows.
         let narrower = ExtensionInfo {
