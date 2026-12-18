@@ -37,6 +37,10 @@ use crate::scene::{MicButton, PersonAction, Phase};
 use crate::share::{Asked, ShareChoices};
 use crate::{grace, invite, scene, theme};
 
+/// The most characters a status text holds, as a name does: its field
+/// takes no more, so `Core::set_note` never drops one for its length.
+pub const STATUS_TEXT_CHARS: u32 = 32;
+
 /// Under the core's directory: the one file a phone handed to another app
 /// last, under its own name.
 const HANDED_DIR: &str = "handed";
@@ -1166,8 +1170,10 @@ mod tests {
     fn a_status_text_is_checked_as_a_name() {
         assert_eq!(plan::status_text("  开会 "), Ok(Some("开会".into())));
         assert_eq!(plan::status_text("  "), Ok(None));
-        // Past the 32 characters a name takes.
-        let long = "长".repeat(33);
+        // Past the characters a name takes.
+        let most = STATUS_TEXT_CHARS as usize;
+        assert!(plan::status_text(&"长".repeat(most)).is_ok_and(|t| t.is_some()));
+        let long = "长".repeat(most + 1);
         assert_eq!(plan::status_text(&long), Err(FieldProblem::BadName));
         assert_eq!(plan::status_text("a\nb"), Err(FieldProblem::BadName));
     }
