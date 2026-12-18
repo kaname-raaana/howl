@@ -1,7 +1,8 @@
 //! Which change of the state plays which cue, as Discord marks a call:
 //! this user joins or leaves a channel, someone comes into it or leaves
 //! it, this user mutes or turns the sound off and back, and the link
-//! drops and comes back. Push to talk has none. A call on any server
+//! drops and comes back. Leaving voice is leaving the channel's call, and
+//! coming back is joining it, for this user and for others. Push to talk has none. A call on any server
 //! online counts, as its voice plays. The rule reads the servers as the
 //! apps show them, held through a drop included, so a drop the apps
 //! never show plays nothing, and one shows as its hold ends.
@@ -16,7 +17,7 @@ use crate::scene::{self, Phase};
 /// One server's call, as far as a cue tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
-    /// Online in a channel, with the others there.
+    /// Online in the voice of a channel, with the others in it.
     In {
         channel: ChannelId,
         others: HashSet<UserId>,
@@ -30,9 +31,9 @@ impl Call {
         match Phase::of(Some(server)) {
             Phase::Online => {
                 let room = server.room.as_ref()?;
-                let me = scene::me(room)?;
+                let me = scene::me(room).filter(|m| m.in_voice)?;
                 let others = (room.members.iter())
-                    .filter(|m| m.channel == me.channel && m.id != me.id)
+                    .filter(|m| m.channel == me.channel && m.id != me.id && m.in_voice)
                     .map(|m| m.id)
                     .collect();
                 let channel = me.channel;
@@ -264,6 +265,38 @@ mod tests {
                 Some(Cue::Leave),
                 Some(Cue::Join),
                 Some(Cue::Leave)
+            ]
+        );
+    }
+
+    /// Leaving voice is leaving the channel's call, and coming back is
+    /// joining it, for this user and for someone else in it. Out of voice,
+    /// no one's coming or going plays.
+    #[test]
+    fn leaving_voice_plays_leave_and_coming_back_plays_join() {
+        let with = |me: bool, bob: bool, others: &[(u8, u32)]| {
+            let mut s = server(A, Status::Online, 1, others);
+            for m in &mut s.room.as_mut().unwrap().members {
+                m.in_voice = if m.id == fixture::ME { me } else { bob };
+            }
+            vec![s]
+        };
+        assert_eq!(
+            heard(vec![
+                with(true, true, &[(2, 1)]),
+                with(true, false, &[(2, 1)]),
+                with(true, true, &[(2, 1)]),
+                with(false, true, &[(2, 1)]),
+                with(false, true, &[(2, 1), (3, 1)]),
+                with(true, true, &[(2, 1), (3, 1)]),
+            ]),
+            [
+                Some(Cue::Join),
+                Some(Cue::Leave),
+                Some(Cue::Join),
+                Some(Cue::Leave),
+                None,
+                Some(Cue::Join)
             ]
         );
     }

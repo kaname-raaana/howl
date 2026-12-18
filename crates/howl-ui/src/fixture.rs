@@ -3,9 +3,9 @@
 //! about.
 
 use howl_client::{
-    Channel, ChannelId, Color, Delivery, Hash, Img, ImgState, Member, Message, MessageImage, Room,
-    Server, ServerKey, Settings, ShareId, ShareKind, ShareQuality, Sharing, Status, Threshold,
-    Transmit, UserId, VoiceQuality, Volume,
+    Availability, Channel, ChannelId, Color, Delivery, Hash, Img, ImgState, Member, Message,
+    MessageImage, Room, Server, ServerKey, Settings, ShareId, ShareKind, ShareQuality, Sharing,
+    Status, Threshold, Transmit, UserId, VoiceQuality, Volume,
 };
 
 use crate::drafts::Place;
@@ -66,6 +66,9 @@ pub fn member(n: u8, channel: u32) -> Member {
         admin: false,
         color: color(n),
         avatar: None,
+        in_voice: true,
+        availability: Availability::Online,
+        note: None,
     }
 }
 
@@ -102,6 +105,8 @@ pub fn room(members: Vec<Member>) -> Room {
         open: false,
         members,
         going: None,
+        viewing: None,
+        presence: true,
         rights: howl_client::Rights {
             create_channel: true,
             delete_channel: true,
@@ -153,6 +158,8 @@ pub fn settings() -> Settings {
         talk_key: None,
         cues: true,
         notify: true,
+        availability: Availability::Online,
+        note: None,
         share_quality: ShareQuality::default(),
         share_fps: Default::default(),
         share_bitrate: Default::default(),

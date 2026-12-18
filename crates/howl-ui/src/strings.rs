@@ -104,6 +104,23 @@ words! {
         "This device will no longer keep it. To join again, you need an invite link or the server address.";
     SETTINGS: "设置", "Settings";
     ONLINE: "在线", "Online";
+    // What a person tells others of whether to reach them. 暂离, not 离开,
+    // which leaves a call.
+    AWAY: "暂离", "Away";
+    BUSY: "请勿打扰", "Do not disturb";
+    /// What 请勿打扰 does on this device.
+    BUSY_NOTE: "不显示消息通知", "No message notifications";
+    /// The availability's row and page.
+    STATUS: "状态", "Status";
+    /// The line a person shows with their availability.
+    STATUS_TEXT: "状态文字", "Status text";
+    /// Opens the field for the status text.
+    SET_STATUS_TEXT: "设置状态文字…", "Set status text…";
+    /// Leaves the voice and stays connected, to read and write the chat.
+    LEAVE_VOICE: "离开语音", "Leave voice";
+    JOIN_VOICE: "加入语音", "Join voice";
+    /// The people online on the server who are in no voice.
+    NOT_IN_VOICE: "不在语音", "Not in voice";
     MEMBERS: "成员", "Members";
     // The call's state, then the channel.
     CONNECTED: "已连接", "Connected";

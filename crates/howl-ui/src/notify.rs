@@ -1,10 +1,11 @@
 //! When a new message shows a system notification, and what it says: a
-//! live message from someone else in this user's channel, or one that
-//! mentions this user in another channel, in a conversation this user
+//! live message from someone else in the channel whose chat shows, or one
+//! that mentions this user in another channel, in a conversation this user
 //! does not see, as the app is in the back, another of its windows has
 //! the focus, or its main window shows another conversation or something
 //! over it. What came while the link was down counts as live once it is
-//! back, as the core marks it.
+//! back, as the core marks it. 请勿打扰 shows none on this device, a
+//! mention neither.
 //! Each conversation has one notification, which its newest message
 //! replaces and which goes once the user sees that conversation; a press
 //! opens it, once its server is online. The system's permission is asked
@@ -97,7 +98,7 @@ impl Notifier {
                         notes.extend(mentions);
                     }
                 }
-                Update::Settings(settings) => on = settings.notify,
+                Update::Settings(settings) => on = scene::notifies(settings),
                 Update::Chat {
                     server,
                     chat: Some(chat),
@@ -134,8 +135,8 @@ impl Notifier {
 
 impl Notifier {
     /// The notes for the live mentions of this user on `servers` not seen
-    /// before and not read, outside this user's channel, whose messages
-    /// notify of their own.
+    /// before and not read, outside the channel whose chat shows, whose
+    /// messages notify of their own.
     fn mentions(&mut self, servers: &[Server], looking: Looking) -> Vec<Note> {
         let mut notes = Vec::new();
         for s in servers {
@@ -146,7 +147,7 @@ impl Notifier {
                 continue;
             };
             let seen = self.mentioned.insert(s.key, newest).unwrap_or(0);
-            let here = scene::destination(room);
+            let here = scene::viewed(room);
             let fresh = (room.mentions.iter()).take_while(|m| m.seq > seen);
             let notify = |m: &&Mentioned| m.live && !m.read && Some(m.channel) != here;
             // One note per conversation: its newest mention.
@@ -178,7 +179,7 @@ impl Notifier {
     }
 }
 
-/// `channel` on `server` is the conversation this user is in, and this
+/// `channel` on `server` is the conversation its chat shows, and this
 /// user there.
 fn mine(server: &Server, channel: ChannelId) -> Option<(Place, UserId)> {
     let place = Place::of(server)?;
@@ -236,10 +237,10 @@ struct Shown {
 }
 
 impl Shown {
-    /// 消息通知 is on, as the core last said.
+    /// 消息通知 is on and the user is not 请勿打扰, as the core last said.
     fn on(&self) -> bool {
         self.settings
-            .with_untracked(|s| s.as_ref().is_some_and(|s| s.notify))
+            .with_untracked(|s| s.as_ref().is_some_and(scene::notifies))
     }
 }
 
@@ -595,6 +596,47 @@ mod tests {
         assert_eq!(n.notes(&servers, false, &[one], AWAY), []);
         let more = chat(A, vec![msg(1, 2, true, "一"), msg(2, 2, true, "二")]);
         assert_eq!(n.notes(&servers, true, &[more], AWAY)[0].body, "m2：二");
+    }
+
+    /// 请勿打扰 shows no message, nor a mention, on this device; the
+    /// messages that came meanwhile never show later.
+    #[test]
+    fn do_not_disturb_shows_no_message_and_no_mention() {
+        let mut n = Notifier::default();
+        let busy = |availability| {
+            Update::Settings(howl_client::Settings {
+                availability,
+                ..fixture::settings()
+            })
+        };
+        let mention = Mentioned {
+            channel: ChannelId(1),
+            seq: 4,
+            author: UserId([2; 32]),
+            name: "m2".into(),
+            color: howl_client::Color::default(),
+            at_ms: 4,
+            text: "@m1".into(),
+            read: false,
+            live: true,
+        };
+        let mut mentioned = server(A, "杭州");
+        mentioned.room.as_mut().unwrap().mentions = vec![mention];
+        let blocks = [
+            busy(howl_client::Availability::Busy),
+            chat(A, vec![msg(1, 2, true, "一")]),
+            Update::Servers(vec![mentioned]),
+        ];
+        assert_eq!(notes(&mut n, &blocks, AWAY), []);
+        let blocks = [
+            busy(howl_client::Availability::Away),
+            chat(A, vec![msg(1, 2, true, "一"), msg(2, 2, true, "二")]),
+        ];
+        assert_eq!(
+            notes(&mut n, &blocks, AWAY)[0].body,
+            "m2：二",
+            "暂离 shows them"
+        );
     }
 
     /// A picture sent alone says so, as the chat reads it out.
