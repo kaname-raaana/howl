@@ -789,6 +789,8 @@ macro_rules! formatters {
 formatters! {
     /// A message: who said it, then what.
     said(who: &str => "Ann", what: &str => "hi") => "{who}：{what}", "{who}: {what}";
+    /// A bot's name where no tag can follow it, as in a notification.
+    bot_name(name: &str => "Dice") => "{name}（机器人）", "{name} (Bot)";
     /// The server needs a newer build than this one.
     refused_client_too_old(need: impl std::fmt::Display => "0.3.0") => "需要 Howl {need} 或更新", "Needs Howl {need} or later";
     /// The server is older than any build this one talks to.

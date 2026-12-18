@@ -1212,6 +1212,8 @@ pub struct Mentioned {
     /// News to this run: it came while this device was online, or in the
     /// summary of a login after the link dropped; not in the first login's.
     pub live: bool,
+    /// An extension's program said it, as the server marked it.
+    pub bot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -589,6 +589,7 @@ impl Messages {
                 text: said.text.clone(),
                 read: false,
                 live,
+                bot: said.bot,
             },
         );
         if self.mentions.len() > KEPT_MENTIONS {
