@@ -16,6 +16,11 @@ use crate::strings;
 use crate::task::owned;
 use crate::theme::{self, PHONE, colors, weight};
 
+/// The hole's corner radius. Its corners are `RADIUS_CARD` drawn as
+/// quadratic curves with their control points at the corners; a circular
+/// arc of 7/8 that radius stays within 0.15 pt of them.
+const CORNER: f32 = theme::RADIUS_CARD * 0.875;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Frame {
     screen: Size<Points>,
@@ -325,8 +330,8 @@ fn shading(frame: Frame) -> nsh_core::element::Style {
 }
 
 /// A border along the hole's edge, `reach(frame)`: how far past the edge
-/// it starts and how wide it is. Rounded by `RADIUS_CARD` plus that start,
-/// its inner edge follows the hole's outline.
+/// it starts and how wide it is. Rounded by `CORNER` plus that start, its
+/// inner edge follows the hole's outline.
 fn around(
     frame: impl Fn() -> Frame + Copy + 'static,
     reach: impl Fn(Frame) -> (f32, f32) + Copy + 'static,
@@ -350,7 +355,7 @@ fn around(
         .w(move || px(place().0[2]))
         .h(move || px(place().0[3]))
         .border(move || px(place().2))
-        .rounded(move || px(theme::RADIUS_CARD + place().1))
+        .rounded(move || px(CORNER + place().1))
         // On macOS and iOS a view that clips draws its border with its own
         // layer, NSH's cheap path; one that does not strokes a shape layer.
         .overflow_hidden()
