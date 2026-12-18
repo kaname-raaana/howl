@@ -14,9 +14,9 @@ use crate::view::{Playback, Transport};
 pub const WINDOW: Duration = Duration::from_secs(60);
 /// The most a watch keeps, frames and sound with what holds them: what a
 /// phone spares. It holds `WINDOW` of a share that sends under about
-/// 2 Mbit/s, and about 17 s at the 8 Mbit/s a 1080p60 share is given.
-/// A trim cuts at keyframes, about 10 s apart, so the way back is up to
-/// that much shorter.
+/// 2 Mbit/s, and about 16 s at the 8 Mbit/s a 1080p60 share is given.
+/// A trim cuts at keyframes, which such a watch asks for about each 12 s,
+/// so the way back is up to that much shorter.
 pub const CAP: usize = 16 << 20;
 /// How far back and on a step goes.
 pub const STEP: Duration = Duration::from_secs(10);
