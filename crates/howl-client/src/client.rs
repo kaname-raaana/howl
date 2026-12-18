@@ -5,20 +5,21 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use howl_audio::Choice;
 use howl_audio::trigger::{Access, Busy, Listener, Report, Trigger};
-use howl_proto::{Keypair, UserId, load_or_create_keypair};
+use howl_proto::{Keypair, UserId, load_or_create_keypair, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at};
 
 use crate::blobs::Blobs;
 use crate::cache::{self, Cache, FileDone, IMAGES_DIR};
+use crate::identity::{IdentityError, Imported, Opened, passphrase_bytes, passphrase_fits};
 use crate::link::{BYE_WAIT, Dial, FromLink, Handle, probe};
 use crate::model::{Answer, LinkEvent, Model, Out};
 use crate::platform::keep_private;
@@ -187,6 +188,19 @@ enum Request {
         kept: oneshot::Sender<Sent>,
     },
     Cue(Cue),
+    ExportIdentity {
+        passphrase: Vec<u8>,
+        sealed: oneshot::Sender<Vec<u8>>,
+    },
+    OpenIdentity {
+        file: Vec<u8>,
+        passphrase: Vec<u8>,
+        opened: oneshot::Sender<Result<Opened, IdentityError>>,
+    },
+    UseIdentity {
+        opened: Opened,
+        done: oneshot::Sender<Result<Imported, IdentityError>>,
+    },
 }
 
 /// Plays cues on the client's media from any thread; it never blocks. A
@@ -252,10 +266,16 @@ impl Client {
             })
         };
         let (stop, stopped) = oneshot::channel();
+        let key = dir.join(IDENTITY_FILE);
         let thread = thread::Builder::new()
             .name("howl-client".into())
             .spawn(move || {
-                let parts = Parts { me, media, video };
+                let parts = Parts {
+                    me,
+                    key,
+                    media,
+                    video,
+                };
                 runtime.block_on(run(model, parts, rx, stopped, to_store, sink));
                 // A link may still be resolving its address on a blocking
                 // thread, which nothing can cancel.
@@ -334,6 +354,58 @@ impl Client {
     /// Plays cues from where the front end watches the state.
     pub fn chime(&self) -> Chime {
         Chime(self.actions.clone())
+    }
+
+    /// This user's key as an identity file, sealed with `passphrase`. The
+    /// seal takes one slow key derivation, about 0.1 s on a desktop and a
+    /// few times that on a phone, on a blocking thread. Never blocks.
+    pub fn export_identity(
+        &self,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Vec<u8>, IdentityError>> + Send + use<> {
+        let (sealed, answer) = oneshot::channel();
+        let fits = passphrase_fits(passphrase);
+        if fits {
+            let passphrase = passphrase_bytes(passphrase);
+            let _ = (self.actions).send(Request::ExportIdentity { passphrase, sealed });
+        }
+        async move {
+            match fits {
+                true => answer.await.map_err(|_| IdentityError::Stopped),
+                false => Err(IdentityError::TooShort),
+            }
+        }
+    }
+
+    /// Opens identity file `file` with `passphrase`, as `export_identity`
+    /// seals it, and says whether it is this user already. Nothing changes
+    /// until `use_identity`. Never blocks.
+    pub fn open_identity(
+        &self,
+        file: Vec<u8>,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Opened, IdentityError>> + Send + use<> {
+        let (opened, answer) = oneshot::channel();
+        let passphrase = passphrase_bytes(passphrase);
+        let _ = (self.actions).send(Request::OpenIdentity {
+            file,
+            passphrase,
+            opened,
+        });
+        async move { answer.await.unwrap_or(Err(IdentityError::Stopped)) }
+    }
+
+    /// Makes this device the user of `opened`: its key replaces the one
+    /// on disk, then every server that was not off connects again as that
+    /// user. Another device online as them is signed out. The same user
+    /// changes nothing. Never blocks.
+    pub fn use_identity(
+        &self,
+        opened: Opened,
+    ) -> impl Future<Output = Result<Imported, IdentityError>> + Send + use<> {
+        let (done, answer) = oneshot::channel();
+        let _ = (self.actions).send(Request::UseIdentity { opened, done });
+        async move { answer.await.unwrap_or(Err(IdentityError::Stopped)) }
     }
 }
 
@@ -421,9 +493,30 @@ pub(crate) fn identity(dir: &Path) -> io::Result<Keypair> {
     Ok(me)
 }
 
+/// Puts `pair` in place of `me`, on disk first: a key that could not be
+/// written is not used, so the next start is the same user. The write is
+/// 32 bytes and two syncs on the loop's thread, which only delays a voice
+/// that the reconnect ends anyway.
+fn use_identity(
+    model: &mut Model,
+    me: &mut Keypair,
+    key: &Path,
+    pair: Keypair,
+) -> Result<Imported, IdentityError> {
+    if pair.public() == me.public() {
+        return Ok(Imported::Same);
+    }
+    replace_keypair(key, &pair).map_err(|_| IdentityError::NotWritten)?;
+    model.set_me(UserId(*pair.public()));
+    *me = pair;
+    Ok(Imported::Replaced)
+}
+
 /// The devices and identity the loop runs with.
 struct Parts {
     me: Keypair,
+    /// Where `me` is kept.
+    key: PathBuf,
     media: Box<dyn Media>,
     video: Arc<dyn Video>,
 }
@@ -437,7 +530,8 @@ async fn run(
     sink: impl Fn(Vec<Update>),
 ) {
     let Parts {
-        me,
+        mut me,
+        key,
         mut media,
         video,
     } = parts;
@@ -629,7 +723,10 @@ async fn run(
             biased;
             _ = &mut stop => break,
             request = actions.recv() => match request {
-                Some(request) => take(&mut model, &mut *media, request, &mut answers),
+                Some(request) => {
+                    let me = (&mut me, key.as_path());
+                    take(&mut model, &mut *media, me, request, &mut answers);
+                }
                 None => break,
             },
             Some(report) = keys.recv() => model.on_key(report),
@@ -687,7 +784,13 @@ async fn run(
     // Kept for the next start, but no link carries them out and no sink
     // hears of them.
     while let Ok(request) = actions.try_recv() {
-        take(&mut model, &mut *media, request, &mut answers);
+        take(
+            &mut model,
+            &mut *media,
+            (&mut me, &key),
+            request,
+            &mut answers,
+        );
     }
     let _ = to_store.send(model.take_writes());
     // A held capture, such as Android's screen recording, would outlive
@@ -704,10 +807,33 @@ async fn run(
 fn take(
     model: &mut Model,
     media: &mut dyn Media,
+    (me, key): (&mut Keypair, &Path),
     request: Request,
     answers: &mut HashMap<u64, oneshot::Sender<Sent>>,
 ) {
     match request {
+        Request::ExportIdentity { passphrase, sealed } => {
+            let me = me.clone();
+            spawn_blocking(move || sealed.send(me.export(&passphrase)));
+        }
+        Request::OpenIdentity {
+            file,
+            passphrase,
+            opened,
+        } => {
+            let mine = *me.public();
+            spawn_blocking(move || {
+                let pair = Keypair::import(&file, &passphrase);
+                let pair = pair.map_err(IdentityError::from);
+                opened.send(pair.map(|pair| Opened {
+                    same: *pair.public() == mine,
+                    pair,
+                }))
+            });
+        }
+        Request::UseIdentity { opened, done } => {
+            let _ = done.send(use_identity(model, me, key, opened.pair));
+        }
         Request::Cue(cue) => media.cue(cue),
         Request::Act(action) => model.act(action),
         Request::Say {
@@ -811,6 +937,7 @@ mod tests {
         let (_stop, stopped) = oneshot::channel();
         let parts = Parts {
             me,
+            key: PathBuf::from("/nowhere"),
             media: Box::new(polls.clone()),
             video: Arc::new(()),
         };
