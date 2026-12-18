@@ -16,6 +16,7 @@ use crate::source::{
 /// Files that may hold platform code.
 const PLATFORM: &[&str] = &[
     "apps/desktop/src/mac.rs",
+    "apps/desktop/src/mac/idle.rs",
     "apps/desktop/src/mac/login.rs",
     "apps/desktop/src/main.rs",
     "apps/desktop/src/win.rs",
