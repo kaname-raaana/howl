@@ -20,11 +20,12 @@ use objc2_audio_toolbox::{
     AudioOutputUnitStop, AudioUnit, AudioUnitElement, AudioUnitGetProperty, AudioUnitInitialize,
     AudioUnitPropertyID, AudioUnitRender, AudioUnitRenderActionFlags, AudioUnitScope,
     AudioUnitSetProperty, AudioUnitUninitialize, kAUVoiceIOProperty_BypassVoiceProcessing,
-    kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioOutputUnitProperty_CurrentDevice,
-    kAudioOutputUnitProperty_EnableIO, kAudioUnitManufacturer_Apple,
-    kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitProperty_SetRenderCallback,
-    kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global, kAudioUnitScope_Input,
-    kAudioUnitScope_Output, kAudioUnitSubType_VoiceProcessingIO, kAudioUnitType_Output,
+    kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAUVoiceIOProperty_VoiceProcessingEnableAGC,
+    kAudioOutputUnitProperty_CurrentDevice, kAudioOutputUnitProperty_EnableIO,
+    kAudioUnitManufacturer_Apple, kAudioUnitProperty_MaximumFramesPerSlice,
+    kAudioUnitProperty_SetRenderCallback, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Global,
+    kAudioUnitScope_Input, kAudioUnitScope_Output, kAudioUnitSubType_VoiceProcessingIO,
+    kAudioUnitType_Output,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -97,17 +98,11 @@ impl Unit {
         }
         check("AudioComponentInstanceNew", status)?;
         // SAFETY: `unit` is a new VPIO instance.
-        let frames = unsafe { configure(unit, devices, cancel_echo) }.inspect_err(|_| {
-            // SAFETY: `unit` has no callback, and nothing uses it after this.
-            unsafe { dispose(unit) };
-        })?;
-        // VPIO's automatic gain control is on by default (AudioUnitProperties.h,
-        // kAUVoiceIOProperty_VoiceProcessingEnableAGC), and a bypass turns
-        // it off with the rest.
-        let echo = match cancel_echo {
-            true => Echo::Platform { levels: true },
-            false => Echo::Off,
-        };
+        let (frames, echo) =
+            unsafe { configure(unit, devices, cancel_echo) }.inspect_err(|_| {
+                // SAFETY: `unit` has no callback, and nothing uses it after this.
+                unsafe { dispose(unit) };
+            })?;
         let this = Self::over(unit, (frames as usize).max(min_input), echo, shared);
         let render_callback = AURenderCallbackStruct {
             inputProc: Some(render),
@@ -207,7 +202,8 @@ impl Drop for Unit {
 /// Sets `unit` up for 48 kHz mono f32 on both sides, on `devices` if
 /// given, with its voice processing bypassed unless `cancel_echo`,
 /// initializes it, and returns the most frames VPIO says a period will
-/// have.
+/// have and what the unit is. VPIO levels the voice it processes, and
+/// Howl the voice it bypasses.
 ///
 /// # Safety
 ///
@@ -216,7 +212,7 @@ unsafe fn configure(
     unit: AudioUnit,
     devices: Option<(u32, u32)>,
     cancel_echo: bool,
-) -> Result<u32, DeviceError> {
+) -> Result<(u32, Echo), DeviceError> {
     let mono = AudioStreamBasicDescription {
         mSampleRate: f64::from(SAMPLE_RATE),
         mFormatID: kAudioFormatLinearPCM,
@@ -300,20 +296,63 @@ unsafe fn configure(
     }
     // VPIO sets MaximumFramesPerSlice in Initialize: 512 before, 880 after
     // on a built-in Mac device.
-    let (mut frames, mut size) = (0u32, size_of::<u32>() as u32);
-    // SAFETY: the property is a UInt32, and `frames` and `size` outlive the
-    // call.
-    check("MaximumFramesPerSlice", unsafe {
+    // SAFETY: `unit` is live, and the property is a UInt32.
+    let frames = unsafe {
+        get(
+            unit,
+            "MaximumFramesPerSlice",
+            kAudioUnitProperty_MaximumFramesPerSlice,
+        )
+    }?;
+    // Its gain control is on by default. Apple's header has Voice
+    // Isolation and Wide Spectrum take priority over the bypass, so the
+    // bypass alone does not tell that it is off.
+    let (step, id) = (
+        "VoiceProcessingEnableAGC",
+        kAUVoiceIOProperty_VoiceProcessingEnableAGC,
+    );
+    let on = u32::from(cancel_echo);
+    // SAFETY: `unit` is live, and the property is a UInt32.
+    let agc = unsafe { set(unit, step, id, kAudioUnitScope_Global, 0, &on) }
+        .and_then(|()| unsafe { get(unit, step, id) });
+    Ok((frames, echo(cancel_echo, agc.ok().map(|agc| agc != 0))))
+}
+
+/// A global UInt32 property of `unit`.
+///
+/// # Safety
+///
+/// `unit` is live, and the property `id` is a UInt32.
+unsafe fn get(
+    unit: AudioUnit,
+    step: &'static str,
+    id: AudioUnitPropertyID,
+) -> Result<u32, DeviceError> {
+    let (mut value, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: the caller vouches for the type, and `value` and `size`
+    // outlive the call.
+    check(step, unsafe {
         AudioUnitGetProperty(
             unit,
-            kAudioUnitProperty_MaximumFramesPerSlice,
+            id,
             kAudioUnitScope_Global,
             0,
-            NonNull::from(&mut frames).cast(),
+            NonNull::from(&mut value).cast(),
             NonNull::from(&mut size),
         )
     })?;
-    Ok(frames)
+    Ok(value)
+}
+
+/// What a unit is, from `cancel_echo` and its gain control as read back
+/// after `configure` set it, None where that failed. Howl's runs only
+/// where VPIO's is known to be off, so the two never stack.
+fn echo(cancel_echo: bool, agc: Option<bool>) -> Echo {
+    let levels = agc != Some(false);
+    match cancel_echo {
+        true => Echo::Platform { levels },
+        false => Echo::Off { levels },
+    }
 }
 
 /// # Safety
@@ -479,13 +518,13 @@ pub(crate) mod tests {
     /// A Unit over a null AudioUnit, which CoreAudio refuses at every step,
     /// so dropping it leaks its Io and touches no device.
     pub(crate) fn fake(shared: &Arc<Shared>) -> Unit {
-        Unit::over(ptr::null_mut(), FRAMES, Echo::Off, shared)
+        Unit::over(ptr::null_mut(), FRAMES, Echo::Off { levels: false }, shared)
     }
 
     /// A Unit over `unit` that never started.
     #[cfg(target_os = "ios")]
     pub(crate) fn idle(unit: AudioUnit, shared: &Arc<Shared>) -> Unit {
-        Unit::over(unit, FRAMES, Echo::Off, shared)
+        Unit::over(unit, FRAMES, Echo::Off { levels: false }, shared)
     }
 
     /// Stops the unit as iOS does in an interruption.
@@ -518,6 +557,61 @@ pub(crate) mod tests {
         // returned slice.
         let output = unsafe { speaker(&mut list, frames) }.map(|output| output.len());
         (output, samples)
+    }
+
+    /// Howl levels the microphone only where VPIO's gain control reads
+    /// back off: one that is on, or that would not say, levels it.
+    #[test]
+    fn howl_levels_only_where_vpio_reads_its_gain_control_off() {
+        for (cancel_echo, agc, echo) in [
+            (true, Some(true), Echo::Platform { levels: true }),
+            (true, Some(false), Echo::Platform { levels: false }),
+            (true, None, Echo::Platform { levels: true }),
+            (false, Some(false), Echo::Off { levels: false }),
+            (false, Some(true), Echo::Off { levels: true }),
+            (false, None, Echo::Off { levels: true }),
+        ] {
+            assert_eq!(super::echo(cancel_echo, agc), echo, "{cancel_echo} {agc:?}");
+        }
+    }
+
+    /// A configured unit's gain control is on where it processes the
+    /// voice and off where it bypasses it, and what it says it is holds
+    /// that. Plays nothing.
+    #[test]
+    #[ignore = "needs audio hardware and microphone access"]
+    fn a_unit_levels_the_voice_it_processes_and_no_other() {
+        let vpio = AudioComponentDescription {
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_VoiceProcessingIO,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        for cancel_echo in [true, false, true] {
+            // SAFETY: `vpio` outlives the call.
+            let component =
+                unsafe { AudioComponentFindNext(ptr::null_mut(), NonNull::from(&vpio)) };
+            let mut unit = ptr::null_mut();
+            created();
+            // SAFETY: `component` came from FindNext, and `unit` outlives
+            // the call.
+            let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
+            assert_eq!(status, 0);
+            // SAFETY: `unit` is a new VPIO instance.
+            let (_, said) = unsafe { configure(unit, None, cancel_echo) }.unwrap();
+            let id = kAUVoiceIOProperty_VoiceProcessingEnableAGC;
+            // SAFETY: `unit` is live, and the property is a UInt32.
+            let agc = unsafe { get(unit, "agc", id) };
+            // SAFETY: the unit never started, and nothing uses it after this.
+            unsafe {
+                AudioUnitUninitialize(unit);
+                assert_eq!(dispose(unit), 0);
+            }
+            assert_eq!(agc, Ok(u32::from(cancel_echo)), "cancel_echo {cancel_echo}");
+            let want = super::echo(cancel_echo, Some(cancel_echo));
+            assert_eq!(said, want, "cancel_echo {cancel_echo}");
+        }
     }
 
     #[test]
@@ -564,7 +658,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_period_that_the_input_cannot_hold_plays_silence_and_does_not_count() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output| {
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, output, _| {
             output.fill(1.0)
         }));
         // CoreAudio refuses a null unit, so the microphone reads as silence.
@@ -588,7 +682,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_slow_start_counts_a_stall_from_when_the_start_returns() {
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
         let mut unit = fake(&shared);
         // SAFETY: no period runs, so nothing else touches `io`.
         unsafe { unit.io.as_mut() }.started = Instant::now() - Duration::from_secs(2);
@@ -606,7 +700,7 @@ pub(crate) mod tests {
     fn a_unit_that_will_not_go_keeps_its_io_and_leaves_the_callback() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _, _| {
             seen.fetch_add(1, SeqCst);
         }));
         let unit = fake(&shared);

@@ -140,7 +140,7 @@ impl Platform for Wasapi {
     ) -> Result<Unit, DeviceError> {
         let echo = match cancel_echo {
             true => Echo::Software,
-            false => Echo::Off,
+            false => Echo::Off { levels: false },
         };
         Unit::open(
             &self.devices.enumerator,
@@ -1035,7 +1035,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, _, _| {
+            move |input, _, _, _| {
                 let now = Instant::now();
                 if let Some(last) = last {
                     seen.gap.fetch_max((now - last).as_micros() as u64, SeqCst);
@@ -1235,7 +1235,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |input, _, output| {
+            move |input, _, output, _| {
                 let clean = &mut clean[..input.len()];
                 clean.copy_from_slice(input);
                 canceller.capture(clean);

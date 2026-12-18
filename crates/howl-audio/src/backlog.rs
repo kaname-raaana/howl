@@ -174,6 +174,7 @@ mod tests {
                 ..Mic::default()
             },
             &mut [0.0; FRAME],
+            None,
         );
         let vowel = (0..2 * FRAME).map(|n| 0.5 * (n as f32 * 0.06).sin());
         backlog.push(vowel);
@@ -190,6 +191,7 @@ mod tests {
                     ..Mic::default()
                 },
                 &mut [0.0; FRAME],
+                None,
             );
             port.collect(|_, packet| sent.push(packet.to_vec()));
         }

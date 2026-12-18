@@ -521,9 +521,9 @@ fn short_answers_after_silence_open_and_keep_first_frame() {
             for (at, f) in (0..).zip(frames(&pcm)) {
                 let mic = Mic {
                     epoch: boundary.epoch(),
-                    leveled: false,
+                    ..Mic::default()
                 };
-                m.process(&f, mic, &mut [0.0; FRAME]);
+                m.process(&f, mic, &mut [0.0; FRAME], None);
                 port.collect(|frame, pkt| {
                     // The gate opens on the frame the pre-roll goes with.
                     open_at.get_or_insert(at);

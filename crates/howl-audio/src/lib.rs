@@ -250,4 +250,10 @@ impl Mixer {
         self.peak = (self.peak * FALL).max(sum.abs()).max(1.0);
         sum / self.peak
     }
+
+    /// The gain at which the last sum `limit` took played, so a part of
+    /// that sum played at its level times this.
+    pub fn gain(&self) -> f32 {
+        1.0 / self.peak
+    }
 }

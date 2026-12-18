@@ -2,9 +2,12 @@
 //! output.
 
 use crate::FRAME;
+use crate::gate::PRE_ROLL;
 
-/// The lead, a frame, and a frame more for two clocks that drift apart.
-const ROOM: usize = 3 * FRAME;
+/// The lead, a frame, a frame more for two clocks that drift apart, and
+/// the voice gate's pre-roll, which comes at once with the frame that
+/// opens the gate.
+const ROOM: usize = (3 + PRE_ROLL) * FRAME;
 
 /// Decoded frames of the user's own voice, which the output plays as they
 /// come. A frame comes whole once 20 ms of input are in, but the output
@@ -126,12 +129,12 @@ mod tests {
     #[test]
     fn drift_drops_the_oldest_and_a_dry_ring_leads_again() {
         let mut lb = Loopback::new();
-        for n in 0..4 {
+        for n in 0..=ROOM / FRAME {
             lb.push(&[n as f32 + 1.0; FRAME]);
         }
         lb.begin(FRAME);
         assert_eq!(lb.next(), 2.0, "the first frame went");
-        for _ in 1..3 * FRAME {
+        for _ in 1..ROOM {
             lb.next();
         }
         assert_eq!(lb.next(), 0.0, "dry");

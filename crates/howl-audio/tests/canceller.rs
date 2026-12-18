@@ -154,9 +154,9 @@ fn run(far: &[f32], near: &[f32], room: &[(usize, f32)], periods: &[usize]) -> R
         let capture = start.elapsed();
         let mic_at = Mic {
             epoch: boundary.epoch(),
-            leveled: false,
+            ..Mic::default()
         };
-        media.process(&mic[..n], mic_at, &mut out[..n]);
+        media.process(&mic[..n], mic_at, &mut out[..n], None);
         let start = Instant::now();
         let ((), rendered) = counting(|| canceller.render(&out[..n]));
         took.push(capture + start.elapsed());
