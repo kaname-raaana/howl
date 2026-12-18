@@ -50,7 +50,7 @@ fn an_address_alone_joins_an_open_server_and_a_dead_one_says_so() {
     app.press("role:button[加入]").unwrap();
     let place = format!("已连接，大厅 / {}", open.ip());
     until(&mut app, "the open server in view, with the call", |a| {
-        named(a, &place).is_some() && named(a, "离开").is_some()
+        named(a, &place).is_some() && named(a, "离开语音").is_some()
     });
     assert!(app.screen().layout("id:address").unwrap().is_none());
 }

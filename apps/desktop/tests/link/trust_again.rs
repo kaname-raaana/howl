@@ -52,8 +52,8 @@ fn a_changed_key_offers_trust_again_which_joins_the_new_server() {
     // The server at the address joins, and the window shows it.
     let place = format!("已连接，大厅 / {}", addr.ip());
     until(&mut app, "the new server in view, with the call", |a| {
-        named(a, &place).is_some() && named(a, "离开").is_some()
+        named(a, &place).is_some() && named(a, "离开语音").is_some()
     });
-    app.wait_id("role:button[离开]");
+    app.wait_id("role:button[离开语音]");
     assert!(named(&app, "已连接，大厅 / 杭州").is_none());
 }

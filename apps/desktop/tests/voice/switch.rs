@@ -24,7 +24,9 @@ fn the_rail_adds_a_second_server_and_switches_back() {
         Some(crate::support::invite(first)),
     ));
     open_chat(&mut app);
-    until(&mut app, "the first room", |a| named(a, "离开").is_some());
+    until(&mut app, "the first room", |a| {
+        named(a, "离开语音").is_some()
+    });
     // The column's title names the server shown.
     let titled = |a: &nsh_testing::Headless, label: &str| {
         named(a, &format!("{label}，服务器菜单")).is_some()
@@ -70,7 +72,7 @@ fn the_rail_adds_a_second_server_and_switches_back() {
     app.type_text("id:address", &invite.link()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the second room", |a| {
-        titled(a, "上海") && named(a, "离开").is_some() && named(a, "大厅").is_some()
+        titled(a, "上海") && named(a, "离开语音").is_some() && named(a, "大厅").is_some()
     });
     until(&mut app, "the microphone in 上海", mic_here);
     assert!(marked(&app, "上海"));
@@ -94,7 +96,7 @@ fn the_rail_adds_a_second_server_and_switches_back() {
     });
     app.press("id:join").unwrap();
     until(&mut app, "the microphone back in 杭州", |a| {
-        mic_here(a) && named(a, "离开").is_some()
+        mic_here(a) && named(a, "离开语音").is_some()
     });
     until(&mut app, "杭州's draft", |a| {
         a.screen().input_text("id:message").unwrap() == Some("给杭州的话")
@@ -113,6 +115,6 @@ fn the_rail_adds_a_second_server_and_switches_back() {
     app.type_text("id:address", &again.link()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the first room by its name", |a| {
-        titled(a, "杭州") && named(a, "离开").is_some()
+        titled(a, "杭州") && named(a, "离开语音").is_some()
     });
 }

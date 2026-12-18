@@ -839,7 +839,7 @@ fn composer(state: State) -> impl IntoElement {
                     .paste_max_size(files::READ_MAX)
                     .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
                     .disabled(move || !online())
-                    .placeholder(move || strings::write_to(&state.channel_name()))
+                    .placeholder(move || strings::write_to(&state.chat_channel_name()))
                     .label(strings::WRITE)
                     .test_id("message")
                     .flex_1()

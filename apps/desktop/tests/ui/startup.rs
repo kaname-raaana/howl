@@ -25,7 +25,7 @@ fn the_invite_at_start_comes_into_view() {
     let config = crate::support::config(dir, addr, key, Some(crate::support::invite(addr)));
     let mut app = start(config);
     until(&mut app, "上海's room", |a| {
-        a.screen().texts().contains(&"上海") && named(a, "离开").is_some()
+        a.screen().texts().contains(&"上海") && named(a, "离开语音").is_some()
     });
     // Never joined, the saved server goes by its host.
     let saved = saved_addr.ip().to_string();

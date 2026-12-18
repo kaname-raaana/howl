@@ -1,7 +1,7 @@
 //! What every part of the window reads: the core's latest state, what
 //! only the window decides, and the window's frame.
 
-use howl_ui::core::{Core, Member, Server, ServerKey, ShareId, UserId, now_ms};
+use howl_ui::core::{ChannelId, Core, Member, Server, ServerKey, ShareId, UserId, now_ms};
 use howl_ui::drafts::Place;
 use howl_ui::images;
 use howl_ui::inbox::NoteTarget;
@@ -79,6 +79,8 @@ pub struct State {
     /// The preview of this user's share shows big on the stage, not in
     /// their card.
     pub preview_big: Signal<bool>,
+    /// 设置状态文字… asked for the status text's field: 身份 focuses it.
+    pub note_asked: Signal<bool>,
     pub updater: Updater,
 }
 
@@ -192,6 +194,7 @@ impl State {
             my_live: signal(None),
             stats: signal(false),
             preview_big: signal(false),
+            note_asked: signal(false),
             picture_source: signal(None),
             updater: Updater::new(dir),
         }
@@ -245,9 +248,27 @@ impl State {
         untracked(|| self.live.server())
     }
 
-    /// The call is on the server in view: the stage holds the call bar.
+    /// The call is on the server in view: the stage holds no 加入.
     pub fn call_here(&self) -> bool {
         let call = self.live.call().map(|s| s.key);
+        call.is_some() && call == self.live.server().map(|s| s.key)
+    }
+
+    /// The call while this user is in its voice, or on the way to its
+    /// room. Out of voice the server keeps the call, which 加入语音 takes
+    /// back, but no call bar, voice line or voice badge shows it.
+    pub fn voice_call(&self) -> Option<Server> {
+        let call = self.live.call().map(|s| self.live.shown(s))?;
+        call.room
+            .as_ref()
+            .is_none_or(scene::in_voice)
+            .then_some(call)
+    }
+
+    /// The call is on the server in view, with this user in its voice:
+    /// the stage holds the call bar.
+    pub fn voice_here(&self) -> bool {
+        let call = self.voice_call().map(|s| s.key);
         call.is_some() && call == self.live.server().map(|s| s.key)
     }
 
@@ -385,10 +406,32 @@ impl State {
         Place::of(&self.live.server()?)
     }
 
+    /// The channel the stage shows: this user's while in voice; out of it,
+    /// the one whose chat shows, whose voice 加入语音 joins.
+    pub fn stage_channel(&self) -> Option<ChannelId> {
+        let room = self.live.room()?;
+        if scene::in_voice(&room) {
+            scene::destination(&room)
+        } else {
+            scene::viewed(&room)
+        }
+    }
+
+    /// The name of `stage_channel`.
     pub fn channel_name(&self) -> String {
-        self.live
-            .room()
-            .and_then(|r| scene::my_channel(&r).map(str::to_owned))
+        self.name_of(self.stage_channel())
+    }
+
+    /// The name of the channel whose chat shows, where a message goes.
+    pub fn chat_channel_name(&self) -> String {
+        let viewed = self.live.room().and_then(|r| scene::viewed(&r));
+        self.name_of(viewed)
+    }
+
+    fn name_of(&self, channel: Option<ChannelId>) -> String {
+        let room = self.live.room();
+        (room.zip(channel))
+            .and_then(|(r, c)| r.channel(c).map(|c| c.name.clone()))
             .unwrap_or_default()
     }
 

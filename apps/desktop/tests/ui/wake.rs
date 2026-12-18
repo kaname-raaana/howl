@@ -52,7 +52,7 @@ fn a_wake_or_a_new_network_dials_at_once() {
         key,
         Some(invite(addr)),
     ));
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
 
     drop(stop);
     long_wait(&mut app);

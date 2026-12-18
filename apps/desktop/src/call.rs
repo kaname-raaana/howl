@@ -1,5 +1,6 @@
 //! The call bar, floating at the stage's foot while the call is on the
-//! server in view: 麦克风, 声音, 共享屏幕 and 离开, then ⌃, which opens
+//! server in view and this user in its voice: 麦克风, 声音, 共享屏幕 and
+//! 离开语音 (离开 where the server knows no voice apart), then ⌃, which opens
 //! the audio settings. Above it, a strip says what goes wrong: the link
 //! on its way or retrying, with 立即重试; the audio device or the talk
 //! key; a share that failed; and 正在观看 while a watch runs elsewhere.
@@ -97,18 +98,7 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .child(mic_key(state))
                 .child(sound_key(state))
                 .child(live_key(state, s))
-                .child(
-                    key(
-                        || "leave",
-                        || (colors().danger, colors().danger_on),
-                        || strings::LEAVE.get().to_owned(),
-                    )
-                    .tooltip(tip(strings::LEAVE))
-                    .test_id("leave")
-                    .on_press(move || {
-                        core(|c| c.leave(s.with_untracked(|s| s.key)));
-                    }),
-                )
+                .child(leave_key(s))
                 .child(
                     view()
                         .w(px(theme::SPACE_HAIRLINE))
@@ -117,6 +107,35 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 )
                 .child(audio_key(state, audio_open)),
         )
+}
+
+/// 离开语音 where the server knows voice apart from being online: the
+/// link stays for the chat, and the server menu disconnects. Elsewhere,
+/// and on the way to a room, 离开 disconnects.
+fn leave_key(s: ReadSignal<Server>) -> View {
+    let voice = move || scene::can_leave_voice(&s.get());
+    let word = move || {
+        if voice() {
+            strings::LEAVE_VOICE
+        } else {
+            strings::LEAVE
+        }
+    };
+    key(
+        move || if voice() { "hang-up" } else { "leave" },
+        || (colors().danger, colors().danger_on),
+        move || word().get().to_owned(),
+    )
+    .tooltip(tip(move || word().get()))
+    .test_id("leave")
+    .on_press(move || {
+        let (key, voice) = s.with_untracked(|s| (s.key, scene::can_leave_voice(s)));
+        if voice {
+            core(|c| c.leave_voice(key));
+        } else {
+            core(|c| c.leave(key));
+        }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

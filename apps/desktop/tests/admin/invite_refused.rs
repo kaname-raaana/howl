@@ -121,7 +121,7 @@ fn invite_join_refusals_and_removal_copy() {
     app.type_text("id:invite", &member_invite.link()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "joined room and sees admin mark", |a| {
-        named(a, "离开").is_some() && named(a, "阿岚，管理员").is_some()
+        named(a, "离开语音").is_some() && named(a, "阿岚，管理员").is_some()
     });
     assert!(app.screen().texts().contains(&"管理员"));
 
