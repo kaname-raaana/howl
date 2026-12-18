@@ -126,6 +126,7 @@ pub fn import_confirm() -> Confirm {
         description: strings::CONFIRM_IMPORT_DESC,
         action: strings::REPLACE_IDENTITY,
         also: None,
+        destructive: true,
     }
 }
 

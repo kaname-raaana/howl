@@ -234,6 +234,9 @@ pub struct Confirm {
     /// A second button that runs the action and more, such as a ban of
     /// the address too.
     pub also: Option<Word>,
+    /// The action removes or replaces something, so its button shows as
+    /// a danger.
+    pub destructive: bool,
 }
 
 impl Confirm {
@@ -243,6 +246,7 @@ impl Confirm {
             description,
             action,
             also: None,
+            destructive: true,
         }
     }
 }
@@ -507,6 +511,7 @@ fn ban_confirm(name: &str, suffix: Option<&str>) -> Confirm {
         description: strings::CONFIRM_BAN_DESC,
         action: strings::BAN,
         also: Some(strings::BAN_ADDRESS),
+        destructive: true,
     }
 }
 
