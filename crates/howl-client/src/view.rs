@@ -710,12 +710,15 @@ pub enum AdminChange {
     },
     /// Grants the extension `scopes`, within what it asks for, and
     /// enables or disables it; a disabled one keeps its grant and may not
-    /// connect. Sent only to a server with `Room::extensions`. The news
-    /// is `Update::Extensions`.
+    /// connect. `wants` and `name` are what the admin saw it ask for, which
+    /// the server records as decided. Sent only to a server with
+    /// `Room::extensions`. The news is `Update::Extensions`.
     SetExtension {
         id: UserId,
         scopes: Scopes,
         enabled: bool,
+        wants: Scopes,
+        name: String,
     },
     /// Removes the extension and its grant: only a new extension link
     /// lets it register again. Sent as `SetExtension` is.
@@ -1209,6 +1212,8 @@ pub struct Mentioned {
     /// News to this run: it came while this device was online, or in the
     /// summary of a login after the link dropped; not in the first login's.
     pub live: bool,
+    /// An extension's program said it, as the server marked it.
+    pub bot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

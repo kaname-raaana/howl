@@ -143,6 +143,17 @@ pub const MAX_EXTENSIONS: usize = 16;
 /// How long an extension link stays open. It lets one extension register
 /// and is then used up.
 pub const EXTENSION_LINK_TIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// A server lets one extension's key link at most `EXTENSION_LOGINS` times
+/// in any `EXTENSION_LOGIN_WINDOW`, and closes a link beyond that with
+/// `TooOften`. Each link that comes or goes tells every member, and the
+/// pace of reads stays with the key, not the link.
+pub const EXTENSION_LOGINS: usize = 4;
+pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
+/// A server remembers the `say_id` of each extension's last `KEPT_SAYS`
+/// messages while it runs, apart from the chat. A `Say` sent again with
+/// one of them, as on a new link after the last one dropped its answer,
+/// gets the first message's `Done` and stores nothing.
+pub const KEPT_SAYS: usize = 256;
 
 // A held request holds the link's later Pings, so the client can hear no
 // Pong for a window and a ping interval, and must not time out.
@@ -651,7 +662,8 @@ pub struct Wants {
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct ExtensionInfo {
     pub id: UserId,
-    /// The name and avatar of its last link.
+    /// The name it registered with, or the one an admin last approved. It
+    /// shows by this name and says by it.
     pub name: String,
     pub avatar: Option<Hash>,
     pub version: String,
@@ -674,6 +686,9 @@ pub struct ExtensionInfo {
     /// When the grant was last set, or the extension registered, in
     /// milliseconds since the Unix epoch.
     pub at: u64,
+    /// The name its last link brought, when not `name`: it waits for an
+    /// admin's decision.
+    pub new_name: Option<String>,
 }
 
 /// A chat message and the channel it is in.
@@ -923,6 +938,12 @@ pub enum ClientMsg {
         id: UserId,
         scopes: Scopes,
         enabled: bool,
+        /// What the admin saw it ask for: its `wants`, which become
+        /// `decided` within what it asks for now.
+        wants: Scopes,
+        /// The name the admin saw it ask for: its `new_name`, or its
+        /// `name`. It takes that name if it still asks for it.
+        name: String,
     },
     /// Removes an extension and its grant: its key registers again only
     /// with a new link. Admins only; the news is `Extensions`.
@@ -1433,6 +1454,10 @@ pub enum CloseReason {
     /// An admin disabled the extension; it keeps its grant.
     #[wire(since = 3)]
     Disabled,
+    /// The extension's key linked more than `EXTENSION_LOGINS` times in
+    /// one `EXTENSION_LOGIN_WINDOW`; it may try again later.
+    #[wire(since = 3)]
+    TooOften,
 }
 
 /// A name shows as one line of text. Some character in it is a visible
@@ -2002,6 +2027,7 @@ mod tests {
             online: true,
             by: Some(UserId([0xff; 32])),
             at: u64::MAX,
+            new_name: Some("\u{1F600}".repeat(MAX_NAME_CHARS)),
         };
         let list = ServerMsg::Extensions(vec![extension; MAX_EXTENSIONS]);
         assert!(fits_at(&list, EXTENSIONS_REV));

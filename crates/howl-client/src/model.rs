@@ -1757,10 +1757,20 @@ impl Entry {
     /// now, and the members the server last listed who are not.
     fn people(&self) -> Vec<chat::Person<'_>> {
         let online = self.room.iter().flat_map(|r| &r.members);
-        let mut people: Vec<_> = online.map(|m| (m.user.id, m.user.name.as_str())).collect();
+        let mut people: Vec<_> = (online.map(|m| chat::Person {
+            id: m.user.id,
+            name: m.user.name.as_str(),
+            bot: m.user.bot,
+        }))
+        .collect();
         for m in self.lists.list().into_iter().flatten() {
-            if !people.iter().any(|(id, _)| *id == m.id) {
-                people.push((m.id, m.name.as_str()));
+            if !people.iter().any(|p| p.id == m.id) {
+                let name = m.name.as_str();
+                people.push(chat::Person {
+                    id: m.id,
+                    name,
+                    bot: false,
+                });
             }
         }
         people

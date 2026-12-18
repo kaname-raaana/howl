@@ -13,6 +13,7 @@ use howl_proto::{
     Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS, MAX_MEMBERS,
     MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
 };
+use unicode_normalization::UnicodeNormalization;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -50,8 +51,12 @@ impl Invite {
 /// member's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extension {
-    /// The name, avatar, version and wants of its last link.
+    /// The name it registered with, or the one an admin last approved.
     pub name: String,
+    /// The name its last link brought, when not `name`, until an admin
+    /// decides on it.
+    pub new_name: Option<String>,
+    /// The avatar, version and wants of its last link.
     pub avatar: Option<Hash>,
     pub version: String,
     pub wants: Scopes,
@@ -71,6 +76,29 @@ impl Extension {
     pub fn scopes(&self) -> Scopes {
         self.grant & self.wants
     }
+}
+
+/// An admin's decision on an extension, and what they saw it ask for.
+pub struct Decision<'a> {
+    pub scopes: Scopes,
+    pub enabled: bool,
+    pub wants: Scopes,
+    pub name: &'a str,
+}
+
+/// `name` as a reader may take it: compatibility forms, such as full-width
+/// letters, folded to their plain ones, and case folded.
+fn fold(name: &str) -> String {
+    name.nfkc().flat_map(char::to_lowercase).collect()
+}
+
+/// Whether the folded `name` holds `#` and four hex digits, as the suffix
+/// a client shows to tell people of one name apart.
+fn suffix_like(folded: &str) -> bool {
+    let hex = |rest: &str| rest.chars().take(4).filter(char::is_ascii_hexdigit).count() == 4;
+    folded
+        .match_indices('#')
+        .any(|(at, _)| hex(&folded[at + 1..]))
 }
 
 /// A link that registers one extension and is then used up.
@@ -568,13 +596,18 @@ impl Book {
             None if self.extensions.len() >= MAX_EXTENSIONS => return Err(CloseReason::Full),
             None => {}
         }
+        let keeps = self.extensions.get(&id).is_some_and(|e| e.name == name);
+        if !keeps && !self.name_free(id, name) {
+            return Err(CloseReason::BadName);
+        }
         if online_full {
             return Err(CloseReason::Full);
         }
         if !self.extensions.contains_key(&id) {
             self.extension_links.remove(&open.unwrap());
             let extension = Extension {
-                name: String::new(),
+                name: name.to_owned(),
+                new_name: None,
                 avatar: None,
                 version: String::new(),
                 wants: Scopes::NONE,
@@ -589,12 +622,27 @@ impl Book {
         }
         let e = self.extensions.get_mut(&id).unwrap();
         let was = e.clone();
-        e.name = name.to_owned();
+        e.new_name = (e.name != name).then(|| name.to_owned());
         e.avatar = avatar;
         e.version.clone_from(&wants.version);
         e.wants = wants.scopes.known();
         self.changed |= *e != was;
         Ok(())
+    }
+
+    /// Whether the extension `id` may take `name`: it folds to no member's
+    /// name nor any other extension's, approved or asked for, and looks
+    /// like no suffix. So a bot passes for no one, on a client of any
+    /// revision, and a mention meant for someone else never names it.
+    fn name_free(&self, id: UserId, name: &str) -> bool {
+        let folded = fold(name);
+        let same = |other: &str| fold(other) == folded;
+        let others = self.extensions.iter().filter(|(e, _)| **e != id);
+        !suffix_like(&folded)
+            && !self.members.values().any(|m| same(&m.name))
+            && !others
+                .map(|(_, e)| e)
+                .any(|e| same(&e.name) || e.new_name.as_deref().is_some_and(same))
     }
 
     /// A link that registers one extension, open for
@@ -622,28 +670,36 @@ impl Book {
         Ok((token, expires))
     }
 
-    /// An admin grants the extension `id` `scopes` within what it wants,
+    /// An admin grants the extension `id` scopes within what it wants,
     /// and enables or disables it: `Ok(false)` when that is no change.
-    /// Either way the admin decided on all it wants now, so a scope left
-    /// out of the grant asks for nothing until its link wants it anew.
+    /// Either way the admin decided on what they saw it ask for, within
+    /// what it asks for now: a scope left out of the grant asks for nothing
+    /// until its link wants it anew, and a scope it asked for since the
+    /// admin looked asks still. It takes the name the admin saw if its link
+    /// still asks for that one.
     pub fn set_extension(
         &mut self,
         by: UserId,
         id: UserId,
-        scopes: Scopes,
-        enabled: bool,
+        d: Decision,
         now: u64,
     ) -> Result<bool, Denied> {
         self.require_admin(by)?;
         let e = self.extensions.get_mut(&id).ok_or(Denied::NotMember)?;
-        let grant = scopes.known() & e.wants;
+        let decided = d.wants.known() & e.wants;
+        let grant = d.scopes.known() & decided;
+        let renamed = e.new_name.as_deref() == Some(d.name);
         let approved = e.by.is_some();
-        if e.grant == grant && e.enabled == enabled && e.decided == e.wants && approved {
+        let same = e.grant == grant && e.enabled == d.enabled && e.decided == decided;
+        if same && approved && !renamed {
             return Ok(false);
         }
+        if renamed {
+            e.name = e.new_name.take().unwrap();
+        }
         e.grant = grant;
-        e.decided = e.wants;
-        e.enabled = enabled;
+        e.decided = decided;
+        e.enabled = d.enabled;
         e.by = Some(by);
         e.at = now;
         self.changed = true;
@@ -665,6 +721,7 @@ impl Book {
         let scopes = scopes.known();
         let extension = Extension {
             name: name.to_owned(),
+            new_name: None,
             avatar: None,
             version: String::new(),
             wants: scopes,
@@ -693,6 +750,7 @@ impl Book {
                 online: online(*id),
                 by: e.by,
                 at: e.at,
+                new_name: e.new_name.clone(),
             })
             .collect()
     }
@@ -1298,6 +1356,39 @@ mod tests {
         }
     }
 
+    /// An admin's decision on what the extension asks for now.
+    fn decide(
+        book: &mut Book,
+        by: UserId,
+        id: UserId,
+        scopes: Scopes,
+        enabled: bool,
+        now: u64,
+    ) -> Result<bool, Denied> {
+        let e = book.extensions.get(&id);
+        let wants = e.map_or(Scopes::NONE, |e| e.wants);
+        let name = e.map_or(String::new(), |e| {
+            e.new_name.clone().unwrap_or(e.name.clone())
+        });
+        let seen = Decision {
+            scopes,
+            enabled,
+            wants,
+            name: &name,
+        };
+        book.set_extension(by, id, seen, now)
+    }
+
+    fn named(
+        book: &mut Book,
+        id: UserId,
+        name: &str,
+        link: Option<Token>,
+    ) -> Result<(), CloseReason> {
+        let wants = wants(Scopes::ALL);
+        book.admit_extension(id, IP, name, None, link, &wants, NOW, false)
+    }
+
     fn register(
         book: &mut Book,
         id: UserId,
@@ -1356,14 +1447,11 @@ mod tests {
         let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
         let few = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
         register(&mut book, DICE, Some(link), few, NOW).unwrap();
-        assert!(
-            book.set_extension(ANN, DICE, Scopes::ALL, true, NOW + 1)
-                .unwrap()
-        );
+        assert!(decide(&mut book, ANN, DICE, Scopes::ALL, true, NOW + 1).unwrap());
         let e = &book.extensions[&DICE];
         assert_eq!((e.grant, e.by, e.at), (few, Some(ANN), NOW + 1));
         assert!(
-            !book.set_extension(ANN, DICE, few, true, NOW + 2).unwrap(),
+            !decide(&mut book, ANN, DICE, few, true, NOW + 2).unwrap(),
             "no change"
         );
 
@@ -1384,11 +1472,11 @@ mod tests {
         register(&mut book, DICE, None, Scopes(u32::MAX), NOW).unwrap();
         assert_eq!(book.extensions[&DICE].wants, Scopes::ALL, "only known bits");
         assert_eq!(
-            book.set_extension(BOB, DICE, few, true, NOW),
+            decide(&mut book, BOB, DICE, few, true, NOW),
             Err(Denied::NotAdmin)
         );
         assert_eq!(
-            book.set_extension(ANN, BOB, few, true, NOW),
+            decide(&mut book, ANN, BOB, few, true, NOW),
             Err(Denied::NotMember),
             "not an extension"
         );
@@ -1404,8 +1492,7 @@ mod tests {
         let few = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
         register(&mut book, DICE, Some(link), few, NOW).unwrap();
         assert_eq!(book.extensions[&DICE].decided, Scopes::NONE);
-        book.set_extension(ANN, DICE, Scopes::PRESENCE, true, NOW)
-            .unwrap();
+        decide(&mut book, ANN, DICE, Scopes::PRESENCE, true, NOW).unwrap();
         let e = &book.extensions[&DICE];
         assert_eq!((e.grant, e.decided), (Scopes::PRESENCE, few), "narrowed");
 
@@ -1418,11 +1505,11 @@ mod tests {
         assert_eq!((listed[0].wants, listed[0].decided), (Scopes::ALL, few));
 
         // Keeping the grant as it is still decides on the new wants.
-        let kept = book.set_extension(ANN, DICE, Scopes::PRESENCE, true, NOW + 1);
+        let kept = decide(&mut book, ANN, DICE, Scopes::PRESENCE, true, NOW + 1);
         assert_eq!(kept, Ok(true));
         let e = &book.extensions[&DICE];
         assert_eq!((e.grant, e.decided), (Scopes::PRESENCE, Scopes::ALL));
-        let again = book.set_extension(ANN, DICE, Scopes::PRESENCE, true, NOW + 2);
+        let again = decide(&mut book, ANN, DICE, Scopes::PRESENCE, true, NOW + 2);
         assert_eq!(again, Ok(false), "nothing left to decide");
     }
 
@@ -1432,8 +1519,7 @@ mod tests {
         let mut book = book();
         let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
         register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
-        book.set_extension(ANN, DICE, Scopes::ALL, false, NOW)
-            .unwrap();
+        decide(&mut book, ANN, DICE, Scopes::ALL, false, NOW).unwrap();
         let disabled = register(&mut book, DICE, None, Scopes::ALL, NOW);
         assert_eq!(disabled, Err(CloseReason::Disabled));
         book.remove_extension(ANN, DICE).unwrap();
@@ -1450,14 +1536,8 @@ mod tests {
         let mut book = book();
         for n in 0..MAX_EXTENSIONS as u8 {
             let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
-            register(
-                &mut book,
-                UserId([100 + n; 32]),
-                Some(link),
-                Scopes::ALL,
-                NOW,
-            )
-            .unwrap();
+            let name = format!("Dice {n}");
+            named(&mut book, UserId([100 + n; 32]), &name, Some(link)).unwrap();
         }
         let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
         let full = register(&mut book, DICE, Some(link), Scopes::ALL, NOW);
@@ -1470,5 +1550,93 @@ mod tests {
             Err(Denied::TooManyInvites)
         );
         book.extension_link(Some(ANN), NOW + DAY).unwrap();
+    }
+
+    /// An extension's name tells it from every member and every other
+    /// extension, however its case or width differs, and holds nothing a
+    /// client adds to tell people of one name apart.
+    #[test]
+    fn an_extension_takes_no_name_a_reader_could_mistake() {
+        let mut book = book();
+        admit_member(&mut book, BOB, "Bob");
+        let link = |book: &mut Book| Some(book.extension_link(Some(ANN), NOW).unwrap().0);
+        for taken in ["Ann", "bob", "ＢＯＢ", "Dice#3f2a", "D＃３Ｆ２Ａ", "#cafe"] {
+            let l = link(&mut book);
+            assert_eq!(
+                named(&mut book, DICE, taken, l),
+                Err(CloseReason::BadName),
+                "{taken}"
+            );
+        }
+        let l = link(&mut book);
+        named(&mut book, DICE, "Dice", l).unwrap();
+        let l = link(&mut book);
+        let twin = named(&mut book, UserId([8; 32]), "DICE", l);
+        assert_eq!(twin, Err(CloseReason::BadName), "another extension's");
+        assert_eq!(
+            named(&mut book, DICE, "Bob", None),
+            Err(CloseReason::BadName)
+        );
+        named(&mut book, DICE, "Dice #1", None).unwrap();
+    }
+
+    /// A new name waits for an admin: the extension keeps the name it has,
+    /// and takes the new one only when an admin decides on it.
+    #[test]
+    fn a_new_name_waits_for_an_admin() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        named(&mut book, DICE, "Dice", Some(link)).unwrap();
+        named(&mut book, DICE, "Dice 2", None).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!(
+            (e.name.as_str(), e.new_name.as_deref()),
+            ("Dice", Some("Dice 2"))
+        );
+        let listed = &book.list_extensions(|_| false)[0];
+        assert_eq!(
+            (listed.name.as_str(), listed.new_name.as_deref()),
+            ("Dice", Some("Dice 2"))
+        );
+
+        // An admin who saw an older name decides on that, and the new one
+        // still waits.
+        let stale = Decision {
+            scopes: Scopes::NONE,
+            enabled: true,
+            wants: Scopes::ALL,
+            name: "Dice",
+        };
+        book.set_extension(ANN, DICE, stale, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].new_name.as_deref(), Some("Dice 2"));
+        assert_eq!(
+            decide(&mut book, ANN, DICE, Scopes::NONE, true, NOW),
+            Ok(true)
+        );
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.name.as_str(), e.new_name.as_deref()), ("Dice 2", None));
+        named(&mut book, DICE, "Dice 2", None).unwrap();
+        assert_eq!(book.extensions[&DICE].new_name, None, "asks for no change");
+    }
+
+    /// An admin decides on the wants they saw: a scope the extension asked
+    /// for since asks anew, and is not granted.
+    #[test]
+    fn an_admin_decides_on_the_wants_they_saw() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let few = Scopes::PRESENCE;
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        let seen = Decision {
+            scopes: Scopes::ALL,
+            enabled: true,
+            wants: few,
+            name: "Dice",
+        };
+        book.set_extension(ANN, DICE, seen, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.decided), (few, few));
+        let listed = &book.list_extensions(|_| false)[0];
+        assert!(!listed.decided.contains(listed.wants), "still asks");
     }
 }

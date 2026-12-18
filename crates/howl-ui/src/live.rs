@@ -1568,6 +1568,7 @@ mod tests {
                 online: true,
                 by: None,
                 at: 0,
+                new_name: None,
             };
             let told = |extensions| Update::Extensions {
                 server: A,

@@ -952,6 +952,8 @@ ClientMsg = enum
     id: UserId
     scopes: Scopes
     enabled: bool
+    wants: Scopes
+    name: String
   42 RemoveExtension
     0: UserId
 CloseReason = enum
@@ -966,6 +968,7 @@ CloseReason = enum
   8 Banned
   9 Kicked
   10 Disabled
+  11 TooOften
 Codecs = u8 bits
   bit 0 H264
   bit 1 H265
@@ -1045,6 +1048,7 @@ ExtensionInfo = struct
   online: bool
   by: Option<UserId>
   at: u64
+  new_name: Option<String>
 Hash = struct
   0: [u8; 32]
 InviteInfo = struct

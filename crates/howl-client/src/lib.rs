@@ -33,7 +33,8 @@ pub use howl_proto::update::{
     download_verified, fetch_manifest, update_public_key,
 };
 pub use howl_proto::{
-    Codec, DEFAULT_PORT, VERSION, Version, dial_addr, hex, host_of, now_ms, parse_key, valid_name,
+    Codec, DEFAULT_PORT, VERSION, Version, dial_addr, fingerprint, hex, host_of, now_ms, parse_key,
+    valid_name,
 };
 // The device's pictures, which a `DeviceVideo` shows, and on Apple
 // devices, Android and Windows the views that show them.

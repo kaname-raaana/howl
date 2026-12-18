@@ -62,6 +62,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     bounds: Bounds,
     shared: Arc<Shared>,
     bans: watch::Receiver<HashSet<BanTarget>>,
+    paces: extension::Paces,
     mut handshake: Option<crate::HandshakePermit>,
 ) -> Ending {
     let login = async {
@@ -110,7 +111,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 wants,
             };
             let at = (UserId(peer), ip, conn);
-            return extension::serve(link, at, opened, hub, handshake).await;
+            return extension::serve(link, at, opened, hub, paces, handshake).await;
         }
         // Such as a request before the `Open`.
         Err(LinkError::Decode(_) | LinkError::Unknown(_)) => {
@@ -544,6 +545,7 @@ mod tests {
             },
             shared,
             bans,
+            extension::Paces::default(),
             None,
         ));
         let link = howl_proto::connect(client, &Keypair::generate(), key.public())

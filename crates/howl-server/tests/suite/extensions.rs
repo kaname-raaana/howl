@@ -5,9 +5,11 @@ use std::path::Path;
 
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
 use howl_proto::{
-    ChannelId, ClientMsg, CloseReason, Denied, ExtAct, ExtEvent, ExtensionInfo, Keypair, Mention,
-    PublicKey, SayId, Scopes, ServerMsg, Token, User, UserId,
+    ChannelId, ClientMsg, CloseReason, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
+    ExtEvent, ExtensionInfo, HISTORY, Keypair, Mention, PublicKey, RATE_BURST, RATE_WINDOW, SayId,
+    Scopes, ServerMsg, Token, User, UserId,
 };
+use tokio::time::advance;
 
 const LOBBY: ChannelId = ChannelId(1);
 const SIDE: ChannelId = ChannelId(2);
@@ -290,6 +292,8 @@ async fn only_admins_manage_extensions_and_every_member_sees_them() {
                 id: bot.id,
                 scopes: Scopes::ALL,
                 enabled: true,
+                wants: Scopes::ALL,
+                name: String::new(),
             },
             ClientMsg::RemoveExtension(bot.id),
         ] {
@@ -365,6 +369,8 @@ async fn a_disabled_extension_is_refused_and_a_removed_one_needs_a_new_link() {
             id: id(&me),
             scopes: PRESENCE,
             enabled,
+            wants: Scopes::ALL,
+            name: String::new(),
         };
         s.ann.send(set(false)).await;
         assert_eq!(bot.closed().await, CloseReason::Disabled);
@@ -499,6 +505,164 @@ async fn an_older_session_sees_a_bot_as_a_user() {
         // link before this.
         old.send(ClientMsg::Ping).await;
         old.until(&ServerMsg::Pong).await;
+    })
+    .await;
+}
+
+/// Reads up to the answer to a ping, and says whether `id` left meanwhile.
+async fn left_before_pong(session: &mut Session, id: UserId) -> bool {
+    session.send(ClientMsg::Ping).await;
+    let mut left = false;
+    loop {
+        match session.next().await {
+            ServerMsg::Left(gone) if gone == id => left = true,
+            ServerMsg::Pong => return left,
+            _ => {}
+        }
+    }
+}
+
+/// A shown bot replaced by a link of its key that wants no `PRESENCE`
+/// leaves the list for everyone who saw it.
+#[tokio::test(start_paused = true)]
+async fn a_bot_replaced_by_a_link_that_wants_less_leaves_the_list() {
+    held(async {
+        let mut s = setup().await;
+        let (mut bot, me) = s.bot("Dice", Scopes::ALL, PRESENCE).await;
+        let mut bob = s.member("Bob").await;
+        assert!(bob.users.iter().any(|u| u.id == bot.id), "shown");
+        let _second = s.connect(&me, "Dice", None, WRITE).await.unwrap();
+        assert_eq!(bot.closed().await, CloseReason::Replaced);
+        assert!(left_before_pong(&mut bob, bot.id).await, "Bob saw it leave");
+        let cy = s.member("Cy").await;
+        assert!(cy.users.iter().all(|u| u.id != bot.id), "Cy sees no bot");
+    })
+    .await;
+}
+
+/// A bot disabled and stripped of `PRESENCE` by one request leaves the
+/// list for everyone who saw it.
+#[tokio::test(start_paused = true)]
+async fn a_bot_disabled_and_hidden_at_once_leaves_the_list() {
+    held(async {
+        let mut s = setup().await;
+        let (mut bot, _) = s.bot("Dice", Scopes::ALL, PRESENCE | WRITE).await;
+        let mut bob = s.member("Bob").await;
+        assert!(bob.users.iter().any(|u| u.id == bot.id), "shown");
+        s.ann
+            .send(ClientMsg::SetExtension {
+                id: bot.id,
+                scopes: WRITE,
+                enabled: false,
+                wants: Scopes::ALL,
+                name: String::new(),
+            })
+            .await;
+        assert_eq!(bot.closed().await, CloseReason::Disabled);
+        assert!(left_before_pong(&mut bob, bot.id).await, "Bob saw it leave");
+    })
+    .await;
+}
+
+/// A key links at most `EXTENSION_LOGINS` times in any
+/// `EXTENSION_LOGIN_WINDOW`, so linking again and again tells the members
+/// of no more than that.
+#[tokio::test(start_paused = true)]
+async fn a_key_that_links_too_often_waits_for_its_window() {
+    held(async {
+        let mut s = setup().await;
+        let (_bot, me) = s.bot("Dice", Scopes::ALL, PRESENCE).await;
+        for _ in 1..EXTENSION_LOGINS {
+            s.connect(&me, "Dice", None, Scopes::ALL).await.unwrap();
+        }
+        let refused = s.connect(&me, "Dice", None, Scopes::ALL).await.err();
+        assert_eq!(refused, Some(CloseReason::TooOften));
+        advance(EXTENSION_LOGIN_WINDOW).await;
+        s.connect(&me, "Dice", None, Scopes::ALL).await.unwrap();
+    })
+    .await;
+}
+
+/// A `Say` sent again on a new link, as the runner does with one it heard
+/// no answer to, is stored once, however many messages came between.
+#[tokio::test(start_paused = true)]
+async fn a_say_sent_again_on_a_new_link_is_stored_once() {
+    held(async {
+        let mut s = setup().await;
+        let (mut dice, me) = s.bot("Dice", WRITE, WRITE).await;
+        let said = say(1, LOBBY, "4", Vec::new());
+        dice.act(said.clone()).await;
+        let ExtEvent::Done { seq: Some(seq), .. } = dice.answer().await else {
+            panic!("no Done")
+        };
+        for n in 0..=HISTORY {
+            if n % RATE_BURST == 0 {
+                advance(RATE_WINDOW).await;
+            }
+            member_says(&mut s.ann, &format!("{n}"), Vec::new()).await;
+            while !matches!(s.ann.next().await, ServerMsg::Chat { chat, .. } if chat.from == s.ann.id) {}
+        }
+        let mut again = s.connect(&me, "Dice", None, WRITE).await.unwrap();
+        again.act(said).await;
+        let done = ExtEvent::Done {
+            re: 1,
+            seq: Some(seq),
+        };
+        assert_eq!(again.answer().await, done, "the first message's seq");
+        s.ann.send(ClientMsg::Ping).await;
+        let mut from_dice = 0;
+        loop {
+            match s.ann.next().await {
+                ServerMsg::Chat { chat, .. } if chat.from == dice.id => from_dice += 1,
+                ServerMsg::Pong => break,
+                _ => {}
+            }
+        }
+        assert_eq!(from_dice, 0, "no second message");
+    })
+    .await;
+}
+
+/// No extension takes a member's name or a suffix's form. An approved bot
+/// that comes back with a new name shows by the approved one, with the new
+/// one waiting, until an admin decides on it.
+#[tokio::test(start_paused = true)]
+async fn a_bot_takes_no_members_name_and_a_new_name_waits_for_an_admin() {
+    held(async {
+        let mut s = setup().await;
+        for taken in ["ann", "Dice#3f2a"] {
+            let link = s.ann.extension_link().await;
+            let me = Keypair::generate();
+            let refused = s.connect(&me, taken, Some(link), PRESENCE).await;
+            assert_eq!(refused.err(), Some(CloseReason::BadName), "{taken}");
+        }
+        let (_bot, me) = s.bot("Dice", PRESENCE, PRESENCE).await;
+        let mut bob = s.member("Bob").await;
+        let again = s.connect(&me, "Dice 2", None, PRESENCE).await.unwrap();
+        let shown = joined(&mut bob, again.id).await;
+        assert_eq!(shown.name, "Dice", "the approved name");
+        let e = listed(&mut bob, |e| e.new_name.is_some()).await;
+        assert_eq!(
+            (e.name.as_str(), e.new_name.as_deref()),
+            ("Dice", Some("Dice 2"))
+        );
+        s.ann
+            .send(ClientMsg::SetExtension {
+                id: again.id,
+                scopes: PRESENCE,
+                enabled: true,
+                wants: PRESENCE,
+                name: "Dice 2".into(),
+            })
+            .await;
+        loop {
+            if let ServerMsg::Renamed { id, name } = bob.next().await {
+                assert_eq!((id, name.as_str()), (again.id, "Dice 2"));
+                break;
+            }
+        }
+        let e = listed(&mut bob, |e| e.new_name.is_none()).await;
+        assert_eq!(e.name, "Dice 2");
     })
     .await;
 }

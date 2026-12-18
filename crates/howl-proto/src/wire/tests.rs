@@ -526,6 +526,8 @@ fn samples() -> Vec<(String, Sample)> {
             id: id(5),
             scopes: Scopes::CHAT_MENTIONS,
             enabled: false,
+            wants: Scopes::CHAT_MENTIONS | Scopes::CHAT_READ,
+            name: "骰子".into(),
         }),
         Client(C::RemoveExtension(id(5))),
         Server(S::Extensions(vec![ExtensionInfo {
@@ -540,6 +542,7 @@ fn samples() -> Vec<(String, Sample)> {
             online: false,
             by: Some(id(1)),
             at: 1_765_000_000_000,
+            new_name: Some("Dice".into()),
         }])),
         Server(S::ExtensionLink {
             token: Token([2; 16]),
@@ -584,6 +587,7 @@ fn samples() -> Vec<(String, Sample)> {
         Event(ExtEvent::Granted(Scopes::ALL)),
         Event(ExtEvent::Pong),
         Event(ExtEvent::Closed(CloseReason::Disabled)),
+        Event(ExtEvent::Closed(CloseReason::TooOften)),
         Act(ExtAct::Ping),
         Act(ExtAct::Say {
             re: 1,

@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use howl_proto::{
     CloseReason, EXTENSIONS_REV, ExtAct, ExtEvent, IDLE_TIMEOUT, Invite, Keypair, Link, LinkError,
-    MOVE_BURST, MOVE_WINDOW, Open, PING_INTERVAL, RATE_BURST, RATE_WINDOW, SayId, Scopes,
-    ServerInfo, ServerKey, Token, User, UserId, Wants, hex,
+    MOVE_BURST, MOVE_WINDOW, Open, PING_INTERVAL, PublicKey, RATE_BURST, RATE_WINDOW, SayId,
+    Scopes, ServerInfo, ServerKey, Token, User, UserId, Wants, fingerprint, hex,
 };
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -86,11 +86,7 @@ pub async fn run(o: Options) -> Result<Infallible, String> {
             }
         },
     };
-    eprintln!(
-        "howl-bot: {} is extension {}",
-        manifest.name,
-        hex(me.public())
-    );
+    eprintln!("howl-bot: {}", introduce(&manifest.name, me.public()));
     let (lines_tx, mut lines) = mpsc::channel(1);
     let (exits_tx, mut exits) = mpsc::unbounded_channel();
     let now = Instant::now();
@@ -224,7 +220,7 @@ fn next(f: &Failure, name: &str) -> Next {
         Failure::Closed(Replaced) => stop("another runner logged in with this extension's key"),
         Failure::Closed(Banned) => stop("an admin banned this runner's IP address"),
         Failure::Closed(BadName) => Next::Stop(format!("the server refused the name {name:?}")),
-        Failure::Closed(Full | TooSlow | Kicked | BadMessage) => Next::Retry,
+        Failure::Closed(Full | TooSlow | Kicked | BadMessage | TooOften) => Next::Retry,
         Failure::Link(LinkError::Window(window)) => Next::Stop(format!(
             "the server's version and this runner's do not talk: {window:?}"
         )),
@@ -249,6 +245,13 @@ fn describe(f: &Failure) -> String {
         Failure::TooOld(v) => format!("Howl {v}"),
         Failure::Other(why) => why.clone(),
     }
+}
+
+/// Who the runner runs as: the fingerprint, which the server's approval
+/// sheet shows, so an admin can match the two, and the whole key.
+fn introduce(name: &str, key: &PublicKey) -> String {
+    let print = fingerprint(key);
+    format!("{name} is extension {print}; its whole key is {}", hex(key))
 }
 
 /// The wait after `failures` failures in a row.
@@ -386,7 +389,8 @@ impl Runner {
             sent: now,
         });
         // What the last link took and never answered goes again, in
-        // order: the server takes a `Say` once by its `say_id`.
+        // order: the server takes a `Say` once by its `say_id` among the
+        // last `KEPT_SAYS` it stored since it started.
         for p in self.inflight.drain(..).rev() {
             self.outbox.push_front(p);
         }
@@ -651,6 +655,18 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runner names the fingerprint the approval sheet shows.
+    #[test]
+    fn the_runner_names_the_fingerprint_an_admin_sees() {
+        let key = [0x3f; 32];
+        let said = introduce("骰子", &key);
+        assert!(
+            said.starts_with("骰子 is extension 3f3f 3f3f 3f3f 3f3f;"),
+            "{said}"
+        );
+        assert!(said.ends_with(&hex(&key)), "{said}");
+    }
 
     #[test]
     fn restarts_wait_from_one_second_doubling_to_a_minute() {

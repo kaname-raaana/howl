@@ -672,6 +672,8 @@ words! {
     /// Its program asks for more than an admin granted; it runs on the
     /// grant.
     WANTS_NEW_SCOPES: "请求新权限", "Requests new permissions";
+    /// Its program brings a name an admin has not approved.
+    WANTS_NEW_NAME: "请求改名", "Requests a new name";
     EXTENSION_ACTIVE: "已启用", "Active";
     EXTENSION_DISABLED: "已停用", "Disabled";
     // What an extension may do, as an admin grants it.
@@ -682,6 +684,13 @@ words! {
     SCOPE_CHAT_WRITE: "发消息", "Send messages";
     /// On a permission asked for since an admin last approved.
     NEW_REQUEST: "新请求", "New request";
+    /// Before the name an extension's program asks for, which an admin
+    /// approves with its permissions.
+    NEW_NAME: "新名称", "New name";
+    /// Before the short form of an extension's key, which its runner
+    /// prints, so an admin can tell two programs apart.
+    KEY_FINGERPRINT: "密钥指纹", "Key fingerprint";
+    COPY_KEY: "复制完整密钥", "Copy full key";
     APPROVE: "批准", "Approve";
     /// Keeps the extension's permissions and refuses its connection.
     DISABLE: "停用", "Disable";
@@ -789,6 +798,8 @@ macro_rules! formatters {
 formatters! {
     /// A message: who said it, then what.
     said(who: &str => "Ann", what: &str => "hi") => "{who}：{what}", "{who}: {what}";
+    /// A bot's name where no tag can follow it, as in a notification.
+    bot_name(name: &str => "Dice") => "{name}（机器人）", "{name} (Bot)";
     /// The server needs a newer build than this one.
     refused_client_too_old(need: impl std::fmt::Display => "0.3.0") => "需要 Howl {need} 或更新", "Needs Howl {need} or later";
     /// The server is older than any build this one talks to.

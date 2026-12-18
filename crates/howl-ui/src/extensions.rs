@@ -3,7 +3,7 @@
 //! the link 添加扩展 makes. Every member sees each extension and its
 //! grant; only an online admin changes them.
 
-use howl_client::{Denied, Server, ServerKey, Update, UserId};
+use howl_client::{AdminChange, Denied, Server, ServerKey, Update, UserId};
 pub use howl_client::{ExtensionInfo, Scopes};
 
 use crate::language::Word;
@@ -28,6 +28,9 @@ pub enum ExtensionState {
     /// what it asked for then; it runs on the grant until an admin
     /// decides again. A scope an admin left out asks for nothing.
     WantsMore,
+    /// Its program brings a name an admin has not approved; it shows by
+    /// the approved one until an admin decides.
+    WantsName,
     Active,
     /// It keeps its grant, and the server refuses its connection.
     Disabled,
@@ -41,6 +44,8 @@ impl ExtensionState {
             Self::Pending
         } else if !e.decided.contains(e.wants) {
             Self::WantsMore
+        } else if e.new_name.is_some() {
+            Self::WantsName
         } else {
             Self::Active
         }
@@ -50,6 +55,7 @@ impl ExtensionState {
         match self {
             Self::Pending => strings::PENDING_APPROVAL,
             Self::WantsMore => strings::WANTS_NEW_SCOPES,
+            Self::WantsName => strings::WANTS_NEW_NAME,
             Self::Active => strings::EXTENSION_ACTIVE,
             Self::Disabled => strings::EXTENSION_DISABLED,
         }
@@ -57,7 +63,7 @@ impl ExtensionState {
 
     /// An admin has something to decide: its row says so by its icon.
     pub fn asks_admin(self) -> bool {
-        matches!(self, Self::Pending | Self::WantsMore)
+        matches!(self, Self::Pending | Self::WantsMore | Self::WantsName)
     }
 }
 
@@ -114,7 +120,7 @@ pub fn extension_rows(list: &[ExtensionInfo]) -> Vec<ExtensionRow> {
     let mut rows: Vec<_> = list.iter().map(ExtensionRow::of).collect();
     rows.sort_by_cached_key(|r| {
         let rank = match r.state {
-            ExtensionState::Pending | ExtensionState::WantsMore => 0,
+            ExtensionState::Pending | ExtensionState::WantsMore | ExtensionState::WantsName => 0,
             ExtensionState::Active => 1,
             ExtensionState::Disabled => 2,
         };
@@ -197,10 +203,20 @@ impl ExtensionButton {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionSheet {
     pub row: ExtensionRow,
+    /// The name its program brings, which waits for an admin:
+    /// `strings::NEW_NAME`.
+    pub new_name: Option<String>,
+    /// Its key as the runner prints it, so an admin approves the program
+    /// they mean: `strings::KEY_FINGERPRINT`.
+    pub fingerprint: String,
+    /// The whole key in hex, to copy: `strings::COPY_KEY`.
+    pub key: String,
     /// Every scope it asks for or holds, always in the same order.
     pub scopes: Vec<ScopeRow>,
-    /// Where the switches start: its grant, with what an admin has yet to
-    /// decide on switched on.
+    /// Where the switches start. An admin with something to decide sees
+    /// the draft they would approve: the grant with what is undecided
+    /// switched on. Anyone else sees the grant, with what is new marked
+    /// on its `ScopeRow`.
     pub chosen: Scopes,
     /// An online admin turns the switches and has `buttons`; anyone else
     /// reads them.
@@ -213,6 +229,10 @@ pub struct ExtensionSheet {
     pub buttons: Vec<ExtensionButton>,
     grant: Scopes,
     enabled: bool,
+    /// What it asks for as the sheet shows it, which a decision names, so
+    /// the server records what the admin saw.
+    wants: Scopes,
+    asked_name: String,
 }
 
 /// The sheet of the extension `id` in `list` on `server`, while the page
@@ -240,7 +260,7 @@ pub fn extension_sheet(
     let buttons = match row.state {
         _ if !page.add => Vec::new(),
         ExtensionState::Pending => vec![ExtensionButton::Approve, ExtensionButton::Remove],
-        ExtensionState::WantsMore => vec![
+        ExtensionState::WantsMore | ExtensionState::WantsName => vec![
             ExtensionButton::Approve,
             ExtensionButton::Disable,
             ExtensionButton::Remove,
@@ -250,13 +270,21 @@ pub fn extension_sheet(
     };
     Some(ExtensionSheet {
         row,
+        new_name: e.new_name.clone(),
+        fingerprint: howl_client::fingerprint(&e.id.0),
+        key: howl_client::hex(&e.id.0),
         scopes,
-        chosen: if decide { e.grant | undecided } else { e.grant },
+        chosen: match decide && page.add {
+            true => e.grant | undecided,
+            false => e.grant,
+        },
         manage: page.add,
         at_once: page.add && !decide,
         buttons,
         grant: e.grant,
         enabled: e.enabled,
+        wants: e.wants,
+        asked_name: e.new_name.clone().unwrap_or_else(|| e.name.clone()),
     })
 }
 
@@ -267,6 +295,19 @@ impl ExtensionSheet {
             true => chosen | scope,
             false => chosen - scope,
         }
+    }
+
+    /// The switches once the sheet changed from `was`, on which the admin
+    /// switched `draft`. While they wait for 批准, each switch the admin
+    /// turned stays as they turned it, and each other one starts as this
+    /// sheet starts it. A switch that went at once shows the server's
+    /// grant as soon as that changes.
+    pub fn kept(&self, was: &ExtensionSheet, draft: Scopes) -> Scopes {
+        if self.at_once && self.chosen != was.chosen {
+            return self.chosen;
+        }
+        let turned = (draft - was.chosen) | (was.chosen - draft);
+        (self.chosen - turned) | (draft & turned)
     }
 
     /// What the server is asked for `button`, with `chosen` switched on:
@@ -288,6 +329,18 @@ impl ExtensionSheet {
 
     pub fn id(&self) -> UserId {
         self.row.id
+    }
+
+    /// The request that grants `scopes` and enables it or not, on what the
+    /// sheet showed it ask for.
+    pub(crate) fn decision(&self, scopes: Scopes, enabled: bool) -> AdminChange {
+        AdminChange::SetExtension {
+            id: self.row.id,
+            scopes,
+            enabled,
+            wants: self.wants,
+            name: self.asked_name.clone(),
+        }
     }
 }
 
@@ -371,6 +424,7 @@ mod tests {
             online: false,
             by: None,
             at: 0,
+            new_name: None,
         }
     }
 
@@ -583,6 +637,87 @@ mod tests {
 
         let list = [extension(5, "Dice")];
         assert_eq!(extension_sheet(&server(true), &list, UserId([6; 32])), None);
+    }
+
+    /// A member reads the grant itself, with what is new marked apart;
+    /// only an admin's switches start at the draft they would approve.
+    #[test]
+    fn a_member_reads_the_grant_and_an_admin_the_draft() {
+        let sheet = |e: ExtensionInfo, admin| {
+            extension_sheet(&server(admin), std::slice::from_ref(&e), e.id).unwrap()
+        };
+        let pending = sheet(extension(5, "Dice"), false);
+        assert_eq!(pending.chosen, Scopes::NONE, "nothing granted yet");
+        let was = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
+        let more = sheet(asks_more(5, "Dice", Scopes::PRESENCE, was), false);
+        assert_eq!(more.chosen, Scopes::PRESENCE);
+        let new: Vec<_> = (more.scopes.iter()).map(|s| (s.granted, s.new)).collect();
+        assert_eq!(new, [(true, false), (false, false), (false, true)]);
+        let draft = sheet(asks_more(5, "Dice", Scopes::PRESENCE, was), true);
+        assert_eq!(draft.chosen, Scopes::PRESENCE | Scopes::CHAT_WRITE);
+    }
+
+    /// A list that changes under the sheet keeps each switch the admin
+    /// turned; a scope new to the sheet starts as the sheet starts it.
+    #[test]
+    fn a_list_update_keeps_the_switches_the_admin_turned() {
+        let sheet = |e: ExtensionInfo| {
+            extension_sheet(&server(true), std::slice::from_ref(&e), e.id).unwrap()
+        };
+        let before = sheet(extension(5, "Dice"));
+        let draft = ExtensionSheet::toggled(before.chosen, Scopes::CHAT_MENTIONS, false);
+        let after = sheet(ExtensionInfo {
+            wants: WANTS | Scopes::CHAT_READ,
+            ..extension(5, "Dice")
+        });
+        assert_eq!(
+            after.kept(&before, draft),
+            (WANTS | Scopes::CHAT_READ) - Scopes::CHAT_MENTIONS
+        );
+        assert_eq!(after.kept(&before, before.chosen), after.chosen);
+        assert_eq!(before.kept(&before, draft), draft, "no change");
+
+        // A switch that went at once gives way to the grant the server
+        // states.
+        let active = sheet(approved(5, "Dice", WANTS));
+        let off = ExtensionSheet::toggled(WANTS, Scopes::CHAT_WRITE, false);
+        assert_eq!(active.kept(&active, off), off, "until the server answers");
+        let answered = sheet(approved(5, "Dice", Scopes::PRESENCE));
+        assert_eq!(answered.kept(&active, off), Scopes::PRESENCE);
+    }
+
+    /// The sheet shows the key's fingerprint as the runner prints it, and
+    /// the whole key to copy, so an admin approves the program they mean.
+    #[test]
+    fn the_sheet_shows_the_key_the_runner_prints() {
+        let e = extension(5, "Dice");
+        let sheet = extension_sheet(&server(false), std::slice::from_ref(&e), e.id).unwrap();
+        assert_eq!(sheet.fingerprint, "0505 0505 0505 0505");
+        assert_eq!(sheet.fingerprint, howl_client::fingerprint(&e.id.0));
+        assert_eq!(sheet.key, "05".repeat(32));
+    }
+
+    /// A new name waits for an admin as new scopes do, and the sheet
+    /// shows it.
+    #[test]
+    fn a_new_name_waits_on_the_sheet() {
+        let renamed = ExtensionInfo {
+            new_name: Some("Dice 2".into()),
+            ..approved(5, "Dice", WANTS)
+        };
+        assert_eq!(ExtensionState::of(&renamed), ExtensionState::WantsName);
+        assert_eq!(ExtensionState::WantsName.label().get(), "请求改名");
+        let list = std::slice::from_ref(&renamed);
+        let sheet = extension_sheet(&server(true), list, renamed.id).unwrap();
+        assert_eq!(sheet.new_name.as_deref(), Some("Dice 2"));
+        assert_eq!(sheet.row.name, "Dice");
+        use ExtensionButton::{Approve, Disable, Remove};
+        assert_eq!(sheet.buttons, [Approve, Disable, Remove]);
+        let both = ExtensionInfo {
+            decided: Scopes::PRESENCE,
+            ..renamed
+        };
+        assert_eq!(ExtensionState::of(&both), ExtensionState::WantsMore);
     }
 
     #[test]

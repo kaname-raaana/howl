@@ -71,8 +71,9 @@ pub enum ExtAct {
     /// A chat message to any channel, with `CHAT_WRITE`: as a member's
     /// `Say` without a picture or a file, and `valid_say` and
     /// `valid_mentions` must hold, or the server closes the link with
-    /// `BadMessage`. A `say_id` of one of this extension's messages among
-    /// the channel's last `HISTORY` gets that message's `Done` again.
+    /// `BadMessage`. A `say_id` of one of this extension's last
+    /// `KEPT_SAYS` messages since the server started gets that message's
+    /// `Done` again.
     #[wire(since = 3)]
     Say {
         re: u32,

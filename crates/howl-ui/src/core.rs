@@ -977,14 +977,9 @@ mod plan {
         button: ExtensionButton,
         chosen: Scopes,
     ) -> Action {
-        let id = sheet.id();
         let change = match sheet.asks(button, chosen) {
-            Some((scopes, enabled)) => AdminChange::SetExtension {
-                id,
-                scopes,
-                enabled,
-            },
-            None => AdminChange::RemoveExtension(id),
+            Some((scopes, enabled)) => sheet.decision(scopes, enabled),
+            None => AdminChange::RemoveExtension(sheet.id()),
         };
         admin(server, change)
     }
@@ -995,13 +990,7 @@ mod plan {
         chosen: Scopes,
     ) -> Option<Action> {
         let (scopes, enabled) = sheet.switched(chosen)?;
-        let id = sheet.id();
-        let change = AdminChange::SetExtension {
-            id,
-            scopes,
-            enabled,
-        };
-        Some(admin(server, change))
+        Some(admin(server, sheet.decision(scopes, enabled)))
     }
 
     pub fn admin(server: ServerKey, change: AdminChange) -> Action {
@@ -1084,8 +1073,8 @@ mod tests {
     }
 
     /// A button of an extension's sheet asks the server for the grant
-    /// it names, and a switch goes at once only on an approved extension
-    /// with nothing new to decide.
+    /// it names, on what the sheet showed it ask for, and a switch goes at
+    /// once only on an approved extension with nothing new to decide.
     #[test]
     fn an_extension_sheet_asks_for_the_grant_it_shows() {
         use crate::extensions::{ExtensionButton, ExtensionInfo, Scopes, extension_sheet};
@@ -1103,6 +1092,7 @@ mod tests {
             online: false,
             by,
             at: 0,
+            new_name: None,
         };
         let mut admin = server(A, Status::Online, true);
         admin.room.as_mut().unwrap().members[0].admin = true;
@@ -1113,6 +1103,8 @@ mod tests {
                 id,
                 scopes,
                 enabled,
+                wants,
+                name: "Dice".into(),
             },
         };
         let pending = sheet(info(Scopes::NONE, None, true));

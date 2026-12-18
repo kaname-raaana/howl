@@ -199,6 +199,8 @@ async fn a_link_registers_the_bot_a_later_run_needs_none_and_removal_ends_it() {
         id: bot,
         scopes: DICE,
         enabled: true,
+        wants: DICE,
+        name: "骰子".into(),
     };
     admin.send(&approve).await.unwrap();
     until(&mut admin, "the bot shows", bot_joined(bot)).await;

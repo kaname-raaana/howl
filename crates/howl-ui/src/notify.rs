@@ -118,6 +118,7 @@ impl Notifier {
                     *newest = last.id;
                     if on && looking.reads() != Some(*server) {
                         let name = scene::full_name(&last.name, last.suffix.as_deref(), false);
+                        let name = marked(name, last.bot);
                         notes.push(Note {
                             id: id_of(&place),
                             title: strings::call_place(&channel_name(s, &place), &s.label),
@@ -170,12 +171,17 @@ impl Notifier {
                 notes.push(Note {
                     id: id_of(&place),
                     title: strings::call_place(&channel_name(s, &place), &s.label),
-                    body: strings::said(&m.name, &m.text),
+                    body: strings::said(&marked(m.name.clone(), m.bot), &m.text),
                 });
             }
         }
         notes
     }
+}
+
+/// `name`, marked as a bot's if `bot`: a note shows no tag of its own.
+fn marked(name: String, bot: bool) -> String {
+    if bot { strings::bot_name(&name) } else { name }
 }
 
 /// `channel` on `server` is the conversation this user is in, and this
@@ -533,6 +539,7 @@ mod tests {
             text: format!("@m1 {seq}"),
             read,
             live,
+            bot: false,
         };
         let with = |mentions: Vec<Mentioned>| {
             let mut s = server(A, "杭州");
@@ -554,6 +561,35 @@ mod tests {
         };
         assert_eq!(notes(&mut n, std::slice::from_ref(&new), AWAY), [note]);
         assert_eq!(notes(&mut n, &[new], AWAY), [], "the same again");
+    }
+
+    /// A bot's message and a bot's mention say it is a bot: a bot may
+    /// take any name no one holds, and the note shows no other mark.
+    #[test]
+    fn a_bots_message_and_mention_notify_with_its_mark() {
+        let mut n = Notifier::default();
+        let said = Message {
+            bot: true,
+            ..msg(1, 2, true, "4")
+        };
+        let note = &notes(&mut n, &[chat(A, vec![said])], AWAY)[0];
+        assert_eq!(note.body, "m2（机器人）：4");
+        let mention = Mentioned {
+            channel: ChannelId(1),
+            seq: 9,
+            author: UserId([2; 32]),
+            name: "m2".into(),
+            color: howl_client::Color::default(),
+            at_ms: 9,
+            text: "@m1 4".into(),
+            read: false,
+            live: true,
+            bot: true,
+        };
+        let mut s = server(A, "杭州");
+        s.room.as_mut().unwrap().mentions = vec![mention];
+        let note = &notes(&mut n, &[Update::Servers(vec![s])], AWAY)[0];
+        assert_eq!(note.body, "m2（机器人）：@m1 4");
     }
 
     #[test]

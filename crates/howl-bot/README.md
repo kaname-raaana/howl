@@ -15,6 +15,7 @@ Its stderr is its log: the runner copies each line to its own stderr as `plugin:
    `--link 'howl://...'` also works, but other users of the machine can read the link in the process list until the runner ends.
    The bot connects at once with no scopes, so it is not in the online list yet.
 3. An admin approves the scopes it asks for. The plugin gets `granted`.
+   The runner prints the key's fingerprint, such as `3f2a 9c01 77de 0b45`, and the extension's page shows the same one: the admin checks that they match.
 4. Later runs need no link: `howl-bot run <plugin dir>`.
 
 `--state <dir>` holds the extension's key, which is its identity, and its server.
@@ -43,6 +44,8 @@ It works with `run` and `dev`.
 
 - `api`: the plugin API version. This runner supports 1 and refuses to start any other.
 - `name`: the bot's name, at most 32 characters, on one line.
+  The server refuses a name that a member or another extension has, in any case or width, or that holds `#` and four hex digits, as people's suffixes do; the runner then exits.
+  A name changed after an admin approved the bot waits for an admin: until then the bot keeps the approved name.
 - `version`: the plugin's own version, as admins see it.
 - `run`: the program and its arguments. The runner starts it in the plugin directory.
 - `scopes`: what the plugin asks the server for. Admins grant some or all of them.
@@ -134,7 +137,9 @@ A line that is not JSON, or an action of a known `t` that the server would refus
 2. **Hang.** The runner holds at most 256 lines that the plugin has not read. At the next line it kills the plugin and starts it again as after a crash.
    A plugin that closes its stdin and keeps running is killed and started again the same way.
 3. **Flood.** The runner sends at most one action every 100 ms and one `move` every 2.5 s, within what the server reads. It drops no action: it reads the plugin's stdout only as fast as it sends, so a plugin that writes faster waits on its own stdout.
-4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered, and the server stores a `say` once. Events from while the link was down are lost: the next `hello` holds the state.
+4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered. Events from while the link was down are lost: the next `hello` holds the state.
+   The server keeps the `say` ids of the bot's last 256 messages while it runs, so a `say` sent again posts once. A server that restarted meanwhile may post it twice.
+   The server lets one key link at most 4 times a minute and refuses more with `TooOften`. The runner then waits and tries again.
 5. **Disabled.** An admin disabled the extension: the runner tries again every 60 s.
 6. **Removed or unknown key.** The runner exits with a non-zero status and says why. A removed extension registers again only with a new extension link.
    The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the IP address the runner connects from, the server is too old for extensions, or the program in `run` does not exist.
