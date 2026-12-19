@@ -23,7 +23,6 @@ nsh-platform-windows = { version = "0.10.1", default-features = false }
 [dev-dependencies]
 howl-ui = { path = "../../crates/howl-ui", features = ["testing"] }
 howl-client = { path = "../../crates/howl-client", features = ["testing"] }
-howl-proto = { path = "../../crates/howl-proto" }
 howl-server = { path = "../../crates/howl-server", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 nsh-engine = { version = "0.10.1", default-features = false }

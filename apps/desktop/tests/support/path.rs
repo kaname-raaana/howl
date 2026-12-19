@@ -177,7 +177,7 @@ async fn back(up: Arc<UdpSocket>, app_side: Arc<UdpSocket>, to: SocketAddr, bend
         let Ok(n) = up.recv(&mut buf).await else {
             continue;
         };
-        if howl_proto::probe::parse_answer(&buf[..n]).is_some() {
+        if howl_server::testing::is_probe_answer(&buf[..n]) {
             if !bends.cut.load(Ordering::SeqCst) {
                 let _ = app_side.send_to(&buf[..n], to).await;
             }
