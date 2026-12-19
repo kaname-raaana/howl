@@ -4,7 +4,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
-use howl_proto::{ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal};
+use howl_proto::{Codecs, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal};
 use tokio::time::Instant;
 
 use super::fx::Fx;
@@ -49,6 +49,10 @@ pub(super) struct Shares {
     show_stats: bool,
     /// The app is in the background, where a camera share pauses.
     background: bool,
+    /// What this device encodes, learned as its first share began. No
+    /// share goes to a plane before: the plane asks `Video::encodes` on
+    /// the link's task, which a first probe would hold up, voice too.
+    encodes: Option<Codecs>,
 }
 
 struct Shared {
@@ -141,7 +145,24 @@ impl Shares {
             preview: false,
             show_stats: false,
             background: false,
+            encodes: None,
         }
+    }
+
+    /// Whether a share waits to learn what this device encodes.
+    pub(super) fn wants_encodes(&self) -> bool {
+        self.mine.is_some() && self.encodes.is_none()
+    }
+
+    /// What this device encodes. A device that found none ends the share,
+    /// whose server this gives, and learns again as the next begins: the
+    /// hardware may have been busy for a moment.
+    pub(super) fn learned(&mut self, encodes: Codecs) -> Option<ServerKey> {
+        if encodes == Codecs::default() {
+            return self.mine.take().map(|(key, _)| key);
+        }
+        self.encodes = Some(encodes);
+        None
     }
 
     #[cfg(test)]
@@ -527,7 +548,8 @@ impl Shares {
         // waits until the user is back in the one it went out in.
         let here = room.map(RoomState::here);
         let mine = self.mine_on(key);
-        let ready = want == here && mine.is_some_and(|s| Some(s.channel) == here);
+        let ready =
+            self.encodes.is_some() && want == here && mine.is_some_and(|s| Some(s.channel) == here);
         // The system stops the camera of an app in the background.
         let share = mine.map(|s| {
             let camera = matches!(s.source, ShareSource::Camera(_));

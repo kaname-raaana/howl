@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit, Wait};
-use crate::{Boundary, Choice, DeviceError, DeviceEvent, backend};
+use crate::{Boundary, Choice, DeviceError, DeviceEvent, Mic, backend};
 
 /// Whether this target has device code.
 pub const HAS_DEVICES: bool = true;
@@ -20,7 +20,8 @@ pub(crate) const DROP_WAIT: Duration = Duration::from_secs(2);
 /// Microphone and speaker, with the speaker's echo removed from the
 /// microphone: by the platform's voice processing where it has it, else by
 /// a `Canceller` between the microphone and `callback`, which learns from
-/// all that `callback` plays. A Choice without `cancel_echo` removes
+/// all that `callback` plays but the user's own voice in 试音. A Choice
+/// without `cancel_echo` removes
 /// nothing, for headphones. A thread of the Duplex follows the Choice and
 /// reports what it finds as events.
 ///
@@ -108,11 +109,15 @@ impl Duplex {
     ///
     /// `callback` then runs on a real-time audio thread until the Duplex
     /// drops: it gets microphone samples and fills as many speaker samples,
-    /// 48 kHz mono. It also gets the capture boundary's epoch for the
-    /// samples, which `Media::process` takes. The length can change between
-    /// calls. Where a
-    /// `Canceller` runs, the microphone samples come 9 ms late, and less
-    /// than 10 ms more for periods that are not whole 10 ms chunks.
+    /// 48 kHz mono. It also gets the samples' `Mic`, which `Media::process`
+    /// takes: the capture boundary's epoch for them, the unit that
+    /// captured them, and whether the platform levels them. Only VPIO and
+    /// Android's voice processing do, where their automatic gain control
+    /// reads on, or on VPIO where it would not say. Where a `Canceller`
+    /// runs, it gets the buffer that `Media::process` takes as `own`, else
+    /// None. The length can change between calls. Where a `Canceller`
+    /// runs, the microphone samples come 9 ms late, and less than 10 ms
+    /// more for periods that are not whole 10 ms chunks.
     /// Samples it leaves unwritten play as silence. A switch silences it
     /// until the old audio has gone and the new one runs: on macOS about
     /// 1 s between built-in devices, 1.1 to 1.6 s to or from an iPhone's
@@ -152,7 +157,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
     ) -> Result<Self, DeviceError> {
         Self::start(choice, boundary, on_event, callback, backend::start)
     }
@@ -162,7 +167,7 @@ impl Duplex {
         choice: Choice,
         boundary: Boundary,
         on_event: impl FnMut(DeviceEvent) + Send + 'static,
-        callback: impl FnMut(&[f32], u64, &mut [f32]) + Send + 'static,
+        callback: impl FnMut(&[f32], Mic, &mut [f32], Option<&mut [f32]>) + Send + 'static,
         start: impl FnOnce(&Arc<Control>, &Arc<Shared>, Emit) -> Result<B, DeviceError> + Send + 'static,
     ) -> Result<Self, DeviceError> {
         let shared = Arc::new(Shared::new(boundary, callback));
@@ -306,7 +311,7 @@ mod tests {
             Choice::default(),
             Boundary::default(),
             |_| {},
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |_, _, _| Ok(Probe(looks)),
         )
         .unwrap();

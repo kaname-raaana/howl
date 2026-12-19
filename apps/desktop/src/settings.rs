@@ -1,11 +1,11 @@
 //! The settings window: its pages on the left, 通用, 语音, 通知, 外观 and 身份,
 //! and the page shown, under its title, on the right.
 
-use howl_ui::core::{LEVEL_FLOOR, Server, ServerKey, Threshold, VERSION};
+use howl_ui::core::{Hotkey, LEVEL_FLOOR, Server, ServerKey, Threshold, VERSION};
 use howl_ui::feeds::Feed;
 use howl_ui::images::Target;
 use howl_ui::language::{self, Language, Word};
-use howl_ui::live::core;
+use howl_ui::live::{Live, core};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::notify::{self, Permission, permission_line};
 use howl_ui::onboarding::{Layout, Target as GuideTarget};
@@ -14,6 +14,7 @@ use howl_ui::strings;
 use howl_ui::task;
 use howl_ui::theme::{self, colors};
 use howl_ui::theme::{Appearance, Theme};
+use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 use nsh_base::SliderValue;
 use nsh_core::desktop::WindowKind;
@@ -21,7 +22,7 @@ use nsh_core::element::desktop::{
     OpenChange, launch_at_login, quit, restart, set_launch_at_login, window,
 };
 use nsh_core::prelude::*;
-use nsh_core::{AccessibilityValue, Checked};
+use nsh_core::{AccessibilityValue, Checked, LiveRegion};
 
 use crate::controls::{
     Button, Field, Segments, banner, button, section_header, segmented, separator, setting_row,
@@ -110,7 +111,7 @@ pub fn settings(state: State) -> impl IntoElement {
 /// A binding waits only while its row shows: closing the window or
 /// leaving 语音 ends it, so a later press binds nothing unseen.
 fn end_binding(state: State) {
-    if state.live.talk.with_untracked(|t| t.capturing) {
+    if state.live.talk.with_untracked(|t| t.capturing.is_some()) {
         core(|c| c.cancel_binding());
     }
 }
@@ -123,7 +124,7 @@ fn content(state: State, page: Signal<Page>) -> impl IntoElement {
         .flex_row()
         .capture_keys(move || state.key_capture())
         .on_key_down(move |e: &KeyEvent| {
-            let hidden = || state.talk_settings().key.is_some_and(|k| k.keys_hidden);
+            let hidden = || state.talk_settings().keys_hidden();
             if &*e.key == "Escape" && untracked(hidden) {
                 core(|c| c.cancel_binding());
             }
@@ -459,14 +460,11 @@ fn voice(state: State) -> impl IntoElement {
             .map(state.guide.anchor(GuideTarget::Voice)),
         )
         .child(when(
-            move || state.talk_settings().key.is_some(),
-            move || {
-                view()
-                    .child(separator())
-                    .child(setting_row(strings::TALK_KEY, talk_key(state)))
-                    .map(motion::reveal)
-            },
+            move || state.talk_settings().row(Hotkey::Talk).is_some(),
+            move || key_row(state, Hotkey::Talk).map(motion::reveal),
         ))
+        .child(key_row(state, Hotkey::Mute))
+        .child(key_row(state, Hotkey::Deafen))
         .child(dynamic(move || {
             state.talk_settings().problem.map(talk_problem)
         }))
@@ -581,10 +579,37 @@ fn threshold(state: State) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
+                .gap(px(theme::SPACE_6))
                 .px(px(theme::SPACE_8))
                 .pb(px(theme::SPACE_3))
-                .child(bar),
+                .child(bar)
+                .child(dynamic(move || mic_test(state))),
         )
+        .child(dynamic(move || {
+            let why = state.live.voice_settings().mic_test.blocked?;
+            Some(
+                text(why)
+                    .font(theme::FONT_NOTE)
+                    .text_color(move || colors().text_secondary)
+                    .px(px(theme::SPACE_8))
+                    .pb(px(theme::SPACE_3))
+                    .role(AccessibilityRole::Text)
+                    .test_id("mic-test-why"),
+            )
+        }))
+}
+
+/// 试音, which starts or ends with a press, after a question where the
+/// output may play into the room; off, with the line under the meter
+/// saying why, while it cannot start.
+fn mic_test(state: State) -> View {
+    let test = state.live.voice_settings().mic_test;
+    let off = test.blocked.is_some();
+    button(Button::Secondary, test.label)
+        .test_id("mic-test")
+        .disabled(off)
+        .opacity(theme::dimmed(off))
+        .on_press(move || state.live.press_mic_test(crate::volume::ask))
 }
 
 /// A banner's place under a group of rows.
@@ -718,28 +743,54 @@ fn device(input: bool, option: DeviceOption) -> impl IntoElement {
         )
 }
 
+/// A hotkey's row, and under it why its key does not act now.
+fn key_row(state: State, hotkey: Hotkey) -> View {
+    let problem = move || state.talk_settings().row(hotkey)?.problem;
+    view()
+        .child(separator())
+        .child(setting_row(
+            scene::key_label(hotkey),
+            key_control(state, hotkey),
+        ))
+        .child(dynamic(move || {
+            problem().map(|line| note_row(banner(line, true)))
+        }))
+}
+
+/// Names the row's key in test ids.
+fn key_id(hotkey: Hotkey) -> &'static str {
+    match hotkey {
+        Hotkey::Talk => "talk",
+        Hotkey::Mute => "mute",
+        Hotkey::Deafen => "deafen",
+    }
+}
+
 /// 清除 while a key is bound, then the key's button.
-fn talk_key(state: State) -> View {
-    let can_clear = move || state.talk_settings().key.is_some_and(|k| k.can_clear);
+fn key_control(state: State, hotkey: Hotkey) -> View {
+    let can_clear = move || {
+        let shown = state.talk_settings();
+        shown.row(hotkey).is_some_and(|k| k.can_clear)
+    };
     view()
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_5))
         .child(when(can_clear, move || {
-            button(Button::Secondary, strings::CLEAR_TALK_KEY)
-                .test_id("clear-talk-key")
+            button(Button::Secondary, strings::CLEAR_KEY)
+                .test_id(&format!("clear-{}-key", key_id(hotkey)))
                 .on_press(move || {
-                    core(|c| c.clear_talk_key());
+                    core(|c| c.clear_key(hotkey));
                 })
         }))
-        .child(key_button(state))
+        .child(key_button(state, hotkey))
 }
 
-/// Shows the talk key; a press waits for the next key or mouse button,
-/// and a second press, or Esc, stops waiting. It stays while the key
-/// changes, so it keeps the focus.
-fn key_button(state: State) -> View {
-    let key = move || state.talk_settings().key;
+/// Shows the hotkey's key; a press waits for the next key or mouse
+/// button, and a second press, or Esc, stops waiting. It stays while the
+/// key changes, so it keeps the focus.
+fn key_button(state: State, hotkey: Hotkey) -> View {
+    let key = move || state.talk_settings().row(hotkey).cloned();
     let value = move || key().map(|k| k.value).unwrap_or_default();
     let capturing = move || key().is_some_and(|k| k.capturing);
     let off = move || key().is_some_and(|k| !k.can_bind && !k.capturing);
@@ -763,8 +814,8 @@ fn key_button(state: State) -> View {
         })
         .key_feedback()
         .role(AccessibilityRole::Button)
-        .label(strings::TALK_KEY)
-        .test_id("talk-key")
+        .label(scene::key_label(hotkey))
+        .test_id(&format!("{}-key", key_id(hotkey)))
         .accessibility_value(move || {
             Some(AccessibilityValue {
                 text: Some(value().into()),
@@ -781,7 +832,7 @@ fn key_button(state: State) -> View {
                 // The window's capture rule holds only over a view with the
                 // focus: without one, Esc would close the window.
                 at.focus();
-                core(|c| c.bind_talk_key());
+                core(|c| c.bind_key(hotkey));
             }
         })
         .child(
@@ -792,8 +843,8 @@ fn key_button(state: State) -> View {
         )
 }
 
-/// Why the talk key does not talk now. macOS asks for Input Monitoring
-/// only on the user's press of 允许.
+/// Why no key acts now, or why the talk key does not talk. macOS asks for
+/// Input Monitoring only on the user's press: of 允许, or of a key row.
 fn talk_problem(problem: TalkProblem) -> impl IntoElement {
     note_row(banner(problem.line, true)).child(problem.ask.then(|| {
         button(Button::Secondary, strings::ALLOW).on_press(move || {
@@ -986,6 +1037,119 @@ fn identity(state: State) -> impl IntoElement {
                     ))
             },
         ))
+        .child(identity_file(state))
+}
+
+/// 身份文件: 导出身份… and 导入身份…, what one device online means, the
+/// form of the one pressed, and how the last one ended.
+fn identity_file(state: State) -> impl IntoElement {
+    let live = state.live;
+    let (first, second) = (signal(String::new()), signal(String::new()));
+    let open = move |t: fn(&Transfer) -> bool| move || live.transfer.with(t);
+    let exporting = open(|t| matches!(t, Transfer::Export { .. }));
+    let importing = open(|t| matches!(t, Transfer::Import { .. }));
+    let export =
+        move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
+    let import = move || live.import_identity(&first.get_untracked(), crate::volume::ask);
+    view()
+        .child(section_header(strings::IDENTITY_FILE, false))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(theme::SPACE_4))
+                .px(px(theme::SPACE_8))
+                .child(
+                    button(Button::Secondary, strings::EXPORT_IDENTITY).on_press(move || {
+                        batch(|| {
+                            first.set(String::new());
+                            second.set(String::new());
+                            live.start_export();
+                        })
+                    }),
+                )
+                .child(
+                    button(Button::Secondary, strings::IMPORT_IDENTITY).on_press(move || {
+                        first.set(String::new());
+                        live.pick_identity();
+                    }),
+                ),
+        )
+        .child(note_row(note(strings::ONE_DEVICE_ONLINE, false)))
+        .child(when(exporting, move || {
+            view()
+                .child(passphrase_row(strings::PASSPHRASE, first, None))
+                .child(passphrase_row(
+                    strings::PASSPHRASE_AGAIN,
+                    second,
+                    Some(Box::new(export)),
+                ))
+                .child(note_row(note(strings::KEEP_IDENTITY_SAFE, false)))
+                .child(form_keys(live, strings::EXPORT, export))
+        }))
+        .child(when(importing, move || {
+            view()
+                .child(passphrase_row(
+                    strings::PASSPHRASE,
+                    first,
+                    Some(Box::new(import)),
+                ))
+                .child(form_keys(live, strings::IMPORT, import))
+        }))
+        .child(dynamic(move || {
+            let (line, failed) = live.transfer.with(|t| Some((t.line()?, t.failed())))?;
+            Some(note_row(
+                note(line, failed)
+                    .test_id("identity-line")
+                    .accessibility_live_region(|| LiveRegion::Polite),
+            ))
+        }))
+}
+
+/// A field whose text shows as dots, its Enter running `submit`.
+fn passphrase_row(
+    label: Word,
+    typed: Signal<String>,
+    submit: Option<Box<dyn Fn()>>,
+) -> impl IntoElement {
+    setting_row(
+        label,
+        theme::field()
+            .masked(true)
+            .value(move || typed.get())
+            .on_change(move |v: &str| typed.set(v.to_owned()))
+            .on_submit(move |_: &str| {
+                if let Some(submit) = &submit {
+                    submit();
+                }
+            })
+            .label(label)
+            .w(px(theme::FIELD_WIDTH))
+            .field(),
+    )
+}
+
+/// 取消 and the form's own key, `action`, which runs `run`.
+fn form_keys(live: Live, action: Word, run: impl Fn() + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .justify_end()
+        .gap(px(theme::SPACE_4))
+        .px(px(theme::SPACE_8))
+        .pt(px(theme::SPACE_4))
+        .child(button(Button::Secondary, strings::CANCEL).on_press(move || live.cancel_transfer()))
+        .child(button(Button::Primary, action).on_press(run))
+}
+
+fn note(line: impl IntoReactive<SharedString>, failed: bool) -> View {
+    view()
+        .flex_1()
+        .child(text(line).font(theme::FONT_BODY).text_color(move || {
+            if failed {
+                colors().danger
+            } else {
+                colors().text_secondary
+            }
+        }))
 }
 
 /// One server's own picture and name; empty, the server uses the global

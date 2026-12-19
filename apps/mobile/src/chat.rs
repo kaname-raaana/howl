@@ -272,12 +272,12 @@ fn day(name: String) -> impl IntoElement {
         .child(line())
 }
 
-/// What a failed message's menu offers. It can go again only while the
-/// server is online.
-fn failed_menu(server: Option<&Server>) -> Vec<nsh_base::MenuButtonItem> {
+/// What `m`'s menu offers, a failed message. It can go again only as
+/// `scene::can_resend` says.
+fn failed_menu(server: Option<&Server>, m: &Message) -> Vec<nsh_base::MenuButtonItem> {
     vec![
         nsh_base::MenuButtonItem::new("resend", strings::RESEND.get())
-            .disabled(!scene::can_resend(server)),
+            .disabled(!scene::can_resend(server, m)),
         nsh_base::MenuButtonItem::new("discard", strings::DISCARD.get()).destructive(true),
     ]
 }
@@ -290,19 +290,19 @@ fn message(state: State, row: ReadSignal<Row>) -> impl IntoElement {
     when(failed, move || {
         menu_key()
             .relative()
-            .items(move || failed_menu(state.chat_server().as_ref()))
+            .items(move || row.with(|(_, m)| failed_menu(state.chat_server().as_ref(), m)))
             .title(strings::NOT_SENT)
             .accessibility_label(move || Some(spoken().into()))
             .test_id("failed")
             .on_select(move |choice: &SharedString| {
-                let id = row.with_untracked(|(_, m)| m.id);
+                let m = row.with_untracked(|(_, m)| m.clone());
                 match choice.as_ref() {
                     "resend" => {
                         let server = untracked(|| state.chat_server());
-                        state.live.resend(server.as_ref(), id);
+                        state.live.resend(server.as_ref(), &m);
                     }
                     _ => {
-                        core(|c| c.discard(id));
+                        core(|c| c.discard(m.id));
                     }
                 }
             })
@@ -406,7 +406,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                             .child(when(
                                 move || !text().is_empty(),
                                 move || {
-                                    said_text(move || row.with(|(_, m)| scene::mention_runs(m)))
+                                    said_text(move || row.with(|(_, m)| scene::text_runs(m)))
                                         .text_size(px(l.body))
                                         .line_height(px(l.body_line))
                                         .text_color(move || colors().text_body)
@@ -454,10 +454,10 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         )
 }
 
-/// A message's text, each mention bold on its own fill, as
-/// `scene::mention_runs` cuts it.
+/// A message's text, each mention bold on its own fill and each link
+/// underlined, as `scene::text_runs` cuts it.
 fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
-    howl_ui::widgets::mention_spans(
+    howl_ui::widgets::text_spans(
         runs,
         weight(PHONE.semibold),
         PHONE.radius_tag,
@@ -757,7 +757,11 @@ mod tests {
             retry_at_ms: 1000,
             error: Failure::Dropped,
         });
-        for offline in [failed_menu(None), failed_menu(Some(&retrying))] {
+        let mine = howl_ui::fixture::message(1, 1);
+        for offline in [
+            failed_menu(None, &mine),
+            failed_menu(Some(&retrying), &mine),
+        ] {
             assert_eq!(offline.len(), 2);
             assert_eq!(offline[0].id.as_ref(), "resend");
             assert_eq!(offline[0].label.as_ref(), strings::RESEND);
@@ -769,8 +773,13 @@ mod tests {
             assert!(offline[1].destructive);
         }
 
-        let online = failed_menu(Some(&server(Status::Online)));
+        let online = failed_menu(Some(&server(Status::Online)), &mine);
         assert!(!online[0].disabled);
         assert!(online[1].destructive);
+        // The identity this phone used before an import cannot send it.
+        let before_import = howl_ui::fixture::message(2, 7);
+        let theirs = failed_menu(Some(&server(Status::Online)), &before_import);
+        assert!(theirs[0].disabled);
+        assert!(!theirs[1].disabled);
     }
 }

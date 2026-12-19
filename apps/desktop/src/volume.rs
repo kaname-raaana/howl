@@ -102,14 +102,17 @@ fn in_order(mut actions: Vec<PersonAction>) -> Vec<PersonAction> {
     actions
 }
 
-/// A question before a destructive action, as the system's alert; it
-/// resolves to the button the user pressed.
+/// A question before an action, as the system's alert; it resolves to
+/// the button the user pressed.
 pub fn ask(confirm: Confirm) -> impl Future<Output = Answer> + 'static {
     let mut alert = alert_dialog()
         .title(confirm.title)
         .description(confirm.description.get())
-        .cancel(Answer::CANCEL_ID, strings::CANCEL.get())
-        .destructive(Answer::ACTION_ID, confirm.action.get());
+        .cancel(Answer::CANCEL_ID, strings::CANCEL.get());
+    alert = match confirm.destructive {
+        true => alert.destructive(Answer::ACTION_ID, confirm.action.get()),
+        false => alert.action(Answer::ACTION_ID, confirm.action.get()),
+    };
     if let Some(also) = confirm.also {
         alert = alert.destructive(Answer::ALSO_ID, also.get());
     }

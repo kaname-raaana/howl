@@ -241,18 +241,18 @@ fn events_from_an_old_link_change_nothing() {
 fn the_servers_connected_at_the_end_connect_at_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     let b = t.online(B, vec![]);
     t.event(B, b, LinkEvent::Closed(CloseReason::Replaced));
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let status = |t: &mut T, key| t.server(key).status;
     assert_eq!(status(&mut t, A), Status::Connecting { attempt: 0 });
     assert_eq!(status(&mut t, B), Status::Off);
     t.act(Action::Disconnect(A));
     drop(t);
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     assert_eq!(t.server(A).status, Status::Off);
 }
 
@@ -323,14 +323,18 @@ fn an_invite_goes_with_each_dial_until_the_server_lets_the_user_in() {
         channel: None,
     });
     // The next start dials A again, as it was connecting.
-    let mut restarted = Model::new(ME, t.store.load().unwrap(), Cache::empty("/images".into()));
+    let mut restarted = Model::new(
+        ME,
+        t.store.load(ME).unwrap(),
+        Cache::empty("/images".into()),
+    );
     assert_eq!(dial_invite(&restarted.take_out()), Some(Token([5; 16])));
 
     let link = T::dialed(&out, A);
     t.event(A, link, welcome(vec!["Lobby".into()], vec![]));
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     assert_eq!(dial_invite(&t.act(Action::Connect(A))), None);
-    let kept = Store::load(&t.store).unwrap().servers;
+    let kept = Store::load(&t.store, ME).unwrap().servers;
     assert_eq!(kept.iter().find(|s| s.key == A).unwrap().invite, None);
 }
 
@@ -361,7 +365,7 @@ fn pasting_a_link_for_an_online_server_does_not_redial() {
         "{out:?}"
     );
     assert_eq!(t.act(Action::Connect(A)), [], "no redial while online");
-    let kept = |t: &T| Store::load(&t.store).unwrap().servers[0].invite;
+    let kept = |t: &T| Store::load(&t.store, ME).unwrap().servers[0].invite;
     assert_eq!(kept(&t), Some(Token([9; 16])), "no answer yet");
     let admin = |id| ServerMsg::Admin { id, admin: true };
     t.msg(A, link, admin(UserId([2; 32])));
@@ -413,7 +417,7 @@ fn a_token_saved_while_dialing_is_used_in_the_session() {
         out.contains(&Out::Send(A, ClientMsg::Redeem(Token([8; 16])))),
         "{out:?}"
     );
-    let kept = Store::load(&t.store).unwrap().servers;
+    let kept = Store::load(&t.store, ME).unwrap().servers;
     assert_eq!(
         kept.iter().find(|s| s.key == A).unwrap().invite,
         Some(Token([8; 16]))
@@ -527,4 +531,58 @@ fn a_redial_before_its_welcome_leaves_the_old_room_as_it_was() {
     t.msg(A, again, ServerMsg::Left(UserId([2; 32])));
     t.event(A, again, LinkEvent::Rtt(Duration::from_millis(5)));
     assert_eq!(t.room(A), before);
+}
+
+/// Another identity ends each session as a leave does and dials it again
+/// as the new user, who comes back where the old one was. A server that
+/// refused the old user dials too; one the user left stays off.
+#[test]
+fn another_identity_dials_each_server_again_as_it() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    });
+    let b = t.online(B, vec![]);
+    t.event(B, b, LinkEvent::Closed(CloseReason::Replaced));
+    t.m.set_me(OTHER);
+    let out = t.step();
+    assert!(out.contains(&Out::Bye(A)), "{out:?}");
+    let again = T::dialed(&out, A);
+    assert_ne!(again, link);
+    T::dialed(&out, B);
+    assert_eq!(t.settings().me, OTHER);
+    assert!(t.server(A).room.is_none(), "the old user's room is gone");
+    assert_eq!(t.server(A).color, None, "the old user's color there");
+
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+    } = welcome(vec!["Lobby".into(), "Side".into()], vec![user(2, 1)])
+    else {
+        unreachable!()
+    };
+    users.last_mut().unwrap().id = OTHER;
+    let out = t.event(
+        A,
+        again,
+        LinkEvent::Welcome {
+            users,
+            server,
+            version,
+        },
+    );
+    assert!(
+        out.contains(&Out::Send(A, ClientMsg::Move(SIDE))),
+        "{out:?}"
+    );
+    assert_eq!(t.room(A).me, OTHER);
+
+    t.act(Action::Disconnect(B));
+    t.m.set_me(ME);
+    let out = t.step();
+    assert!(!out.iter().any(|o| matches!(o, Out::Dial { server: B, .. })));
+    T::dialed(&out, A);
 }

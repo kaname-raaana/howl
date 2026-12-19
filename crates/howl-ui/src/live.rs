@@ -37,6 +37,7 @@ use crate::scene::{self, Answer, Confirm, Mark, PersonAction, Phase, VoiceSettin
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
 use crate::task::{outlive, owned};
 use crate::theme;
+use crate::transfer::Transfer;
 use crate::{stats, strings};
 
 thread_local! {
@@ -217,6 +218,35 @@ pub trait Shell: Copy + 'static {
         let opening = open_path(path);
         async move { opening.await.is_ok() }
     }
+
+    /// Lets the user keep `path`, a file Howl made, where they choose:
+    /// the desktop's save dialog, which offers the file's name, then a
+    /// copy there. A phone shows the share sheet instead. After
+    /// `Kept::Shared` the app the user chose still reads `path`.
+    fn keep_file(self, path: PathBuf) -> impl Future<Output = Kept> + 'static {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let asking = pick_save_path(SaveDialog::new().file_name(name.unwrap_or_default()));
+        async move {
+            match asking.await {
+                Ok(Some(to)) if std::fs::copy(&path, &to).is_ok() => Kept::Kept,
+                Ok(None) => Kept::Cancelled,
+                _ => Kept::Failed,
+            }
+        }
+    }
+}
+
+/// How `Shell::keep_file` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// The file is where the user chose: copied there, or the app it went
+    /// to finished with it.
+    Kept,
+    /// The user chose an app, which reads the file after this answer and
+    /// may not keep it. Android tells no more.
+    Shared,
+    Cancelled,
+    Failed,
 }
 
 #[derive(Clone, Copy)]
@@ -260,13 +290,10 @@ pub struct Live {
     /// False until the core first lists its servers, so a returning user
     /// never sees the first launch flash by.
     pub loaded: Signal<bool>,
-    /// Whether this device encodes H.264; `None` until `Event::Device`,
-    /// which sets `shares` too.
-    pub encodes: Signal<Option<bool>>,
     /// This device shows a watched share; false until `Event::Device`.
     pub decodes: Signal<bool>,
-    /// What this device may share; nothing until `Event::Device`.
-    pub shares: Signal<CanShare>,
+    /// What this device may share; `None` until `Event::Device`.
+    pub shares: Signal<Option<CanShare>>,
     /// The most pictures a second this device's shares send; 60 until
     /// `Event::Device`.
     pub most_fps: Signal<u32>,
@@ -289,6 +316,8 @@ pub struct Live {
     pub chat_problem: Signal<Option<(ChatProblem, u64)>>,
     /// The files the user asked to save or open, until they are here.
     handing: Signal<Vec<Handing>>,
+    /// Where 导出身份 or 导入身份 stands.
+    pub transfer: Signal<Transfer>,
     /// The views that show each `Feed`.
     feeds: Feeds,
 }
@@ -326,9 +355,8 @@ impl Default for Live {
             invites: signal(HashMap::new()),
             now: signal(now_ms()),
             loaded: signal(false),
-            encodes: signal(None),
             decodes: signal(false),
-            shares: signal(CanShare::default()),
+            shares: signal(None),
             most_fps: signal(ShareFps::F60.fps()),
             stats: signal(HashMap::new()),
             pick_problem: signal(None),
@@ -337,6 +365,7 @@ impl Default for Live {
             viewing: signal(None),
             chat_problem: signal(None),
             handing: signal(Vec::new()),
+            transfer: signal(Transfer::default()),
             feeds: Feeds::new(),
         }
     }
@@ -452,9 +481,8 @@ pub fn start(
                 }
                 Event::Device(device) => {
                     batch(|| {
-                        live.encodes.set(Some(device.encodes));
                         live.decodes.set(device.decodes);
-                        live.shares.set(device.shares);
+                        live.shares.set(Some(device.shares));
                         live.most_fps.set(device.most_fps);
                     });
                     continue;
@@ -682,8 +710,8 @@ impl Live {
 
     /// Sends a failed message of the chat of `server` again; the line
     /// says why it stays failed, as for a new message.
-    pub fn resend(self, server: Option<&Server>, id: i64) {
-        let Some(sent) = core(|c| c.resend(server, id)).flatten() else {
+    pub fn resend(self, server: Option<&Server>, m: &Message) {
+        let Some(sent) = core(|c| c.resend(server, m)).flatten() else {
             return;
         };
         outlive(async move {
@@ -1219,7 +1247,7 @@ impl Live {
     /// What the share button of the room page in view offers.
     pub fn phone_choices(&self) -> Vec<PhoneShare> {
         let (page, call) = (self.server().map(|s| s.key), self.call());
-        let shares = self.shares.get();
+        let shares = self.shares.get().unwrap_or_default();
         (self.servers).with(|all| share::phone_choices(all, page, call.as_ref(), shares))
     }
 
@@ -1353,7 +1381,7 @@ impl Live {
     /// What this device may share, as the core says; `None` until
     /// `Event::Device`.
     pub fn can_share(&self) -> Option<CanShare> {
-        self.encodes.get().map(|_| self.shares.get())
+        self.shares.get()
     }
 
     /// Whether this device can start a share: `share::starts`; `None`
@@ -1365,7 +1393,7 @@ impl Live {
     /// Whether 共享声音 shows for a share of `source`, or with none for
     /// the next share: see `share::offers_share_sound`.
     pub fn offers_share_sound(&self, source: Option<&ShareSource>) -> bool {
-        share::offers_share_sound(self.shares.get(), source)
+        share::offers_share_sound(self.shares.get().unwrap_or_default(), source)
     }
 
     /// The core decodes this user's share for its preview: until then
@@ -1385,6 +1413,27 @@ impl Live {
     pub fn voice_settings(&self) -> VoiceSettings {
         self.audio
             .with(|a| self.settings.with(|s| scene::voice_settings(a, s.as_ref())))
+    }
+
+    /// A press of 试音: it ends a test that runs, else starts one, where
+    /// `MicTestButton::ask` says so only once the user confirmed
+    /// `scene::mic_test_confirm`, which `ask` shows. The user's word is
+    /// for this start alone.
+    pub fn press_mic_test<F>(self, ask: impl FnOnce(Confirm) -> F)
+    where
+        F: Future<Output = Answer> + 'static,
+    {
+        let test = untracked(move || self.voice_settings().mic_test);
+        let start = || {
+            core(|c| c.set_mic_test(true));
+        };
+        match (test.running, test.ask) {
+            (true, _) => {
+                core(|c| c.set_mic_test(false));
+            }
+            (false, false) => start(),
+            (false, true) => confirmed(scene::mic_test_confirm(), ask, start),
+        }
     }
 }
 

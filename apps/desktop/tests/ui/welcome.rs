@@ -4,11 +4,12 @@ use crate::support::drive::{Driver, engine, named, place, start, until};
 use crate::support::server;
 use howl_desktop::Invite;
 use howl_ui::core::{AudioDevice, AudioEvent, DeviceName, Media};
-use nsh_core::Checked;
 use nsh_core::platform::Os;
 use nsh_core::prelude::{Bounds, Points, px, size};
 use nsh_core::time::Clock;
+use nsh_core::{Checked, MountItem};
 use nsh_testing::Headless;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// The guide points to `selector`, and its buttons leave every control
@@ -302,6 +303,53 @@ fn first_launch_skip_keeps_the_draft_and_does_not_repeat() {
     assert_eq!(back.count("id:guide-cursor"), 0);
 }
 
+/// The spotlight's hole glides to the next target for 365 ms, or jumps
+/// with reduced motion. The cursor keeps its own move, never the hole's.
+#[test]
+fn the_spotlight_glides_to_the_next_target_and_the_cursor_moves_on_its_own() {
+    for reduce_motion in [false, true] {
+        let dirs = tempfile::tempdir().unwrap();
+        let mut config = engine(
+            Os::MacOs,
+            crate::support::first_launch(dirs.path().join("me")),
+        );
+        config.environment.reduce_motion = reduce_motion;
+        let mut app = Driver::launch(config);
+        app.wait_id("id:guide-cursor");
+        app.type_text("id:name", "林舟").unwrap();
+        app.wait_id("id:guide-next");
+        let screen = app.screen();
+        let hole = screen.id("id:guide-hole").unwrap();
+        let cursor = screen.id("id:guide-cursor").unwrap();
+        // Each frame the hole and the cursor take, with how long it moves.
+        let moves = Arc::new(Mutex::new(Vec::new()));
+        let seen = moves.clone();
+        app.observe(move |_, batch| {
+            let mut run_ms = 0.0;
+            for item in &batch.items {
+                match item {
+                    MountItem::LayoutAnimation(a) => {
+                        run_ms = a.update.map_or(0.0, |t| t.run_ms());
+                    }
+                    MountItem::Frame { id, .. } if [hole, cursor].contains(id) => {
+                        seen.lock().unwrap().push((*id, run_ms));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        app.press("id:guide-next").unwrap();
+        points_to(&app, "id:paste");
+        let moves = moves.lock().unwrap();
+        let glide = if reduce_motion { 0.0 } else { 365.0 };
+        assert!(moves.contains(&(hole, glide)), "{moves:?}");
+        assert!(
+            moves.iter().all(|&(id, ms)| id != cursor || ms == 0.0),
+            "{moves:?}"
+        );
+    }
+}
+
 /// One microphone and seven outputs, as a PC with a few headsets and
 /// screens lists them, so 语音 shows rows below its talk choice.
 struct Devices(Option<AudioEvent>);
@@ -312,6 +360,7 @@ impl Devices {
             uid,
             name: DeviceName::Given(name),
             default,
+            playback: howl_ui::core::AudioPlayback::Unknown,
         };
         Self(Some(AudioEvent::Devices {
             inputs: vec![device("mic".into(), "麦克风".into(), true)],

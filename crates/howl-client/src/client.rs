@@ -5,20 +5,21 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use howl_audio::Choice;
-use howl_audio::trigger::{Access, Busy, Listener, Report, Trigger};
-use howl_proto::{Keypair, UserId, load_or_create_keypair};
+use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
+use howl_proto::{Keypair, UserId, load_or_create_keypair, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at};
 
 use crate::blobs::Blobs;
 use crate::cache::{self, Cache, FileDone, IMAGES_DIR};
+use crate::identity::{IdentityError, Imported, Opened, passphrase_bytes, passphrase_fits};
 use crate::link::{BYE_WAIT, Dial, FromLink, Handle, probe};
 use crate::model::{Answer, LinkEvent, Model, Out};
 use crate::platform::keep_private;
@@ -81,6 +82,9 @@ pub trait Media: Send + 'static {
     /// While on, the microphone is rated for `level` also while muted;
     /// it sends nothing more.
     fn set_metering(&mut self, _on: bool) {}
+    /// 试音: while on, the output plays the microphone as it would go out,
+    /// muted too, and sends nothing more.
+    fn set_loopback(&mut self, _on: bool) {}
     /// The microphone as a meter shows it now; the floor while no device
     /// runs.
     fn level(&mut self) -> MicLevel {
@@ -120,7 +124,7 @@ pub trait Media: Send + 'static {
     fn close_device(&mut self) {}
     /// Refreshes available device lists without opening a duplex device.
     fn refresh_devices(&mut self) {}
-    /// Starts the talk key's listener, which reports to `sink` from any
+    /// Starts the hotkeys' listener, which reports to `sink` from any
     /// thread. The default sees no keys at all.
     fn listen(&mut self, mut sink: KeySink) -> Result<Box<dyn TalkKeys>, Busy> {
         sink(Report::Access(Access::Unsupported));
@@ -128,19 +132,19 @@ pub trait Media: Send + 'static {
     }
 }
 
-/// Takes a talk key listener's reports; it never blocks.
+/// Takes a hotkey listener's reports; it never blocks.
 pub type KeySink = Box<dyn FnMut(Report) + Send>;
 
-/// What the loop tells the talk key's listener. Dropping it stops it.
+/// What the loop tells the hotkeys' listener. Dropping it stops it.
 pub trait TalkKeys: Send {
-    fn bind(&self, trigger: Option<Trigger>);
+    fn bind(&self, bindings: Bindings);
     fn capture(&self, request: Option<u64>);
     fn request_access(&self);
 }
 
 impl TalkKeys for Listener {
-    fn bind(&self, trigger: Option<Trigger>) {
-        Listener::bind(self, trigger);
+    fn bind(&self, bindings: Bindings) {
+        Listener::bind(self, bindings);
     }
 
     fn capture(&self, request: Option<u64>) {
@@ -155,7 +159,7 @@ impl TalkKeys for Listener {
 struct NoKeys;
 
 impl TalkKeys for NoKeys {
-    fn bind(&self, _: Option<Trigger>) {}
+    fn bind(&self, _: Bindings) {}
     fn capture(&self, _: Option<u64>) {}
     fn request_access(&self) {}
 }
@@ -184,6 +188,19 @@ enum Request {
         kept: oneshot::Sender<Sent>,
     },
     Cue(Cue),
+    ExportIdentity {
+        passphrase: Vec<u8>,
+        sealed: oneshot::Sender<Vec<u8>>,
+    },
+    OpenIdentity {
+        file: Vec<u8>,
+        passphrase: Vec<u8>,
+        opened: oneshot::Sender<Result<Opened, IdentityError>>,
+    },
+    UseIdentity {
+        opened: Opened,
+        done: oneshot::Sender<Result<Imported, IdentityError>>,
+    },
 }
 
 /// Plays cues on the client's media from any thread; it never blocks. A
@@ -221,6 +238,7 @@ impl Client {
         sink: impl Fn(Vec<Update>) + Send + 'static,
     ) -> io::Result<Self> {
         let me = identity(dir)?;
+        let user = UserId(*me.public());
         let lock = std::fs::File::create(dir.join(LOCK_FILE))?;
         lock.try_lock().map_err(|_| {
             io::Error::new(
@@ -228,10 +246,10 @@ impl Client {
                 format!("another Howl client uses {}", dir.display()),
             )
         })?;
-        let store = Store::open(&dir.join(STORE_FILE))?;
-        let kept = store.load().map_err(io::Error::other)?;
+        let store = Store::open(&dir.join(STORE_FILE), user)?;
+        let kept = store.load(user).map_err(io::Error::other)?;
         let cache = Cache::open(&dir.join(IMAGES_DIR))?;
-        let mut model = Model::new(UserId(*me.public()), kept, cache);
+        let mut model = Model::new(user, kept, cache);
         model.set_output_carries_mic(media.output_carries_mic());
         model.set_outputs_without_input(media.outputs_without_input());
         let (to_store, batches) = std::sync::mpsc::channel::<Vec<Write>>();
@@ -249,10 +267,16 @@ impl Client {
             })
         };
         let (stop, stopped) = oneshot::channel();
+        let key = dir.join(IDENTITY_FILE);
         let thread = thread::Builder::new()
             .name("howl-client".into())
             .spawn(move || {
-                let parts = Parts { me, media, video };
+                let parts = Parts {
+                    me,
+                    key,
+                    media,
+                    video,
+                };
                 runtime.block_on(run(model, parts, rx, stopped, to_store, sink));
                 // A link may still be resolving its address on a blocking
                 // thread, which nothing can cancel.
@@ -331,6 +355,58 @@ impl Client {
     /// Plays cues from where the front end watches the state.
     pub fn chime(&self) -> Chime {
         Chime(self.actions.clone())
+    }
+
+    /// This user's key as an identity file, sealed with `passphrase`. The
+    /// seal takes one slow key derivation, about 0.1 s on a desktop and a
+    /// few times that on a phone, on a blocking thread. Never blocks.
+    pub fn export_identity(
+        &self,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Vec<u8>, IdentityError>> + Send + use<> {
+        let (sealed, answer) = oneshot::channel();
+        let fits = passphrase_fits(passphrase);
+        if fits {
+            let passphrase = passphrase_bytes(passphrase);
+            let _ = (self.actions).send(Request::ExportIdentity { passphrase, sealed });
+        }
+        async move {
+            match fits {
+                true => answer.await.map_err(|_| IdentityError::Stopped),
+                false => Err(IdentityError::TooShort),
+            }
+        }
+    }
+
+    /// Opens identity file `file` with `passphrase`, as `export_identity`
+    /// seals it, and says whether it is this user already. Nothing changes
+    /// until `use_identity`. Never blocks.
+    pub fn open_identity(
+        &self,
+        file: Vec<u8>,
+        passphrase: &str,
+    ) -> impl Future<Output = Result<Opened, IdentityError>> + Send + use<> {
+        let (opened, answer) = oneshot::channel();
+        let passphrase = passphrase_bytes(passphrase);
+        let _ = (self.actions).send(Request::OpenIdentity {
+            file,
+            passphrase,
+            opened,
+        });
+        async move { answer.await.unwrap_or(Err(IdentityError::Stopped)) }
+    }
+
+    /// Makes this device the user of `opened`: its key replaces the one
+    /// on disk, then every server that was not off connects again as that
+    /// user. Another device online as them is signed out. The same user
+    /// changes nothing. Never blocks.
+    pub fn use_identity(
+        &self,
+        opened: Opened,
+    ) -> impl Future<Output = Result<Imported, IdentityError>> + Send + use<> {
+        let (done, answer) = oneshot::channel();
+        let _ = (self.actions).send(Request::UseIdentity { opened, done });
+        async move { answer.await.unwrap_or(Err(IdentityError::Stopped)) }
     }
 }
 
@@ -418,9 +494,30 @@ pub(crate) fn identity(dir: &Path) -> io::Result<Keypair> {
     Ok(me)
 }
 
+/// Puts `pair` in place of `me`, on disk first: a key that could not be
+/// written is not used, so the next start is the same user. The write is
+/// 32 bytes and two syncs on the loop's thread, which only delays a voice
+/// that the reconnect ends anyway.
+fn use_identity(
+    model: &mut Model,
+    me: &mut Keypair,
+    key: &Path,
+    pair: Keypair,
+) -> Result<Imported, IdentityError> {
+    if pair.public() == me.public() {
+        return Ok(Imported::Same);
+    }
+    replace_keypair(key, &pair).map_err(|_| IdentityError::NotWritten)?;
+    model.set_me(UserId(*pair.public()));
+    *me = pair;
+    Ok(Imported::Replaced)
+}
+
 /// The devices and identity the loop runs with.
 struct Parts {
     me: Keypair,
+    /// Where `me` is kept.
+    key: PathBuf,
     media: Box<dyn Media>,
     video: Arc<dyn Video>,
 }
@@ -434,7 +531,8 @@ async fn run(
     sink: impl Fn(Vec<Update>),
 ) {
     let Parts {
-        me,
+        mut me,
+        key,
         mut media,
         video,
     } = parts;
@@ -466,6 +564,9 @@ async fn run(
     // system ended, each with the goal the device held it for.
     let mut held = None;
     let (stopped_tx, mut stopped_rx) = mpsc::unbounded_channel::<(ShareSource, ShareProblem)>();
+    // What the device encodes, while a share waits to learn it.
+    let mut learning = false;
+    let (learned_tx, mut learned_rx) = mpsc::unbounded_channel();
     loop {
         // What the media captured so far was said to people the user is
         // leaving, so reset the capture boundary before sending to the new
@@ -485,6 +586,13 @@ async fn run(
                 }
             });
             video.hold(held.as_ref(), stopped);
+        }
+        if model.wants_encodes() && !learning {
+            learning = true;
+            let (video, learned) = (video.clone(), learned_tx.clone());
+            // The first may start an encoder of each codec, some 200 ms,
+            // which this task would spend from the voice it collects.
+            spawn_blocking(move || learned.send(video.encodes()));
         }
         for out in model.take_out() {
             match out {
@@ -569,6 +677,7 @@ async fn run(
                 Out::Denoise(on) => media.set_denoise(on),
                 Out::Threshold(threshold) => media.set_threshold(threshold),
                 Out::Meter(on) => media.set_metering(on),
+                Out::Loopback(on) => media.set_loopback(on),
                 Out::Bitrate(bitrate) => media.set_bitrate(bitrate),
                 Out::Devices(choice) => media.choose(&choice),
                 Out::CloseDevice => media.close_device(),
@@ -588,9 +697,9 @@ async fn run(
                         }
                     }
                 }
-                Out::Bind(key) => {
+                Out::Bind(bindings) => {
                     if let Some(listener) = &listener {
-                        listener.bind(key);
+                        listener.bind(bindings);
                     }
                 }
                 Out::Capture(request) => {
@@ -625,7 +734,10 @@ async fn run(
             biased;
             _ = &mut stop => break,
             request = actions.recv() => match request {
-                Some(request) => take(&mut model, &mut *media, request, &mut answers),
+                Some(request) => {
+                    let me = (&mut me, key.as_path());
+                    take(&mut model, &mut *media, me, request, &mut answers);
+                }
                 None => break,
             },
             Some(report) = keys.recv() => model.on_key(report),
@@ -639,6 +751,10 @@ async fn run(
             Some((request, found)) = probed_rx.recv() => model.probed(request, found),
             Some((source, problem)) = stopped_rx.recv() => {
                 model.hold_stopped(&source, problem, Instant::now());
+            }
+            Some(encodes) = learned_rx.recv() => {
+                learning = false;
+                model.learned_encodes(encodes, Instant::now());
             }
             Some((server, link, from)) = from_links.recv() => match from {
                 FromLink::Event(event) => model.on_link(server, link, *event, Instant::now()),
@@ -683,7 +799,13 @@ async fn run(
     // Kept for the next start, but no link carries them out and no sink
     // hears of them.
     while let Ok(request) = actions.try_recv() {
-        take(&mut model, &mut *media, request, &mut answers);
+        take(
+            &mut model,
+            &mut *media,
+            (&mut me, &key),
+            request,
+            &mut answers,
+        );
     }
     let _ = to_store.send(model.take_writes());
     // A held capture, such as Android's screen recording, would outlive
@@ -700,10 +822,33 @@ async fn run(
 fn take(
     model: &mut Model,
     media: &mut dyn Media,
+    (me, key): (&mut Keypair, &Path),
     request: Request,
     answers: &mut HashMap<u64, oneshot::Sender<Sent>>,
 ) {
     match request {
+        Request::ExportIdentity { passphrase, sealed } => {
+            let me = me.clone();
+            spawn_blocking(move || sealed.send(me.export(&passphrase)));
+        }
+        Request::OpenIdentity {
+            file,
+            passphrase,
+            opened,
+        } => {
+            let mine = *me.public();
+            spawn_blocking(move || {
+                let pair = Keypair::import(&file, &passphrase);
+                let pair = pair.map_err(IdentityError::from);
+                opened.send(pair.map(|pair| Opened {
+                    same: *pair.public() == mine,
+                    pair,
+                }))
+            });
+        }
+        Request::UseIdentity { opened, done } => {
+            let _ = done.send(use_identity(model, me, key, opened.pair));
+        }
         Request::Cue(cue) => media.cue(cue),
         Request::Act(action) => model.act(action),
         Request::Say {
@@ -742,6 +887,8 @@ mod tests {
     use tokio::time::advance;
 
     use super::*;
+
+    const ME: UserId = UserId([1; 32]);
 
     /// Media that notes when the loop collects.
     #[derive(Clone, Default)]
@@ -801,12 +948,17 @@ mod tests {
         let polls = Polls::default();
         let (_actions, rx) = mpsc::unbounded_channel();
         let me = Keypair::generate();
-        let kept = Store::open(":memory:".as_ref()).unwrap().load().unwrap();
-        let model = Model::new(UserId(*me.public()), kept, Cache::empty("/".into()));
+        let user = UserId(*me.public());
+        let kept = Store::open(":memory:".as_ref(), user)
+            .unwrap()
+            .load(user)
+            .unwrap();
+        let model = Model::new(user, kept, Cache::empty("/".into()));
         let (to_store, _batches) = std::sync::mpsc::channel();
         let (_stop, stopped) = oneshot::channel();
         let parts = Parts {
             me,
+            key: PathBuf::from("/nowhere"),
             media: Box::new(polls.clone()),
             video: Arc::new(()),
         };
@@ -831,7 +983,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join(STORE_FILE);
-        let store = Store::open(&db_path).unwrap();
+        let store = Store::open(&db_path, ME).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -859,7 +1011,7 @@ mod tests {
         // Verify the store thread flushes while the sender is still live.
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
-            let kept = Store::open(&db_path).unwrap().load().unwrap();
+            let kept = Store::open(&db_path, ME).unwrap().load(ME).unwrap();
             if kept.prefs.name == "Ann" && kept.prefs.mic == crate::store::Mic::Muted {
                 break;
             }
@@ -879,7 +1031,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join(STORE_FILE);
-        let store = Store::open(&db_path).unwrap();
+        let store = Store::open(&db_path, ME).unwrap();
 
         let lock = Connection::open(&db_path).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();

@@ -6,6 +6,7 @@
 //! It also holds the push-to-talk trigger, the global key or button that
 //! opens the microphone, as the one other device input Howl reads.
 
+mod agc;
 #[cfg(any(target_os = "android", test))]
 mod android_routes;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
@@ -26,6 +27,7 @@ mod gate;
 #[cfg(any(target_os = "ios", test))]
 mod ios_ports;
 mod jitter;
+mod loopback;
 mod media;
 mod network;
 #[allow(unsafe_code)]
@@ -38,13 +40,17 @@ mod vad;
 pub use canceller::Canceller;
 pub use cue::Cue;
 pub use denoise::Denoiser;
-pub use device::{Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction};
+pub use device::{
+    Choice, Device, DeviceError, DeviceEvent, DeviceKind, DeviceName, Direction, Playback,
+};
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android", windows))]
 pub use duplex::{Duplex, HAS_DEVICES};
 pub use gate::{Gate, Heard, LEVEL_FLOOR, MicLevel, PreRoll, Step, Threshold};
 use jitter::Window;
 pub use jitter::{JitterBuffer, Pace, Playout, SHARE_HOLD};
-pub use media::{Boundary, CUE_LATE, MAX_GAIN, Media, Mute, Port, TalkSwitch, media};
+pub use media::{
+    Boundary, CUE_LATE, LoopbackStop, MAX_GAIN, Media, Mic, Mute, Port, TalkSwitch, media,
+};
 pub use network::{NetworkWatch, watch_network};
 pub use opus::{DEFAULT_BITRATE, Decoder, Encoder, MAX_PACKET, OpusError, SHARE_BITRATE};
 pub use vad::Vad;
@@ -243,5 +249,11 @@ impl Mixer {
     pub fn limit(&mut self, sum: f32) -> f32 {
         self.peak = (self.peak * FALL).max(sum.abs()).max(1.0);
         sum / self.peak
+    }
+
+    /// The gain at which the last sum `limit` took played, so a part of
+    /// that sum played at its level times this.
+    pub fn gain(&self) -> f32 {
+        1.0 / self.peak
     }
 }

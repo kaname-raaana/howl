@@ -11,7 +11,7 @@ use std::{iter, thread};
 
 use howl_audio::{
     Boundary, CUE_LATE, Cue, Decoder, Denoiser, Encoder, FRAME, Gate, MAX_GAIN, MAX_PACKET, Media,
-    MicLevel, Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
+    Mic, MicLevel, Mixer, Port, PreRoll, SAMPLE_RATE, Threshold, Vad, media,
 };
 
 #[global_allocator]
@@ -22,10 +22,26 @@ fn without_heap(what: &str, f: impl FnOnce()) {
 }
 
 /// Runs a callback as a Duplex does, with the capture boundary's epoch it
-/// read for `input`.
+/// read for `input`, from a platform that levels the microphone, so what
+/// goes out is what came in.
 fn process(media: &mut Media, boundary: &Boundary, input: &[f32], output: &mut [f32]) {
-    let epoch = boundary.epoch();
-    without_heap("process", || media.process(input, epoch, output));
+    capture(media, boundary, input, output, true);
+}
+
+/// `process`, from a platform that levels the microphone or not.
+fn capture(
+    media: &mut Media,
+    boundary: &Boundary,
+    input: &[f32],
+    output: &mut [f32],
+    leveled: bool,
+) {
+    let mic = Mic {
+        epoch: boundary.epoch(),
+        leveled,
+        ..Mic::default()
+    };
+    without_heap("process", || media.process(input, mic, output, None));
 }
 
 /// What a plain Opus decoder makes of `packets`.
@@ -678,6 +694,124 @@ fn nothing_captured_while_muted_is_ever_sent() {
     }
 }
 
+/// 试音 plays the muted microphone as a receiver would, through Opus,
+/// with a lead of 480 samples in 10 ms periods, and sends nothing. Once it
+/// is off, nothing more of the microphone plays.
+#[test]
+fn a_mic_test_plays_what_would_go_out_until_it_ends() {
+    let tone = sine(440.0, 0.5, 1);
+    let (mut media, mut port) = keyed();
+    port.mute().set(true);
+    port.set_loopback(true);
+    let boundary = port.boundary();
+    let run = |media: &mut Media| {
+        let mut heard = Vec::new();
+        for period in tone.chunks(FRAME / 2) {
+            let mut out = [0.0; FRAME / 2];
+            process(media, &boundary, period, &mut out);
+            heard.extend(out);
+        }
+        heard
+    };
+    let heard = run(&mut media);
+    // Frame 0 is whole in the second period, which plays the lead, so it
+    // plays from the third.
+    let delay = FRAME;
+    let whole = (heard.len() - delay) / FRAME * FRAME;
+    assert_plays(&heard, &reference(&tone)[..whole], delay, "test on");
+    let mut sent = 0;
+    port.collect(|_, _| sent += 1);
+    assert_eq!(sent, 0, "muted, nothing goes out");
+
+    port.set_loopback(false);
+    assert!(run(&mut media).iter().all(|&s| s == 0.0), "test off");
+}
+
+/// Where a canceller listens, `own` gets the part of the output that is
+/// 试音, and nothing else: the output less it is what plays without 试音,
+/// a cue included.
+#[test]
+fn own_holds_the_mic_test_and_nothing_else() {
+    let tone = sine(440.0, 0.3, 1);
+    let run = |looping: bool| {
+        let (mut media, port) = keyed();
+        port.mute().set(true);
+        port.set_loopback(looping);
+        port.cue(Cue::ALL[0]);
+        let boundary = port.boundary();
+        let (mut rest, mut mine) = (Vec::new(), 0.0_f32);
+        for period in tone.chunks(FRAME / 2) {
+            let (mut out, mut own) = ([0.0; FRAME / 2], [0.0; FRAME / 2]);
+            let mic = Mic {
+                epoch: boundary.epoch(),
+                leveled: true,
+                ..Mic::default()
+            };
+            without_heap("process", || {
+                media.process(period, mic, &mut out, Some(&mut own))
+            });
+            rest.extend(out.iter().zip(&own).map(|(out, own)| out - own));
+            mine = own.iter().fold(mine, |m, s| m.max(s.abs()));
+        }
+        (rest, mine)
+    };
+    let ((with, mine), (without, none)) = (run(true), run(false));
+    assert!(mine > 0.1 && none == 0.0, "{mine} {none}");
+    assert!(without.iter().any(|&s| s != 0.0), "the cue played");
+    let off = with.iter().zip(&without).map(|(a, b)| (a - b).abs());
+    assert!(off.fold(0.0, f32::max) < 1e-6);
+}
+
+/// In the voice mode, 试音 plays each run of frames that goes out whole
+/// and in order, the gate's pre-roll first, as a receiver plays them. The
+/// talk key's 试音, which plays every frame, gives each frame's sound.
+#[test]
+fn a_mic_test_plays_the_pre_roll_that_goes_out() {
+    let talk = quiet_speech();
+    let run = |key: bool| {
+        let (mut media, mut port) = media().unwrap();
+        port.set_loopback(true);
+        if key {
+            port.talk().set(Some(true));
+        }
+        let (mut heard, mut sent) = (Vec::new(), Vec::new());
+        for period in talk.chunks(FRAME / 2) {
+            let mut out = [0.0; FRAME / 2];
+            process(&mut media, &port.boundary(), period, &mut out);
+            heard.extend(out);
+            port.collect(|frame, _| sent.push(frame as usize));
+        }
+        (heard, sent)
+    };
+    let (every, _) = run(true);
+    let (heard, sent) = run(false);
+    // As in `a_mic_test_plays_what_would_go_out_until_it_ends`.
+    let frame = |k: usize| &every[FRAME + k * FRAME..FRAME + (k + 1) * FRAME];
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for &k in &sent {
+        match runs.last_mut() {
+            Some(run) if run.last() == Some(&(k - 1)) => run.push(k),
+            _ => runs.push(vec![k]),
+        }
+    }
+    assert!(runs.len() >= 2, "{} runs", runs.len());
+    let mut from = 0;
+    for run in runs
+        .iter()
+        .filter(|run| run[run.len() - 1] < talk.len() / FRAME - 10)
+    {
+        let want: Vec<f32> = run.iter().flat_map(|&k| frame(k).to_vec()).collect();
+        let at = (from..heard.len() - want.len()).find(|&at| heard[at..at + want.len()] == want);
+        assert!(
+            at.is_some(),
+            "frames {}..={} not played whole",
+            run[0],
+            run[run.len() - 1]
+        );
+        from = at.unwrap() + want.len();
+    }
+}
+
 /// A crossing of the capture boundary drops queued packets, half-frames,
 /// and encoder/denoiser history without touching the heap on the audio
 /// thread.
@@ -1078,6 +1212,106 @@ fn the_gate_rates_the_capture_and_frames_go_denoised_only_when_asked() {
         let expected = gated.iter().map(|&k| (k, encoded[k as usize].clone()));
         assert!(sent.into_iter().eq(expected), "denoise {denoise}");
     }
+}
+
+/// 2 s of recorded speech with a pause, 8 times, at about -40 dBFS:
+/// `silero/export.py fixture` turned down 20 dB.
+fn quiet_speech() -> Vec<f32> {
+    let pcm = include_bytes!("../silero/fixture.pcm").as_chunks().0.iter();
+    let once: Vec<f32> = pcm
+        .map(|b| 0.1 * f32::from(i16::from_le_bytes(*b)) / 32768.0)
+        .collect();
+    once.repeat(8)
+}
+
+/// A microphone that its platform does not level goes out leveled. The
+/// gate and the meter rate each frame before the level changes, so they
+/// send the same frames and read the same levels either way.
+#[test]
+fn a_microphone_no_platform_levels_goes_out_leveled_and_gated_as_before() {
+    let talk = quiet_speech();
+    let run = |leveled: bool| {
+        let (mut media, mut port) = media().unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let (mut sent, mut heard, mut levels) = (Vec::new(), Vec::new(), Vec::new());
+        for chunk in talk.chunks(480) {
+            let boundary = port.boundary();
+            capture(&mut media, &boundary, chunk, &mut [0.0; 480], leveled);
+            port.collect(|frame, packet| {
+                let mut pcm = [0.0; FRAME];
+                decoder.decode(packet, &mut pcm).unwrap();
+                sent.push(frame);
+                // The second half, by when the gain has adapted.
+                if frame as usize >= talk.len() / FRAME / 2 {
+                    heard.extend_from_slice(&pcm);
+                }
+            });
+            levels.push(port.level());
+        }
+        (sent, 20.0 * level(&heard).log10(), levels)
+    };
+    let (sent, as_is, levels) = run(true);
+    let (sent_leveled, leveled, levels_leveled) = run(false);
+    println!(
+        "speech sent at {as_is:.1} dBFS as captured, {leveled:.1} dBFS leveled, {} frames",
+        sent.len()
+    );
+    assert!(sent.len() > 200);
+    assert_eq!(sent, sent_leveled);
+    assert_eq!(levels, levels_leveled);
+    assert!(leveled > as_is + 10.0, "{as_is} -> {leveled}");
+}
+
+/// The gain AGC learned in 12 s of quiet speech holds over a mute and a
+/// press of the talk key, which cross the capture boundary, and a new
+/// unit, a new microphone, starts again at 0 dB. Returns the gain in dB
+/// over the speech of the second after the change, and the frames it
+/// counts.
+fn gain_after(new_unit: bool) -> (f32, usize) {
+    let talk = quiet_speech();
+    let (mut media, mut port) = keyed();
+    let (mut decoder, mut sent) = (Decoder::new().unwrap(), Vec::new());
+    let change = 12 * SAMPLE_RATE as usize / FRAME;
+    for (k, frame) in talk.chunks(FRAME).enumerate().take(change + 50) {
+        if k == change {
+            port.mute().set(true);
+            port.mute().set(false);
+            port.talk().set(Some(false));
+            port.talk().set(Some(true));
+        }
+        let mic = Mic {
+            epoch: port.boundary().epoch(),
+            leveled: false,
+            unit: if new_unit && k >= change { 2 } else { 1 },
+        };
+        let mut out = [0.0; FRAME];
+        without_heap("process", || media.process(frame, mic, &mut out, None));
+        port.collect(|frame, packet| {
+            let mut pcm = [0.0; FRAME];
+            decoder.decode(packet, &mut pcm).unwrap();
+            sent.push((frame as usize, pcm));
+        });
+    }
+    let after = sent.iter().filter(|(k, _)| *k >= change);
+    let said = |k: usize| &talk[k * FRAME..(k + 1) * FRAME];
+    let top = (change..change + 50)
+        .map(|k| level(said(k)))
+        .fold(0.0, f32::max);
+    let speech: Vec<_> = after
+        .filter(|(k, _)| level(said(*k)) > top / 30.0)
+        .collect();
+    let heard: Vec<f32> = speech.iter().flat_map(|(_, pcm)| *pcm).collect();
+    let said: Vec<f32> = speech.iter().flat_map(|(k, _)| said(*k).to_vec()).collect();
+    (20.0 * (level(&heard) / level(&said)).log10(), speech.len())
+}
+
+#[test]
+fn agc_keeps_its_gain_on_one_microphone_and_starts_anew_on_the_next() {
+    let ((kept, n), (fresh, m)) = (gain_after(false), gain_after(true));
+    println!("after a mute and a press: {kept:.1} dB; a new unit: {fresh:.1} dB");
+    assert!(n > 10 && m > 10, "{n} {m} speech frames");
+    assert!(kept > 10.0, "the gain went: {kept:.1} dB");
+    assert!(fresh.abs() < 4.0, "the gain stayed: {fresh:.1} dB");
 }
 
 /// What `port` sends and the levels it reads, per 20 ms, for `input`
