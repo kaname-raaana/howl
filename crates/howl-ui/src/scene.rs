@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use howl_client::LinkMark;
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Color, Delivery, Denied, Failure, LEVEL_FLOOR,
     MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, Names, Notice, NoticeKind, Older,
@@ -303,15 +304,23 @@ pub fn person_menu(
     menu
 }
 
-/// The channels an admin may move `target` to, in order: anyone else
-/// online, to any channel but theirs, while the server is online.
+/// Whether this user, as an admin, may move `target` to another channel:
+/// anyone else online, while the server is online.
+pub fn can_move(server: &Server, target: UserId) -> bool {
+    server.room.as_ref().is_some_and(|room| {
+        Phase::of(Some(server)) == Phase::Online
+            && is_admin(room)
+            && target != room.me
+            && room.members.iter().any(|m| m.id == target)
+    })
+}
+
+/// The channels an admin may move `target` to, in order: any channel but
+/// theirs, when `can_move` allows it.
 pub fn move_targets(server: &Server, target: UserId) -> Vec<Channel> {
-    let Some(room) = server.room.as_ref() else {
+    let Some(room) = server.room.as_ref().filter(|_| can_move(server, target)) else {
         return Vec::new();
     };
-    if Phase::of(Some(server)) != Phase::Online || !is_admin(room) || target == room.me {
-        return Vec::new();
-    }
     let Some(m) = room.members.iter().find(|m| m.id == target) else {
         return Vec::new();
     };
@@ -319,6 +328,50 @@ pub fn move_targets(server: &Server, target: UserId) -> Vec<Channel> {
         .filter(|c| c.id != m.channel)
         .cloned()
         .collect()
+}
+
+/// What dropping a person on a channel does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// This user joins the channel, as a press on it does.
+    Join(ChannelId),
+    /// An admin moves someone else there, as 移动到 does.
+    Move(UserId, ChannelId),
+}
+
+impl Landing {
+    pub fn channel(self) -> ChannelId {
+        match self {
+            Landing::Join(c) | Landing::Move(_, c) => c,
+        }
+    }
+}
+
+/// What dropping `who` on `channel` does: this user joins it while the
+/// server is online, and an admin moves anyone else as `can_move` allows.
+/// Nothing onto the channel `who` is in already.
+pub fn landing(server: &Server, who: UserId, channel: ChannelId) -> Option<Landing> {
+    let room = server.room.as_ref()?;
+    room.channels.iter().find(|c| c.id == channel)?;
+    let m = room.members.iter().find(|m| m.id == who)?;
+    if m.channel == channel {
+        return None;
+    }
+    if who == room.me {
+        Phase::of(Some(server))
+            .can_join_channel()
+            .then_some(Landing::Join(channel))
+    } else {
+        can_move(server, who).then_some(Landing::Move(who, channel))
+    }
+}
+
+/// Whether `who` may be dragged at all: some channel would take them.
+pub fn can_drag(server: &Server, who: UserId) -> bool {
+    server
+        .room
+        .as_ref()
+        .is_some_and(|room| (room.channels.iter()).any(|c| landing(server, who, c.id).is_some()))
 }
 
 /// One item of an admin's menu on a channel.
@@ -765,16 +818,77 @@ pub fn denied(server: &Server) -> Option<Denied> {
     }
 }
 
-/// The round trip up to which the signal is good.
-const GOOD_LATENCY_MS: u32 = 150;
+/// The round trip up to which the link is good, as far as latency goes.
+pub const GOOD_LATENCY_MS: u32 = 150;
+/// The loss above which a point shows as poor: 5 %.
+pub const GOOD_LOSS_PERMILLE: u32 = 50;
+/// The least voice due that a loss figure needs: a second of it. A call
+/// that is mostly silence brings a few datagrams in 10 s, and one lost of
+/// a few would read as a loss far over 5 %.
+pub const LOSS_MIN_DUE: u64 = 50;
+
+/// Whether a round trip is too slow for good voice.
+pub fn poor_latency(ms: u32) -> bool {
+    ms > GOOD_LATENCY_MS
+}
+
+/// Why a ping finds the link too poor for good voice: its round trip too
+/// slow, or else its loss too high, per thousand, rounded to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoorBy {
+    Latency,
+    Loss(u32),
+}
+
+impl PoorBy {
+    /// Why a ping with this round trip and loss, where known, is poor;
+    /// `None` when it is good. The dock's signal and the panel's grade
+    /// follow it, at two pings in a row; the chart inks each half by its
+    /// own line.
+    pub fn of(rtt_ms: u32, loss: Option<Loss>) -> Option<PoorBy> {
+        if poor_latency(rtt_ms) {
+            return Some(PoorBy::Latency);
+        }
+        loss.filter(|l| l.poor())
+            .map(|l| PoorBy::Loss(l.permille()))
+    }
+}
+
+/// Of the voice due, the datagrams lost: at least `LOSS_MIN_DUE` due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loss {
+    lost: u64,
+    due: u64,
+}
+
+impl Loss {
+    /// `None` under `LOSS_MIN_DUE`.
+    pub fn of(lost: u64, due: u64) -> Option<Loss> {
+        (due >= LOSS_MIN_DUE).then_some(Loss { lost, due })
+    }
+
+    /// Per thousand, rounded to the nearest: only to show. 25 of 496 is
+    /// over 5 %, yet rounds to 5.0 %.
+    pub fn permille(self) -> u32 {
+        ((self.lost * 1000 + self.due / 2) / self.due) as u32
+    }
+
+    /// Whether it is too high for good voice: over 5 %, exactly.
+    pub fn poor(self) -> bool {
+        u128::from(self.lost) * 1000 > u128::from(self.due) * u128::from(GOOD_LOSS_PERMILLE)
+    }
+}
 
 /// The server's signal: latency belongs to the server, not a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     /// Online, before the first latency sample.
     Measuring,
+    /// The last ping's round trip: poor once two pings in a row were
+    /// poor by `PoorBy::of`, each with the loss since the ping before,
+    /// and why the last one was.
     Good(u32),
-    Poor(u32),
+    Poor(u32, PoorBy),
     /// The first connection is on its way.
     Connecting,
     /// The link failed, or the first connection did, and the core tries
@@ -789,11 +903,28 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.latency) {
-                Some(ms) if ms <= GOOD_LATENCY_MS => Signal::Good(ms),
-                Some(ms) => Signal::Poor(ms),
-                None => Signal::Measuring,
-            },
+            Status::Online => {
+                // Each ping's round trip and why it was poor. One poor
+                // ping is no poor link: the grade turns poor at the second
+                // in a row, and good at the first good one. A ping after
+                // a drop stands alone.
+                let graded = |m: &LinkMark| match *m {
+                    LinkMark::Pong {
+                        rtt_ms, due, lost, ..
+                    } => {
+                        let ms = rtt_ms.into();
+                        Some((ms, PoorBy::of(ms, Loss::of(lost.into(), due.into()))))
+                    }
+                    LinkMark::Dropped { .. } => None,
+                };
+                let link = server.room.as_ref().map_or(&[][..], |r| &r.link[..]);
+                let mut back = link.iter().rev().map(graded);
+                match (back.next().flatten(), back.next().flatten()) {
+                    (Some((ms, Some(why))), Some((_, Some(_)))) => Signal::Poor(ms, why),
+                    (Some((ms, _)), _) => Signal::Good(ms),
+                    (None, _) => Signal::Measuring,
+                }
+            }
             Status::Connecting { attempt: 0 } => Signal::Connecting,
             Status::Connecting { .. } | Status::Retrying { .. } => Signal::Reconnecting,
             Status::Refused(why) => Signal::Refused(*why),
@@ -806,23 +937,18 @@ impl Signal {
     pub fn bars(self) -> usize {
         match self {
             Signal::Good(_) | Signal::Measuring => 3,
-            Signal::Poor(_) => 2,
+            Signal::Poor(..) => 2,
             _ => 0,
         }
-    }
-
-    /// No working link: the bars show a cross.
-    pub fn is_down(self) -> bool {
-        matches!(
-            self,
-            Signal::Reconnecting | Signal::Refused(_) | Signal::Off
-        )
     }
 
     pub fn label(self) -> String {
         match self {
             Signal::Measuring => strings::MEASURING,
-            Signal::Good(ms) | Signal::Poor(ms) => return strings::latency(ms),
+            Signal::Good(ms) | Signal::Poor(ms, PoorBy::Latency) => return strings::latency(ms),
+            Signal::Poor(_, PoorBy::Loss(permille)) => {
+                return strings::loss_of(&strings::percent(permille));
+            }
             Signal::Connecting => strings::CONNECTING,
             Signal::Reconnecting => strings::RECONNECTING,
             Signal::Refused(r) => return refusal_line(r),
@@ -830,6 +956,16 @@ impl Signal {
         }
         .get()
         .to_owned()
+    }
+
+    /// The network panel's word for the link: 良好 or 较差 while it has a
+    /// round trip, else what `label` says.
+    pub fn grade(self) -> String {
+        match self {
+            Signal::Good(_) => strings::LINK_GOOD.get().to_owned(),
+            Signal::Poor(..) => strings::LINK_POOR.get().to_owned(),
+            other => other.label(),
+        }
     }
 }
 
@@ -1226,6 +1362,11 @@ fn day_in(at_ms: u64, zone: jiff::tz::TimeZone) -> String {
 /// `HH:mm` in this device's time zone.
 pub fn clock(at_ms: u64) -> String {
     local(at_ms).map_or_else(String::new, |at| at.strftime("%H:%M").to_string())
+}
+
+/// `HH:mm:ss` in this device's time zone.
+pub fn clock_seconds(at_ms: u64) -> String {
+    local(at_ms).map_or_else(String::new, |at| at.strftime("%H:%M:%S").to_string())
 }
 
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -1625,6 +1766,7 @@ mod tests {
 
     use super::*;
     use crate::fixture::{self, member};
+    use crate::language::{Lang, speak_alone};
 
     fn room(me: u8, members: Vec<Member>) -> Room {
         Room {
@@ -1874,14 +2016,66 @@ mod tests {
     fn the_signal_names_each_connection_state_and_the_latency() {
         let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
         assert_eq!(Signal::of(&s).label(), "延迟测量中");
-        s.room.as_mut().unwrap().latency = Some(0);
+        let dropped = howl_client::LinkMark::Dropped { at_ms: 0 };
+        let pinged = |s: &mut Server, rtt_ms: Option<u16>| {
+            let mark = rtt_ms.map_or(dropped, |rtt_ms| howl_client::LinkMark::Pong {
+                at_ms: 1,
+                rtt_ms,
+                due: 0,
+                lost: 0,
+            });
+            s.room.as_mut().unwrap().link = [dropped, mark].into();
+        };
+        pinged(&mut s, Some(0));
         assert_eq!(Signal::of(&s).label(), "延迟 0 ms");
-        s.room.as_mut().unwrap().latency = Some(32);
+        pinged(&mut s, Some(32));
         assert_eq!(Signal::of(&s).label(), "延迟 32 ms");
-        s.room.as_mut().unwrap().latency = Some(150);
+        pinged(&mut s, Some(150));
         assert_eq!(Signal::of(&s), Signal::Good(150));
-        s.room.as_mut().unwrap().latency = Some(151);
-        assert_eq!(Signal::of(&s), Signal::Poor(151));
+        pinged(&mut s, None);
+        assert_eq!(
+            Signal::of(&s),
+            Signal::Measuring,
+            "back before its first ping"
+        );
+        // Loss over 5 % since the ping before is poor too, and then the
+        // label says the loss; a few datagrams tell no loss. Each case is
+        // two pings in a row.
+        let heard = |s: &mut Server, rtt_ms: u16, due: u32, lost: u32| {
+            let mark = howl_client::LinkMark::Pong {
+                at_ms: 1,
+                rtt_ms,
+                due,
+                lost,
+            };
+            s.room.as_mut().unwrap().link = [mark, mark].into();
+        };
+        heard(&mut s, 33, 500, 116);
+        assert_eq!(Signal::of(&s), Signal::Poor(33, PoorBy::Loss(232)));
+        assert_eq!(Signal::of(&s).label(), "丢包 23.2%");
+        assert_eq!(Signal::of(&s).grade(), "较差");
+        heard(&mut s, 33, 500, 25);
+        assert_eq!(Signal::of(&s), Signal::Good(33), "5 % is good");
+        assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
+        // Over 5 % by a hair is poor, though it rounds to 5.0 %.
+        for (due, shown) in [(495, 51), (496, 50)] {
+            heard(&mut s, 33, due, 25);
+            let poor = Signal::Poor(33, PoorBy::Loss(shown));
+            assert_eq!(Signal::of(&s), poor, "25 of {due}");
+        }
+        heard(&mut s, 33, 4, 2);
+        assert_eq!(Signal::of(&s), Signal::Good(33), "2 of 4");
+        // Slow and lossy: the latency is the reason.
+        heard(&mut s, 200, 500, 116);
+        assert_eq!(Signal::of(&s), Signal::Poor(200, PoorBy::Latency));
+        assert_eq!(Signal::of(&s).label(), "延迟 200 ms");
+        speak_alone(Lang::En);
+        let en = [Signal::of(&s).label(), {
+            heard(&mut s, 33, 500, 116);
+            Signal::of(&s).label()
+        }];
+        speak_alone(Lang::Zh);
+        assert_eq!(en, ["Latency 200 ms", "Loss 23.2%"]);
         s.status = retrying(1, 500);
         assert_eq!(Signal::of(&s).label(), "正在重连");
         s.room = None;
@@ -1896,10 +2090,61 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "服务器已满");
         s.status = Status::Off;
         assert_eq!(Signal::of(&s).label(), "未连接");
-        assert!(Signal::Off.is_down() && !Signal::Measuring.is_down());
-        let bars = [Signal::Measuring, Signal::Good(5), Signal::Poor(300)].map(Signal::bars);
+        let poor = Signal::Poor(300, PoorBy::Latency);
+        let grades = [Signal::Good(5), poor, Signal::Reconnecting].map(Signal::grade);
+        assert_eq!(grades, ["良好", "较差", "正在重连"]);
+        let bars = [Signal::Measuring, Signal::Good(5), poor].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
+    }
+
+    /// One poor ping is no poor link: the grade turns poor at the second
+    /// poor ping in a row and good again at the first good one. A ping
+    /// after a drop stands alone, as the first does.
+    #[test]
+    fn the_link_turns_poor_at_two_poor_pings_in_a_row() {
+        use howl_client::LinkMark;
+        let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
+        let pong = |rtt_ms| LinkMark::Pong {
+            at_ms: 1,
+            rtt_ms,
+            due: 0,
+            lost: 0,
+        };
+        let (poor, good, drop) = (pong(200), pong(30), LinkMark::Dropped { at_ms: 1 });
+        let cases = [
+            (vec![poor], Signal::Good(200), "the first alone"),
+            (
+                vec![poor, good, poor],
+                Signal::Good(200),
+                "poor, good, poor",
+            ),
+            (
+                vec![poor, poor],
+                Signal::Poor(200, PoorBy::Latency),
+                "poor, poor",
+            ),
+            (vec![poor, poor, good], Signal::Good(30), "poor, poor, good"),
+            (
+                vec![poor, drop, poor],
+                Signal::Good(200),
+                "the first after a drop",
+            ),
+        ];
+        for (marks, signal, case) in cases {
+            s.room.as_mut().unwrap().link = marks.into();
+            assert_eq!(Signal::of(&s), signal, "{case}");
+        }
+        // Poor by latency, then by loss: the last ping's reason.
+        let lossy = LinkMark::Pong {
+            at_ms: 1,
+            rtt_ms: 33,
+            due: 100,
+            lost: 6,
+        };
+        s.room.as_mut().unwrap().link = [poor, lossy].into();
+        assert_eq!(Signal::of(&s), Signal::Poor(33, PoorBy::Loss(60)));
+        assert_eq!(Signal::of(&s).label(), "丢包 6.0%");
     }
 
     #[test]
@@ -2795,6 +3040,41 @@ mod tests {
         assert!(move_targets(&away, bob.id).is_empty());
         let s_bob = server(Status::Online, Some(room(2, vec![ann.clone(), bob])));
         assert!(move_targets(&s_bob, ann.id).is_empty(), "not an admin");
+    }
+
+    /// A drop moves someone else as the menu does, and this user joins
+    /// any channel as a press on it does; never onto their own channel.
+    #[test]
+    fn a_drop_lands_as_the_menu_and_a_press_do() {
+        let (lobby, games, nowhere) = (ChannelId(1), ChannelId(2), ChannelId(9));
+        let mut ann = member(1, 1);
+        ann.admin = true;
+        let bob = member(2, 2);
+        let r = room(1, vec![ann.clone(), bob.clone()]);
+        let s = server(Status::Online, Some(r.clone()));
+        assert_eq!(
+            landing(&s, bob.id, lobby),
+            Some(Landing::Move(bob.id, lobby))
+        );
+        assert_eq!(landing(&s, bob.id, games), None, "Bob's own channel");
+        assert_eq!(landing(&s, bob.id, nowhere), None, "no such channel");
+        assert_eq!(landing(&s, ann.id, games), Some(Landing::Join(games)));
+        assert_eq!(landing(&s, ann.id, lobby), None, "this user's own channel");
+        assert!(can_drag(&s, bob.id) && can_drag(&s, ann.id));
+        assert!(!can_drag(&s, UserId([9; 32])), "offline");
+
+        // Not an admin: only oneself.
+        let s_bob = server(
+            Status::Online,
+            Some(room(2, vec![ann.clone(), bob.clone()])),
+        );
+        assert_eq!(landing(&s_bob, ann.id, games), None);
+        assert!(!can_drag(&s_bob, ann.id));
+        assert_eq!(landing(&s_bob, bob.id, lobby), Some(Landing::Join(lobby)));
+
+        // Retrying: nothing lands.
+        let away = server(retrying(1, 500), Some(r));
+        assert!(!can_drag(&away, bob.id) && !can_drag(&away, ann.id));
     }
 
     /// The menu is an admin's, and offers 新建频道 and 删除频道 as the

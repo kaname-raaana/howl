@@ -25,6 +25,9 @@ macro_rules! words {
 pub const APP_NAME: &str = "Howl";
 /// A number the stats have not measured yet.
 pub const NOT_KNOWN: &str = "—";
+/// The units of the network panel's numbers.
+pub const MS: &str = "ms";
+pub const PERCENT: &str = "%";
 /// The language choices name themselves, in their own language.
 pub const CHINESE: &str = "中文";
 pub const ENGLISH: &str = "English";
@@ -652,6 +655,33 @@ words! {
         "Download failed. Please try again.";
     UPDATE_ERR_INSTALL: "安装更新失败，请前往发布页手动下载",
         "Couldn't install the update. Download it from the release page.";
+
+    // The network panel: the voice link of the call's server.
+    NETWORK: "网络", "Network";
+    /// The dock's signal button, which opens the network panel.
+    NETWORK_DETAILS: "网络详情", "Network details";
+    LATENCY: "延迟", "Latency";
+    /// The chart's span choices and their group.
+    TEN_MINUTES: "10 分钟", "10 min";
+    ONE_HOUR: "1 小时", "1 hour";
+    TIME_RANGE: "时间范围", "Time range";
+    /// A band on the chart where the link was down.
+    RECONNECT_GAP: "重连", "Reconnect";
+    /// A point on the chart where the link was down.
+    GAP_POINT: "重连中", "Reconnecting";
+    /// The voice packets that never came, under the latency.
+    PACKET_LOSS: "丢包", "Loss";
+    AVG_LATENCY: "平均延迟", "Avg latency";
+    JITTER: "抖动", "Jitter";
+    RECONNECTS: "重连", "Reconnects";
+    /// The panel's last line: where the server is.
+    LINK_SERVER: "服务器", "Server";
+    LINK_GOOD: "良好", "Good";
+    LINK_POOR: "较差", "Poor";
+    /// The chart's right end.
+    NOW: "现在", "Now";
+    /// Online for less than a minute.
+    JUST_CONNECTED: "刚刚连接", "Just connected";
 }
 
 /// `zh` in Chinese, `en` in English: a formatter's two forms.
@@ -820,6 +850,15 @@ formatters! {
     in_channel(channel: &str => "Lobby") => "你在{channel}", "You are in {channel}";
     update_available(version: impl std::fmt::Display => "0.3.0") => "发现新版本 {version}", "Version {version} is available";
     new_version_badge(version: impl std::fmt::Display => "0.3.0") => "新版本 {version}", "v{version} available";
+    /// An x label of the network chart.
+    minutes_ago(n: u64 => 5) => "{n} 分钟前", "{n} min ago";
+    /// An x label of the network chart.
+    hours_ago(n: u64 => 1) => "{n} 小时前", "{n} h ago";
+    /// The hover value of an hour's point: the mean of its round trips.
+    mean_round_trip(ms: u32 => 28) => "平均 {ms} ms", "Avg {ms} ms";
+    /// A loss: a point's on its tip, `—` when no voice came, or the
+    /// signal's when the loss makes the link poor.
+    loss_of(loss: &str => "1.2%") => "丢包 {loss}", "Loss {loss}";
 }
 
 /// Version string prefixed with `v`.
@@ -1029,6 +1068,66 @@ pub fn permille(permille: u32) -> String {
     format!("{}%", f64::from(permille) / 10.0)
 }
 
+/// A share per thousand as a percent's number, always with one decimal.
+pub fn tenths(permille: u32) -> String {
+    format!("{:.1}", f64::from(permille) / 10.0)
+}
+
+/// A loss as the panel and the signal write it: a percent with one
+/// decimal.
+pub fn percent(permille: u32) -> String {
+    format!("{}{PERCENT}", tenths(permille))
+}
+
+/// What the stats row writes after a count of reconnects.
+pub fn times(n: u32) -> String {
+    by(
+        || "次".to_owned(),
+        || if n == 1 { "time" } else { "times" }.to_owned(),
+    )
+}
+
+/// How long the session has been online: minutes, then hours and
+/// minutes from the first hour.
+pub fn connected_for(ms: u64) -> String {
+    const MINUTE: u64 = 60 * 1000;
+    let minutes = ms / MINUTE;
+    let (h, m) = (minutes / 60, minutes % 60);
+    match (h, m) {
+        (0, 0) => JUST_CONNECTED.get().to_owned(),
+        (0, m) => by(
+            || format!("已连接 {m} 分钟"),
+            || format!("Connected for {m} min"),
+        ),
+        (h, 0) => by(
+            || format!("已连接 {h} 小时"),
+            || format!("Connected for {h} h"),
+        ),
+        (h, m) => by(
+            || format!("已连接 {h} 小时 {m} 分钟"),
+            || format!("Connected for {h} h {m} min"),
+        ),
+    }
+}
+
+/// The network chart for a screen reader: the span's numbers, each
+/// already written, with its unit.
+pub fn link_summary(avg: &str, peak: &str, loss: &str, reconnects: u32) -> String {
+    by(
+        || format!("近期：平均延迟 {avg}，最高 {peak}，平均丢包 {loss}，重连 {reconnects} 次"),
+        || {
+            let times = if reconnects == 1 {
+                "reconnect"
+            } else {
+                "reconnects"
+            };
+            format!(
+                "Recent: average latency {avg}, peak {peak}, average loss {loss}, {reconnects} {times}"
+            )
+        },
+    )
+}
+
 /// A relay bitrate and the largest picture a share through the relay
 /// sends at it.
 pub fn relay_choice(rate: &str, picture: &str) -> String {
@@ -1101,6 +1200,11 @@ mod tests {
             ("auto_getting", auto_getting("720p")),
             ("layer_rate", layer_rate("30 fps", "2 Mbps")),
             ("permille", permille(15)),
+            ("tenths", tenths(50)),
+            ("percent", percent(62)),
+            ("times", times(2)),
+            ("connected_for", connected_for(62 * 60 * 1000)),
+            ("link_summary", link_summary("28 ms", "80 ms", "0.8%", 1)),
             ("relay_choice", relay_choice("8 Mbps", "1080p")),
             ("side", side(true, "Shift")),
             (
@@ -1157,6 +1261,26 @@ mod tests {
         assert_eq!(zh["speaking"], "Ann 正在说话");
         assert_eq!(zh["who_watches"], "阿岚、Bob 等 3 人");
         assert_eq!(zh["watched_by"], "Bob、Cy 正在观看");
+        assert_eq!(zh["tenths"], "5.0");
+        assert_eq!(zh["percent"], "6.2%");
+        assert_eq!(zh["connected_for"], "已连接 1 小时 2 分钟");
+        assert_eq!(
+            zh["link_summary"],
+            "近期：平均延迟 28 ms，最高 80 ms，平均丢包 0.8%，重连 1 次"
+        );
+    }
+
+    #[test]
+    fn the_time_online_reads_in_minutes_then_hours() {
+        let minute = 60 * 1000;
+        let read = |ms| connected_for(ms);
+        assert_eq!(read(59_999), "刚刚连接");
+        assert_eq!(read(42 * minute), "已连接 42 分钟");
+        assert_eq!(read(120 * minute), "已连接 2 小时");
+        speak_alone(Lang::En);
+        let en = [read(42 * minute), read(135 * minute)];
+        speak_alone(Lang::Zh);
+        assert_eq!(en, ["Connected for 42 min", "Connected for 2 h 15 min"]);
     }
 
     #[test]

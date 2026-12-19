@@ -20,7 +20,7 @@ use nsh_core::prelude::*;
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, fluent};
 use crate::state::State;
-use crate::{chat, column, dock, kept, rail, stage, tray, volume, welcome};
+use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 
 /// Where the client keeps its files, the name to set, a server to add at
 /// start, and optional media: `None` runs silent `()` so tests never open real
@@ -281,6 +281,7 @@ fn servers(state: State) -> View {
         .child(on(card(state), Layer::Base))
         .child(on(dock::dock(state), Layer::Controls))
         .child(volume::popover(state))
+        .child(drag::chip(state.mover))
         .child(when(
             move || picture.mounted(),
             move || on(crate::viewer::viewer(state, picture), Layer::Cover),

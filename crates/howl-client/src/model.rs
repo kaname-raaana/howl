@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use howl_proto::{
     ChatFile, ClientMsg, CloseReason, Denied, MAX_CHAT_CHARS, MAX_FILE, OutOfWindow, Picture,
-    Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality, VoiceState,
+    Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality, VoiceState, now_ms,
 };
 use tokio::time::Instant;
 
@@ -31,6 +31,7 @@ use crate::view::{
 mod admin;
 mod conn;
 mod fx;
+mod health;
 mod images;
 mod media;
 mod messages;
@@ -201,6 +202,8 @@ struct Session {
     tries: conn::Tries,
     /// When it came up.
     since: Instant,
+    /// `since` by this device's clock, for the front end.
+    since_ms: u64,
     presence: presence::Sent,
     messages: messages::Sent,
     pending: admin::Pending,
@@ -224,6 +227,8 @@ struct Entry {
     /// while it comes back. Read only while the link is down.
     device_until: Option<Instant>,
     started: shares::Starts,
+    /// The link since it last came up from off.
+    health: health::Health,
 }
 
 /// The hold of a drop, `conn::ASKED_HOLD` from the drop: until when what
@@ -784,11 +789,7 @@ impl Model {
                 }
             }
             LinkEvent::Msg(msg) => self.on_msg(key, msg, now),
-            LinkEvent::Rtt(rtt) => {
-                if let Some(room) = e.room.as_mut() {
-                    room.set_latency(rtt);
-                }
-            }
+            LinkEvent::Rtt(rtt) => e.health.pong(rtt.as_millis(), now_ms()),
             LinkEvent::Closed(reason) => e.closed(reason, now, &mut self.shares, &mut self.fx),
             LinkEvent::KeyChanged => {
                 let refused = Conn::Refused(Refusal::KeyChanged);
@@ -1490,6 +1491,20 @@ impl Model {
         (m.speaker != MIC).then_some(m.speaker)
     }
 
+    /// The server's voice datagram `seq` of this link's session came,
+    /// with `voice`'s frame: it counts toward the link's loss, whoever
+    /// spoke. The media's speaker for it.
+    pub fn voice_in(&mut self, key: ServerKey, link: u64, seq: u64, voice: VoiceId) -> Option<u32> {
+        let e = entry(&mut self.servers, key)?;
+        if e.conn.session()?.link != link {
+            return None;
+        }
+        if e.health.voice(seq) {
+            self.fx.server_changed();
+        }
+        self.speaker(key, link, voice)
+    }
+
     /// The media's speaker for the sound of the share this link watches.
     pub fn share_speaker(&self, key: ServerKey, link: u64) -> Option<u32> {
         let e = self.servers.iter().find(|e| e.saved.key == key)?;
@@ -1704,6 +1719,7 @@ impl Entry {
             later: None,
             device_until: None,
             started: shares::Starts::default(),
+            health: health::Health::default(),
         }
     }
 

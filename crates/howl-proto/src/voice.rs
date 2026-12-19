@@ -90,6 +90,13 @@ pub fn datagram_id(datagram: &[u8]) -> Option<VoiceId> {
     Some(VoiceId(u32::from_be_bytes(*datagram.first_chunk()?)))
 }
 
+/// The sequence number in the header; authentic once `Opener::open`
+/// accepted the datagram. Each `Sealer` numbers its datagrams 0, 1, 2…
+pub fn datagram_seq(datagram: &[u8]) -> Option<u64> {
+    let header: &[u8; HEADER] = datagram.first_chunk()?;
+    Some(u64::from_be_bytes(*header.last_chunk()?))
+}
+
 pub struct Sealer {
     cipher: ChaCha20Poly1305,
     /// The datagram's first four bytes: a voice session or a lane.
@@ -270,6 +277,9 @@ mod tests {
         let (mut sealer, mut opener) = pair();
         let datagram = sealer.seal(&uplink(3, b"hi"));
         assert_eq!(datagram_id(&datagram), Some(VoiceId(7)));
+        assert_eq!(datagram_seq(&datagram), Some(0));
+        assert_eq!(datagram_seq(&sealer.seal(b"")), Some(1));
+        assert_eq!(datagram_seq(&datagram[..HEADER - 1]), None);
         let (plain, newest) = opener.open(&datagram).unwrap();
         assert_eq!(parse_uplink(&plain), Some((3, &b"hi"[..])));
         assert!(newest);
