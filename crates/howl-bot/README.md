@@ -48,6 +48,7 @@ It works with `run` and `dev`.
   A name changed after an admin approved the bot waits for an admin: until then the bot keeps the approved name.
 - `version`: the plugin's own version, as admins see it.
 - `run`: the program and its arguments. The runner starts it in the plugin directory.
+  On Windows, `python3` is often only the Microsoft Store shortcut, which prints "Python was not found" and exits. The runner then restarts the plugin again and again, and the bot never answers. Install Python from the Microsoft Store, or set `run` to `["py", "dice.py"]` for the python.org installer.
 - `scopes`: what the plugin asks the server for. Admins grant some or all of them.
 - `gates`: must be empty in api 1.
 
