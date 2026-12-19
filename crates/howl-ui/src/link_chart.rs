@@ -232,7 +232,7 @@ impl LinkChart {
         // Labels sit only where data never goes: the axis column left of
         // the plot, the row between the curve and the bars, and the time
         // row under the bars. In order of rank, a label that would meet one
-        // before it is left out, as a tick beside the 150 ms line.
+        // before it is left out.
         let label = |text: String, x, y, align, kind| Label {
             text,
             x,
@@ -291,7 +291,11 @@ impl LinkChart {
             ),
         ]
         .into_iter()
-        .chain(lines().map(|ms| label(ms.to_string(), axis, y(ms), Align::End, LabelKind::Axis)))
+        // The latency scale names only its ends: with 150 between them,
+        // a name on every grid line crowds the column.
+        .chain(
+            [0, ceiling].map(|ms| label(ms.to_string(), axis, y(ms), Align::End, LabelKind::Axis)),
+        )
         .chain([label(
             "0".into(),
             axis,
@@ -800,9 +804,14 @@ mod tests {
         assert_eq!(high.end.map(|d| d.poor), Some(true));
         let poor = (high.labels.iter()).find(|l| l.kind == LabelKind::Threshold && l.text == "150");
         assert_eq!(poor.map(|l| l.y), Some(high.poor_y));
-        let ticks = ["0", "100", "200", "300"];
-        assert!(ticks.iter().all(|t| texts(&high).contains(t)));
-        assert!(!texts(&low).contains(&"300"));
+        let ticks = |c: &LinkChart| {
+            (c.labels.iter())
+                .filter(|l| l.y <= c.bottom)
+                .map(|l| l.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ticks(&high), ["150", "0", "300"]);
+        assert_eq!(ticks(&low), ["150", "0", "200"]);
     }
 
     /// One ping of 3 s or 10 s leaves the grid readable: at most 6 lines,
@@ -821,12 +830,11 @@ mod tests {
                     .map(|w| w[0] - w[1])
                     .fold(f32::MAX, f32::min);
                 assert!(apart > FONT_NET_AXIS.line, "{slow}: {apart} apart");
-                // 200 sits too near the 150 line to keep its label.
                 let ticks: Vec<_> = (c.labels.iter())
                     .filter(|l| l.kind == LabelKind::Axis && l.y <= c.bottom)
                     .map(|l| l.text.as_str())
                     .collect();
-                assert_eq!(ticks, ["0", "400", "600", "800", "1000"]);
+                assert_eq!(ticks, ["0", "1000"]);
                 let top = c.places[58].map(|(_, y)| y);
                 assert_eq!(top, Some(c.top), "{slow} at the top");
                 assert_eq!(trend.tip(58, T0 + 20_000).value, format!("{slow} ms"));
