@@ -466,6 +466,42 @@ words! {
     THEME_DARK: "夜间", "Dark";
     THEME_WARM: "暖纸", "Warm";
     IDENTITY: "身份", "Identity";
+    // 身份's identity file, which carries this user to another device.
+    IDENTITY_FILE: "身份文件", "Identity file";
+    EXPORT_IDENTITY: "导出身份…", "Export identity…";
+    IMPORT_IDENTITY: "导入身份…", "Import identity…";
+    /// Under the two buttons, and in the form of each.
+    ONE_DEVICE_ONLINE: "同一身份同时只能在一台设备上在线，另一台设备会被登出。",
+        "An identity can be online on one device at a time. The other device is signed out.";
+    /// In the export form: what the file and its passphrase are worth.
+    KEEP_IDENTITY_SAFE: "任何人拿到文件和密码，都能以你的身份登录。",
+        "Anyone with the file and its passphrase can sign in as you.";
+    PASSPHRASE: "密码", "Passphrase";
+    PASSPHRASE_AGAIN: "再次输入密码", "Passphrase again";
+    EXPORT: "导出", "Export";
+    IMPORT: "导入", "Import";
+    /// The file the save dialog offers and the share sheet sends.
+    IDENTITY_FILE_NAME: "Howl 身份.howlid", "Howl identity.howlid";
+    /// Names `MIN_PASSPHRASE`, which a test checks.
+    PASSPHRASE_TOO_SHORT: "密码至少需要 8 个字符", "Use at least 8 characters";
+    PASSPHRASE_MISMATCH: "两次输入的密码不一致", "The passphrases do not match";
+    NOT_IDENTITY_FILE: "这不是 Howl 身份文件", "This is not a Howl identity file";
+    NEWER_IDENTITY_FILE: "此文件来自更新版本的 Howl", "This file is from a newer Howl";
+    WRONG_PASSPHRASE: "密码错误，或文件已损坏", "Wrong passphrase, or the file is damaged";
+    IDENTITY_NOT_SAVED: "无法保存身份文件", "Could not save the identity file";
+    IDENTITY_NOT_REPLACED: "无法替换身份，当前身份未变", "Could not replace the identity. It did not change.";
+    IDENTITY_WORKING: "请稍候…", "Please wait…";
+    IDENTITY_EXPORTED: "已导出身份", "Identity exported";
+    /// Android tells only the app the user chose, not whether it kept the
+    /// file.
+    IDENTITY_SHARED: "已交给所选应用，请在该应用中确认已保存",
+        "Handed to the chosen app. Check that it saved the file.";
+    IDENTITY_IMPORTED: "已导入身份，正在重新连接", "Identity imported. Reconnecting.";
+    IDENTITY_SAME: "这台设备已在使用此身份", "This device already uses this identity";
+    CONFIRM_IMPORT_TITLE: "替换这台设备的身份？", "Replace this device's identity?";
+    CONFIRM_IMPORT_DESC: "这台设备会以导入的身份重新连接各服务器，正在使用该身份的另一台设备会被登出。当前身份若未导出，将无法找回。",
+        "This device reconnects to each server with the imported identity. Another device that uses it is signed out. The current identity is lost unless you exported it.";
+    REPLACE_IDENTITY: "替换身份", "Replace identity";
     INPUT_DEVICE: "输入设备", "Input device";
     OUTPUT_DEVICE: "输出设备", "Output device";
     /// The one choice where the output chosen carries the microphone too.
@@ -546,6 +582,23 @@ words! {
     AVATAR: "头像", "Avatar";
     NOISE_SUPPRESSION: "降噪", "Noise suppression";
     ECHO_CANCELLATION: "回声消除", "Echo cancellation";
+    /// Beside the meter: the user hears their own voice as a call sends it.
+    MIC_TEST: "试音", "Test mic";
+    STOP_MIC_TEST: "停止试音", "Stop test";
+    /// Why 试音 is off: the user is in voice, which has the microphone.
+    MIC_TEST_IN_VOICE: "语音中无法试音", "Not available in voice";
+    /// Why 试音 is off: the speaker would play the voice back to the
+    /// microphone.
+    MIC_TEST_HEADPHONES: "请戴上耳机再试音", "Use headphones to test";
+    /// Why 试音 is off: the audio device failed, or the microphone is not
+    /// allowed.
+    MIC_TEST_NO_DEVICE: "音频设备不可用，无法试音", "Not available without an audio device";
+    /// Asked before 试音 starts on an output whose type does not say
+    /// whether the microphone hears it.
+    CONFIRM_MIC_TEST_TITLE: "请先戴上耳机", "Put on headphones first";
+    CONFIRM_MIC_TEST_DESC: "试音会播放你的声音。用扬声器播放可能产生啸叫。",
+        "The test plays your voice. Speakers can cause feedback.";
+    START_MIC_TEST: "开始试音", "Start test";
     /// The settings that tell the user of what happens: sounds and
     /// notifications.
     NOTIFICATIONS: "通知", "Notifications";
@@ -568,8 +621,8 @@ words! {
     /// The dock's voice line, pressed: the window shows the call's server.
     BACK_TO_CALL: "回到通话", "Back to call";
 
-    // Push to talk: the two modes, the talk key's row, and why it does not
-    // talk.
+    // Push to talk: the two modes, the hotkey rows, and why a key does not
+    // act.
     INPUT_MODE: "输入模式", "Input mode";
     VOICE_ACTIVITY: "语音激活", "Voice activity";
     /// How loud speech must be for 语音激活 to send: a mark on the meter.
@@ -578,9 +631,13 @@ words! {
     THRESHOLD_AUTO: "自动", "Auto";
     PUSH_TO_TALK: "按键说话", "Push to talk";
     TALK_KEY: "说话按键", "Talk key";
-    NO_TALK_KEY: "未设置", "Not set";
-    /// Unbinds the talk key.
-    CLEAR_TALK_KEY: "清除", "Clear";
+    /// Each press mutes or unmutes, in any app.
+    MUTE_KEY: "闭麦快捷键", "Mute shortcut";
+    /// Each press turns the sound off or on, in any app.
+    DEAFEN_KEY: "关闭声音快捷键", "Deafen shortcut";
+    NO_KEY: "未设置", "Not set";
+    /// Unbinds a row's key.
+    CLEAR_KEY: "清除", "Clear";
     /// While a capture waits; Escape binds nothing.
     PRESS_A_KEY: "请按下按键，Esc 取消", "Press a key. Esc cancels.";
     /// While secure input hides every other key.

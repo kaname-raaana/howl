@@ -4,12 +4,19 @@ use std::sync::atomic::AtomicUsize;
 use std::thread;
 
 use howl_audio::{
-    DEFAULT_BITRATE, Decoder, Device, DeviceError, DeviceEvent, Direction, Encoder, FRAME,
+    DEFAULT_BITRATE, Decoder, Device, DeviceError, DeviceEvent, Direction, Encoder, FRAME, Mic,
     SAMPLE_RATE,
 };
 
 use super::worker::{AudioCb, DeviceHandle, EventCb, lock};
 use super::*;
+
+fn mic(boundary: &Boundary) -> Mic {
+    Mic {
+        epoch: boundary.epoch(),
+        ..Mic::default()
+    }
+}
 
 fn sine(frames: usize) -> Vec<f32> {
     (0..frames * FRAME)
@@ -61,6 +68,7 @@ fn dev(uid: &str, name: &str, default: bool) -> Device {
         uid: uid.into(),
         name: crate::DeviceName::Given(name.into()),
         default,
+        playback: crate::view::AudioPlayback::Unknown,
     }
 }
 
@@ -150,7 +158,15 @@ impl FakeRig {
     fn process(&self, input: &[f32], output: &mut [f32]) {
         let epoch = lock(&self.0.boundary).as_ref().map_or(0, Boundary::epoch);
         if let Some(cb) = lock(&self.0.audio_cb).as_mut() {
-            cb(input, epoch, output);
+            cb(
+                input,
+                Mic {
+                    epoch,
+                    ..Mic::default()
+                },
+                output,
+                None,
+            );
         }
     }
 
@@ -624,17 +640,17 @@ fn switching_to_the_key_drops_the_gate_pre_roll_and_the_queue_at_once() {
     let talk = speech(6);
     let mut talk = talk.as_chunks::<FRAME>().0.iter();
     // Frame 0: Silero has no full window yet, so the gate holds it.
-    media.process(talk.next().unwrap(), boundary.epoch(), &mut out);
+    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty());
     // Frame 1 waits in the queue.
-    media.process(talk.next().unwrap(), boundary.epoch(), &mut out);
+    media.process(talk.next().unwrap(), mic(&boundary), &mut out, None);
     voice.set_talk(Some(false));
     voice.collect(&mut |f, _| sent.push(f));
     assert!(sent.is_empty(), "the key is up: {sent:?}");
     voice.set_talk(None);
     for chunk in talk {
-        media.process(chunk, boundary.epoch(), &mut out);
+        media.process(chunk, mic(&boundary), &mut out, None);
         voice.collect(&mut |f, _| sent.push(f));
     }
     assert!(!sent.is_empty(), "the gate sends speech again");
@@ -1101,4 +1117,34 @@ fn voice_denoises_by_default_and_toggles_off() {
         default_tail < off_tail * 0.25,
         "default denoise should suppress noise tail: default={default_tail}, off={off_tail}"
     );
+}
+
+/// 试音 plays the microphone until the device reports a new output, and
+/// stops there before the core hears of it: the core says again whether
+/// it may play on.
+#[test]
+fn a_new_output_stops_the_mic_test_until_the_core_plays_it_again() {
+    let (mut voice, rig) = running();
+    voice.set_talk(Some(true));
+    voice.set_loopback(true);
+    let tone = sine(30);
+    let mut played = Vec::new();
+    for chunk in tone.as_chunks::<FRAME>().0[..15].iter() {
+        let mut out = [0.0; FRAME];
+        rig.process(chunk, &mut out);
+        played.extend_from_slice(&out);
+    }
+    assert!(peak(&played) > 0.05, "the test plays: {}", peak(&played));
+    rig.emit(DeviceEvent::Switched {
+        input: dev("mic-1", "Mic", true),
+        output: dev("spk-2", "Spk 2", true),
+    });
+    let mut stopped = Vec::new();
+    for chunk in tone.as_chunks::<FRAME>().0[15..].iter() {
+        let mut out = [0.0; FRAME];
+        rig.process(chunk, &mut out);
+        stopped.extend_from_slice(&out);
+    }
+    assert_eq!(peak(&stopped), 0.0, "before the core saw it");
+    let _ = wait_events(&mut voice, 1);
 }

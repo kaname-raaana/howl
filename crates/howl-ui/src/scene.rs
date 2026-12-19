@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use howl_client::LinkMark;
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Color, Delivery, Denied, Failure, LEVEL_FLOOR,
-    MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, Names, Notice, NoticeKind, Older,
-    Refusal, Room, Server, ServerKey, Settings, Status, Threshold, Transmit, UserId,
+    MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest, MicTestBlock, Names, Notice,
+    NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings, Status, Threshold, Transmit,
+    UserId,
 };
 use howl_client::{Ban, BanTarget, Channel, ChannelId, Chat, DeviceKind, DeviceName};
 use pinyin::ToPinyin;
@@ -15,8 +16,10 @@ use pinyin::ToPinyin;
 use crate::language::Word;
 use crate::{strings, theme};
 
+mod runs;
 mod talk;
 mod voice;
+pub use runs::*;
 pub use talk::*;
 pub use voice::*;
 
@@ -232,6 +235,9 @@ pub struct Confirm {
     /// A second button that runs the action and more, such as a ban of
     /// the address too.
     pub also: Option<Word>,
+    /// The action removes or replaces something, so its button shows as
+    /// a danger.
+    pub destructive: bool,
 }
 
 impl Confirm {
@@ -241,6 +247,7 @@ impl Confirm {
             description,
             action,
             also: None,
+            destructive: true,
         }
     }
 }
@@ -557,6 +564,7 @@ fn ban_confirm(name: &str, suffix: Option<&str>) -> Confirm {
         description: strings::CONFIRM_BAN_DESC,
         action: strings::BAN,
         also: Some(strings::BAN_ADDRESS),
+        destructive: true,
     }
 }
 
@@ -1203,10 +1211,15 @@ pub fn countdown(retry_at_ms: u64, now_ms: u64) -> String {
     )
 }
 
-/// Whether 重新发送 can send a failed message of the chat shown, which is
-/// this user's channel: only while the server is online.
-pub fn can_resend(server: Option<&Server>) -> bool {
+/// Whether 重新发送 can send `m`, a failed message of the chat shown,
+/// which is this user's channel: only while the server is online, and
+/// only as its author. A message of an identity this device used before
+/// an import stays failed.
+pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
     Phase::of(server) == Phase::Online
+        && server
+            .and_then(|s| s.room.as_ref())
+            .is_some_and(|r| r.me == m.author)
 }
 
 /// Whether a server needs the user: it retries, or it refused them. The
@@ -1435,6 +1448,7 @@ pub struct VoiceSettings {
     pub echo_cancel: bool,
     /// `None` in 按键说话, where no gate decides.
     pub gate: Option<GateControl>,
+    pub mic_test: MicTestButton,
     pub error: Option<Word>,
     /// The user denied the microphone: the page offers the system's
     /// settings, where they allow it.
@@ -1448,6 +1462,60 @@ pub struct GateControl {
     pub auto: bool,
     /// The mark, which 自动 shows dimmed where turning it off puts it.
     pub db: i8,
+}
+
+/// 试音 beside the meter: its button, which starts or ends it, and why it
+/// cannot start, which the button's hint and the line under it say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MicTestButton {
+    pub label: Word,
+    /// A press ends it; else a press starts it.
+    pub running: bool,
+    /// A press asks `mic_test_confirm` before it starts it
+    /// (`Live::press_mic_test`).
+    pub ask: bool,
+    /// The button is off, for this reason.
+    pub blocked: Option<Word>,
+}
+
+impl MicTestButton {
+    fn of(test: MicTest) -> Self {
+        let off = Self {
+            label: strings::MIC_TEST,
+            running: false,
+            ask: false,
+            blocked: None,
+        };
+        match test {
+            MicTest::Off => off,
+            MicTest::Ask => Self { ask: true, ..off },
+            MicTest::Running => Self {
+                label: strings::STOP_MIC_TEST,
+                running: true,
+                ..off
+            },
+            MicTest::Blocked(why) => Self {
+                blocked: Some(match why {
+                    MicTestBlock::InVoice => strings::MIC_TEST_IN_VOICE,
+                    MicTestBlock::Loudspeaker => strings::MIC_TEST_HEADPHONES,
+                    MicTestBlock::Device => strings::MIC_TEST_NO_DEVICE,
+                }),
+                ..off
+            },
+        }
+    }
+}
+
+/// Asked before 试音 starts where the output may play into the room.
+pub fn mic_test_confirm() -> Confirm {
+    Confirm {
+        destructive: false,
+        ..Confirm::plain(
+            strings::CONFIRM_MIC_TEST_TITLE.get().into(),
+            strings::CONFIRM_MIC_TEST_DESC,
+            strings::START_MIC_TEST,
+        )
+    }
 }
 
 /// Where the mark starts when 自动 turns off: under a voice near the
@@ -1590,6 +1658,7 @@ pub fn voice_settings(audio: &Audio, settings: Option<&Settings>) -> VoiceSettin
             Some((Transmit::Voice, threshold)) => Some(GateControl::of(threshold)),
             None => Some(GateControl::of(Threshold::Auto)),
         },
+        mic_test: MicTestButton::of(audio.mic_test),
         error: audio_problem(audio),
         allow_mic: audio.mic_denied,
     }
@@ -1732,32 +1801,6 @@ pub fn message_words(m: &Message) -> String {
         (Some(attached), "") => attached.to_owned(),
         (Some(attached), text) => strings::spoken(&[text, attached]),
     }
-}
-
-/// A run of a message's text, and whether it is a mention.
-pub type TextRun = (String, bool);
-
-/// The text of `m` cut into runs, each mention the core marks one of its
-/// own, so every app marks it alike. A name two members share is one run.
-pub fn mention_runs(m: &Message) -> Vec<TextRun> {
-    let text = m.text.as_str();
-    let mut runs = Vec::new();
-    let mut at = 0;
-    for mention in &m.mentions {
-        let start = usize::from(mention.start);
-        if start < at || mention.span(text).is_none() {
-            continue;
-        }
-        if start > at {
-            runs.push((text[at..start].to_owned(), false));
-        }
-        at = usize::from(mention.end);
-        runs.push((text[start..at].to_owned(), true));
-    }
-    if at < text.len() {
-        runs.push((text[at..].to_owned(), false));
-    }
-    runs
 }
 
 #[cfg(test)]
@@ -1941,35 +1984,6 @@ mod tests {
 
     fn server(status: Status, room: Option<Room>) -> Server {
         fixture::server(howl_client::ServerKey([0; 32]), status, room)
-    }
-
-    #[test]
-    fn the_mentions_the_core_marks_are_runs_of_their_own() {
-        let at = |user: u8, start, end| howl_client::Mention {
-            user: UserId([user; 32]),
-            start,
-            end,
-        };
-        let said = |text: &str, mentions| Message {
-            text: text.into(),
-            mentions,
-            ..fixture::message(1, 2)
-        };
-        let run = |t: &str, m| (t.to_owned(), m);
-        assert_eq!(
-            mention_runs(&said("@林舟 八点半见", vec![at(1, 0, 7)])),
-            vec![run("@林舟", true), run(" 八点半见", false)]
-        );
-        // The name as written stays, whatever the member is called now.
-        assert_eq!(
-            mention_runs(&said("问@阿岚和@阿岚", vec![at(2, 3, 10), at(3, 3, 10)])),
-            vec![run("问", false), run("@阿岚", true), run("和@阿岚", false)]
-        );
-        assert_eq!(
-            mention_runs(&said("@林舟", vec![])),
-            vec![run("@林舟", false)]
-        );
-        assert_eq!(mention_runs(&said("", vec![])), Vec::<TextRun>::new());
     }
 
     #[test]
@@ -2175,7 +2189,8 @@ mod tests {
         assert_eq!(Phase::of(Some(&s)), Phase::Connecting);
         s.room = Some(room(1, vec![member(1, 1)]));
         assert_eq!(Phase::of(Some(&s)), Phase::Online);
-        assert!(can_resend(Some(&s)));
+        let mine = fixture::message(1, 1);
+        assert!(can_resend(Some(&s), &mine));
         s.status = Status::Connecting { attempt: 1 };
         assert!(Phase::of(Some(&s)).shows_room());
         s.status = retrying(2, 3200);
@@ -2186,7 +2201,7 @@ mod tests {
                 room: true
             }
         );
-        assert!(!can_resend(Some(&s)), "a room shown, but offline");
+        assert!(!can_resend(Some(&s), &mine), "a room shown, but offline");
         s.status = Status::Refused(Refusal::Full);
         assert_eq!(Phase::of(Some(&s)), Phase::Lobby(Some(Refusal::Full)));
         assert!(Phase::of(Some(&s)).asks_to_join());
@@ -2569,6 +2584,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(name.into()),
             default,
+            playback: howl_client::AudioPlayback::Unknown,
         }
     }
 
@@ -2745,6 +2761,37 @@ mod tests {
         let apart = voice_settings(&listed(false), Some(&base_settings()));
         assert_eq!(name(&apart.input), Some(strings::INPUT_DEVICE));
         assert_eq!(name(&apart.output), Some(strings::OUTPUT_DEVICE));
+    }
+
+    /// 试音 says what a press does, and while it cannot start, why.
+    #[test]
+    fn the_mic_test_button_says_what_a_press_does_or_why_it_is_off() {
+        let button = |mic_test| {
+            let audio = Audio {
+                mic_test,
+                ..Audio::default()
+            };
+            voice_settings(&audio, None).mic_test
+        };
+        let start = button(MicTest::Off);
+        assert_eq!(
+            (start.label, start.running, start.ask, start.blocked),
+            (strings::MIC_TEST, false, false, None)
+        );
+        let ask = button(MicTest::Ask);
+        assert_eq!(
+            (ask.label, ask.running, ask.ask, ask.blocked),
+            (strings::MIC_TEST, false, true, None)
+        );
+        let stop = button(MicTest::Running);
+        assert_eq!((stop.label, stop.running), (strings::STOP_MIC_TEST, true));
+        let why = |block| button(MicTest::Blocked(block)).blocked;
+        assert_eq!(why(MicTestBlock::InVoice), Some(strings::MIC_TEST_IN_VOICE));
+        assert_eq!(
+            why(MicTestBlock::Loudspeaker),
+            Some(strings::MIC_TEST_HEADPHONES)
+        );
+        assert_eq!(why(MicTestBlock::Device), Some(strings::MIC_TEST_NO_DEVICE));
     }
 
     /// 自动 is the default; turning it off puts the mark where it showed,

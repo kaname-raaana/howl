@@ -41,7 +41,11 @@ fn adding_a_saved_server_again_keeps_its_name() {
         (a.addr.as_str(), a.label.as_str(), a.name),
         ("new:1", "new", name)
     );
-    let restarted = Model::new(ME, t.store.load().unwrap(), Cache::empty("/images".into()));
+    let restarted = Model::new(
+        ME,
+        t.store.load(ME).unwrap(),
+        Cache::empty("/images".into()),
+    );
     let a = restarted.servers.iter().find(|e| e.saved.key == A).unwrap();
     assert_eq!(restarted.server(a).label, "new");
 
@@ -61,14 +65,14 @@ fn adding_a_saved_server_again_keeps_its_name() {
 fn the_server_chosen_for_the_mic_is_kept_across_starts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     t.online(A, vec![]);
     t.online(B, vec![]);
     t.act(Action::SetActive(B));
     drop(t);
-    let store = Store::open(&path).unwrap();
+    let store = Store::open(&path, ME).unwrap();
     let mut t = T {
-        m: Model::new(ME, store.load().unwrap(), Cache::empty("/images".into())),
+        m: Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into())),
         store,
         now: Instant::now(),
         files: Vec::new(),
@@ -93,13 +97,13 @@ fn the_server_chosen_for_the_mic_is_kept_across_starts() {
 /// Every setting the user changes comes back the same after a restart.
 #[test]
 fn every_setting_lasts_across_a_restart() {
-    use howl_audio::trigger::{Key, Trigger};
+    use howl_audio::trigger::{Bindings, Hotkey, Key, Trigger};
 
     use crate::view::Transmit;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("howl.db");
-    let mut t = T::with(Store::open(&path).unwrap());
+    let mut t = T::with(Store::open(&path, ME).unwrap());
     let quiet = Volume {
         db: -6,
         muted: false,
@@ -115,7 +119,11 @@ fn every_setting_lasts_across_a_restart() {
         Action::SetDenoise(false),
         Action::SetTransmit(Transmit::Key),
         Action::SetThreshold(Threshold::Level(-30)),
-        Action::SetTalkKey(Some(key)),
+        Action::SetKey(Hotkey::Talk, Some(key)),
+        Action::SetKey(
+            Hotkey::Deafen,
+            Some(Trigger::Key(Key::from_usage(0x69).unwrap())),
+        ),
         Action::SetCues(false),
         Action::SetNotify(false),
         Action::ShareQuality(ShareQuality::P720),
@@ -143,7 +151,15 @@ fn every_setting_lasts_across_a_restart() {
         avatar: None,
         transmit: Transmit::Key,
         threshold: Threshold::Level(-30),
-        talk_key: Some(key),
+        keys: {
+            let mut keys = Bindings::default();
+            keys.set(Hotkey::Talk, Some(key));
+            keys.set(
+                Hotkey::Deafen,
+                Some(Trigger::Key(Key::from_usage(0x69).unwrap())),
+            );
+            keys
+        },
         share_quality: ShareQuality::P720,
         share_fps: ShareFps::F30,
         share_bitrate: ShareBitrate::M4,
@@ -157,9 +173,9 @@ fn every_setting_lasts_across_a_restart() {
     assert_eq!(avatar(&before), Some(hash(1)));
     assert_eq!(no_avatar(before), set);
     drop(t);
-    let store = Store::open(&path).unwrap();
+    let store = Store::open(&path, ME).unwrap();
     let mut t = T {
-        m: Model::new(ME, store.load().unwrap(), Cache::empty("/images".into())),
+        m: Model::new(ME, store.load(ME).unwrap(), Cache::empty("/images".into())),
         store,
         now: Instant::now(),
         files: Vec::new(),

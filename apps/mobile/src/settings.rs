@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nsh_base::SliderValue;
+use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
 use howl_ui::core::{FieldProblem, Server, VERSION};
@@ -26,12 +27,13 @@ use howl_ui::task::{outlive, owned};
 use howl_ui::theme::{
     self, Appearance, PHONE, SPACE_2, SPACE_4, SPACE_6, SPACE_10, colors, dimmed, weight,
 };
+use howl_ui::transfer::Transfer;
 use howl_ui::update::{InstallOutcome, UpdateStatus, can_self_install};
 
 use crate::look::{avatar, label, reach};
 use crate::parts::{
-    Surface, Tile, bad_image, card, choices, group, item, link, menu_key, picture_menu, side_page,
-    slider_thumb, toggle,
+    Surface, Tile, bad_image, card, choices, footer, group, item, link, menu_key, picture_menu,
+    side_page, slider_thumb, text_key, toggle,
 };
 use crate::state::{Page, Setting, Side, State, seen};
 
@@ -287,6 +289,129 @@ fn identity(state: State) -> impl IntoElement {
                 )
             },
         ))
+        .child(identity_file(state))
+}
+
+/// 身份文件: 导出身份… and 导入身份…, the form of the one pressed, how the
+/// last one ended, and what one device online means.
+fn identity_file(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let live = state.live;
+    let (first, second) = (signal(String::new()), signal(String::new()));
+    let open = move |t: fn(&Transfer) -> bool| move || live.transfer.with(t);
+    let exporting = open(|t| matches!(t, Transfer::Export { .. }));
+    let importing = open(|t| matches!(t, Transfer::Import { .. }));
+    let export =
+        move || live.export_identity(state, &first.get_untracked(), &second.get_untracked());
+    let import = move || live.import_identity(&first.get_untracked(), crate::admin::ask);
+    let rows = view()
+        .child(action_row(
+            true,
+            strings::EXPORT_IDENTITY,
+            "export-identity",
+            move || {
+                batch(|| {
+                    first.set(String::new());
+                    second.set(String::new());
+                    live.start_export();
+                })
+            },
+        ))
+        .child(action_row(
+            false,
+            strings::IMPORT_IDENTITY,
+            "import-identity",
+            move || {
+                first.set(String::new());
+                live.pick_identity();
+            },
+        ))
+        .child(when(exporting, move || {
+            view()
+                .child(passphrase_row(strings::PASSPHRASE, "passphrase", first))
+                .child(passphrase_row(
+                    strings::PASSPHRASE_AGAIN,
+                    "passphrase-again",
+                    second,
+                ))
+                .child(action_row(false, strings::EXPORT, "export", export))
+                .child(action_row(
+                    false,
+                    strings::CANCEL,
+                    "cancel-identity",
+                    move || live.cancel_transfer(),
+                ))
+        }))
+        .child(when(importing, move || {
+            view()
+                .child(passphrase_row(strings::PASSPHRASE, "passphrase", first))
+                .child(action_row(false, strings::IMPORT, "import", import))
+                .child(action_row(
+                    false,
+                    strings::CANCEL,
+                    "cancel-identity",
+                    move || live.cancel_transfer(),
+                ))
+        }))
+        .child(dynamic(move || {
+            let (line, failed) = live.transfer.with(|t| Some((t.line()?, t.failed())))?;
+            Some(
+                item(false).child(
+                    label(line, l.body)
+                        .test_id("identity-line")
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .text_color(move || match failed {
+                            true => colors().danger,
+                            false => colors().text_secondary,
+                        }),
+                ),
+            )
+        }));
+    view()
+        .child(group(strings::IDENTITY_FILE, rows))
+        .child(footer(strings::ONE_DEVICE_ONLINE))
+        .child(when(exporting, || footer(strings::KEEP_IDENTITY_SAFE)))
+}
+
+/// A row that runs `press`, its title in the action color.
+fn action_row(
+    first: bool,
+    title: Word,
+    id: &'static str,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let l = &PHONE;
+    item(first)
+        .row_feedback()
+        .role(AccessibilityRole::Button)
+        .label(title)
+        .test_id(id)
+        .on_press(press)
+        .child(
+            label(title, l.row_title)
+                .flex_1()
+                .text_color(move || colors().action)
+                .accessibility_elements_hidden(true),
+        )
+}
+
+/// A row whose field shows what is typed as dots.
+fn passphrase_row(title: Word, id: &'static str, typed: Signal<String>) -> impl IntoElement {
+    let l = &PHONE;
+    item(false).child(
+        theme::field()
+            .flex_1()
+            .h(px(l.item))
+            .text_size(px(l.row_title))
+            .masked(true)
+            .value(move || typed.get())
+            .on_change(move |t: &str| typed.set(t.to_owned()))
+            .placeholder(title)
+            .role(AccessibilityRole::Textbox)
+            .label(title)
+            .test_id(id)
+            .return_key_type(ReturnKeyType::Done),
+    )
 }
 
 /// 消息通知 with what the system allows under it, and 提示音.
@@ -857,7 +982,9 @@ fn threshold(state: State) -> impl IntoElement {
     let meter = move || scene::meter(state.live.meter.get());
     state.live.shows(Feed::Meter, seen);
     let db_ref = element_ref();
-    group(
+    let test = move || state.live.voice_settings().mic_test;
+    let test_off = move || test().blocked.is_some();
+    let threshold = group(
         strings::VOICE_THRESHOLD,
         view()
             .child(
@@ -933,7 +1060,24 @@ fn threshold(state: State) -> impl IntoElement {
                             .tabular_nums()
                             .text_color(move || colors().text_secondary)
                             .element_ref(&db_ref),
+                    )
+                    .child(
+                        text_key(move || test().label)
+                            .test_id("mic-test")
+                            .disabled(test_off)
+                            .opacity(move || if test_off() { l.disabled } else { 1.0 })
+                            .on_press(move || state.live.press_mic_test(crate::admin::ask)),
                     ),
             ),
-    )
+    );
+    // Why 试音 is off, under the group.
+    let why = move || test().blocked;
+    view().child(threshold).child(when(
+        move || why().is_some(),
+        move || {
+            footer(move || why().unwrap_or_default().get())
+                .role(AccessibilityRole::Text)
+                .test_id("mic-test-why")
+        },
+    ))
 }

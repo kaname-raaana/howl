@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use howl_audio::trigger::{Access, Trigger};
+use howl_audio::trigger::{Access, Bindings, Hotkey, Trigger};
 pub use howl_audio::{
     Cue, Device as AudioDevice, DeviceError as AudioError, DeviceEvent as AudioEvent, DeviceKind,
-    DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Threshold,
+    DeviceName, Direction as AudioDirection, LEVEL_FLOOR, MicLevel, Playback as AudioPlayback,
+    Threshold,
 };
 pub use howl_proto::{
     Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite, InviteInfo,
@@ -180,14 +181,21 @@ pub enum Action {
     /// does, the device stays open out of a call, the muted microphone is
     /// rated too, and `Update::Meter` comes 25 times a second.
     Meter(bool),
-    /// Binds the talk key, or with `None` unbinds it. A trigger that
-    /// `Trigger::bindable` refuses changes nothing. It ends a capture.
-    SetTalkKey(Option<Trigger>),
-    /// While on, the next key or button the user presses becomes the talk
-    /// key; Escape ends the capture and binds nothing.
-    CaptureTalkKey(bool),
+    /// Starts or ends 试音. It starts only while a meter runs and
+    /// `Audio::mic_test` is not `Blocked`. At `MicTest::Ask`, the front end
+    /// asks the user first.
+    MicTest(bool),
+    /// Binds the hotkey, or with `None` unbinds it, as `Bindings::set`
+    /// does: a trigger another hotkey has moves to this one. It ends a
+    /// capture.
+    SetKey(Hotkey, Option<Trigger>),
+    /// While `Some`, the next key or button the user presses binds this
+    /// hotkey; Escape ends the capture and binds nothing. Where the
+    /// system has not asked the user for access yet (macOS), a capture
+    /// asks.
+    CaptureKey(Option<Hotkey>),
     /// Asks the system to let Howl see keys pressed in other apps, where
-    /// it asks the user (macOS), and only while the key mode is on.
+    /// it asks the user (macOS), and only while a listener runs.
     RequestKeyAccess,
     /// The talk button on screen is down. It talks in the key mode only;
     /// the front end sends `false` also when the button loses the pointer
@@ -838,7 +846,9 @@ pub struct Settings {
     pub transmit: Transmit,
     /// How loud speech must be for the voice gate to open.
     pub threshold: Threshold,
-    pub talk_key: Option<Trigger>,
+    /// The talk key acts in the key mode only; the mute and deafen keys
+    /// act in both modes.
+    pub keys: Bindings,
     /// The largest picture this user's shares send.
     pub share_quality: ShareQuality,
     pub share_fps: ShareFps,
@@ -861,21 +871,22 @@ pub enum Transmit {
     Key,
 }
 
-/// The talk key and button now; not kept.
+/// The hotkeys and the talk button now; not kept.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Talk {
-    /// `None` while the key mode is off and no capture runs, and until the
-    /// listener says.
+    /// `None` while no listener runs, and until it says. One runs in the
+    /// key mode, while a mute or deafen key is bound, and while a capture
+    /// waits.
     pub access: Option<Access>,
-    /// The next key or button pressed becomes the talk key.
-    pub capturing: bool,
+    /// The next key or button pressed binds this hotkey.
+    pub capturing: Option<Hotkey>,
     /// In the key mode, the talk key or the talk button is down and the
     /// microphone sends: the user talks. Muted or between servers, a
     /// press shows nothing.
     pub held: bool,
-    /// The talk key is one this device cannot see, such as Caps Lock on
+    /// The bindings of keys this device cannot see, such as Caps Lock on
     /// macOS.
-    pub unseen: bool,
+    pub unseen: Bindings,
 }
 
 /// What the client's audio device lists, runs on, or failed with.
@@ -897,6 +908,35 @@ pub struct Audio {
     /// The output chosen carries the microphone too, and `inputs` stays
     /// empty: one choice routes the whole call.
     pub output_carries_mic: bool,
+    pub mic_test: MicTest,
+}
+
+/// 试音: the user hears their own voice as a call would send it, through
+/// the meter's microphone. It keeps nothing: it ends with the meter, voice,
+/// a device that fails, the app going to the background, or a move to an
+/// output that may play into the room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MicTest {
+    /// A press starts it.
+    #[default]
+    Off,
+    /// The output's type does not say whether the microphone hears it, so
+    /// the user confirms they wear headphones before a press starts it.
+    Ask,
+    Running,
+    /// It cannot start now, nor run.
+    Blocked(MicTestBlock),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicTestBlock {
+    /// The user is in voice on a server, which has the microphone.
+    InVoice,
+    /// The output plays into the room, where the microphone would hear it
+    /// and feed back.
+    Loudspeaker,
+    /// The device failed, or the user took the microphone from the app.
+    Device,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

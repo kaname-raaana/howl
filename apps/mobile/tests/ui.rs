@@ -2280,6 +2280,10 @@ fn every_flow(os: Os) {
     covered.push(flows::LANGUAGE);
     check_update(os);
     covered.push(flows::CHECK_UPDATE);
+    mic_test(os);
+    covered.push(flows::MIC_TEST);
+    identity_file(os);
+    covered.push(flows::IDENTITY_FILE);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -3330,6 +3334,168 @@ fn drafts_stay_per_channel_and_through_a_pending_move() {
         until(&mut app, "游戏开黑 draft untouched", |a| {
             a.screen().input_text("id:message").unwrap() == Some("给开黑的话")
         });
+    });
+}
+
+/// 身份文件: 导出身份… sends this user's key, sealed with a passphrase
+/// typed twice, to the share sheet; 导入身份… opens 老许's file and, once
+/// confirmed, makes this phone 老许, who logs in again.
+fn identity_file(os: Os) {
+    use howl_server::Keypair;
+    use howl_ui::strings;
+    use nsh_core::JsonValue;
+    use nsh_testing::DialogAnswer;
+    let dirs = tempfile::tempdir().unwrap();
+    let (link, _) = server("杭州");
+    let peer_dir = dirs.path().join("老许");
+    let peer = Peer::join(&peer_dir, &link, "老许", 0, false);
+    let me = dirs.path().join("me");
+    let mut app = enter(os, &me, &link);
+    let shows = |a: &Headless, line: howl_ui::language::Word| a.screen().shows(line.get());
+    let on_disk = |dir: &std::path::Path| {
+        let private = std::fs::read(dir.join(howl_client::IDENTITY_FILE)).unwrap();
+        *Keypair::from_private(private.try_into().unwrap()).public()
+    };
+    let mine = on_disk(&me);
+    open_setting(&mut app, "me-identity");
+    assert!(shows(&app, strings::ONE_DEVICE_ONLINE));
+
+    let shared = JsonValue::from_iter([("action", JsonValue::from("shared"))]);
+    app.call_fake(SHARE, "answer", std::slice::from_ref(&shared))
+        .unwrap();
+    app.tap("id:export-identity");
+    app.type_text("id:passphrase", "correct horse").unwrap();
+    app.type_text("id:passphrase-again", "correct hors")
+        .unwrap();
+    app.tap("id:export");
+    until(&mut app, "the passphrases differ", |a| {
+        shows(a, strings::PASSPHRASE_MISMATCH)
+    });
+    app.type_text("id:passphrase-again", "e").unwrap();
+    app.tap("id:export");
+    // iOS answers once the app finished with the file; Android once the
+    // user chose the app, which reads the file after, so it stays.
+    let (done, stays) = match os {
+        Os::Ios => (strings::IDENTITY_EXPORTED, false),
+        _ => (strings::IDENTITY_SHARED, true),
+    };
+    until(&mut app, "exported", |a| shows(a, done));
+    let files = shared_files(&mut app);
+    assert_eq!(files.len(), 1, "{os:?}: {files:?}");
+    assert!(files[0].ends_with(".howlid"), "{files:?}");
+    let exists = |f: &String| std::path::Path::new(f).exists();
+    assert_eq!(exists(&files[0]), stays, "{os:?}");
+    if stays {
+        // The next export takes a path of its own, and the first file goes.
+        app.call_fake(SHARE, "answer", std::slice::from_ref(&shared))
+            .unwrap();
+        app.tap("id:export-identity");
+        app.type_text("id:passphrase", "correct horse").unwrap();
+        app.type_text("id:passphrase-again", "correct horse")
+            .unwrap();
+        app.tap("id:export");
+        let mut files = Vec::new();
+        for _ in 0..WAIT.as_millis() / 50 {
+            files = shared_files(&mut app);
+            if files.len() == 2 {
+                break;
+            }
+            app.tick(50);
+        }
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_ne!(files[0], files[1]);
+        assert!(!exists(&files[0]) && exists(&files[1]), "{files:?}");
+    }
+
+    let file = Keypair::from_private(
+        std::fs::read(peer_dir.join(howl_client::IDENTITY_FILE))
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    )
+    .export(b"other passphrase");
+    app.answer_picks_myself();
+    app.answer_dialogs_myself();
+    app.tap("id:import-identity");
+    until(&mut app, "the file picker", |a| a.pending_pick().is_some());
+    let data = nsh_core::ImageData::from(file);
+    let picked = nsh_core::picker::PickedFile::new("x.howlid", "application/octet-stream", data);
+    app.answer_pick(vec![picked]).unwrap();
+    app.type_text("id:passphrase", "other passphrase").unwrap();
+    app.tap("id:import");
+    until(&mut app, "the question", |a| a.pending_dialog().is_some());
+    assert_eq!(on_disk(&me), mine, "nothing changes before the answer");
+    let replace = DialogAnswer::Press(strings::REPLACE_IDENTITY.get().into());
+    app.answer_dialog(replace).unwrap();
+    until(&mut app, "imported", |a| {
+        shows(a, strings::IDENTITY_IMPORTED)
+    });
+    assert_eq!(on_disk(&me), on_disk(&peer_dir), "{os:?}");
+    drop(peer);
+}
+
+/// 试音 beside the meter: off in voice, with why under the group; out of
+/// voice a tap plays the microphone back, labelled 停止试音, after a
+/// question where the output's type does not say where it plays. The
+/// loudspeaker, the app going to the background and the page going each
+/// end it.
+fn mic_test(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let (link, _) = server("杭州");
+    let system = System::default();
+    let mut app = start_on(os, &dirs.path().join("me"), system.media(os));
+    welcome(&mut app, &link);
+    let off =
+        |a: &Headless, why| named(a, "试音").is_some_and(|n| n.disabled) && named(a, why).is_some();
+    let on = |a: &Headless| named(a, "试音").is_some_and(|n| !n.disabled);
+    open_setting(&mut app, "me-voice");
+    until(&mut app, "off in voice", |a| off(a, "语音中无法试音"));
+    open_my_channel(&mut app);
+    app.tap("role:button[离开]");
+    until(&mut app, "the call bar gone", |a| a.count("id:call") == 0);
+
+    app.answer_dialogs_myself();
+    open_setting(&mut app, "me-voice");
+    until(&mut app, "on out of voice", on);
+    app.tap("role:button[试音]");
+    until(&mut app, "the question", |a| a.pending_dialog().is_some());
+    assert_eq!(
+        app.pending_dialog().unwrap().title.as_deref(),
+        Some("请先戴上耳机"),
+        "{os:?}"
+    );
+    app.answer_dialog(DialogAnswer::Press("开始试音".into()))
+        .unwrap();
+    until(&mut app, "the test runs", |a| {
+        system.loopback() && named(a, "停止试音").is_some()
+    });
+    system.say(System::on_loudspeaker());
+    until(&mut app, "the loudspeaker ends it", |a| {
+        !system.loopback() && off(a, "请戴上耳机再试音")
+    });
+    system.say(System::on_headset());
+    until(&mut app, "on again", on);
+    app.tap("role:button[试音]");
+    until(&mut app, "the test runs again, unasked", |a| {
+        system.loopback() && a.pending_dialog().is_none()
+    });
+    let away = |e: &mut Environment| e.lifecycle = Lifecycle::Background;
+    app.set_environment("background", away).unwrap();
+    until(&mut app, "the back ends it", |_| !system.loopback());
+    app.set_environment("active", |e| e.lifecycle = Lifecycle::Active)
+        .unwrap();
+    // The device opens again on the phone's route, which asks again.
+    until(&mut app, "on in front", on);
+    app.tap("role:button[试音]");
+    until(&mut app, "the question again", |a| {
+        a.pending_dialog().is_some()
+    });
+    app.answer_dialog(DialogAnswer::Press("开始试音".into()))
+        .unwrap();
+    until(&mut app, "the test runs once more", |_| system.loopback());
+    to_channels(&mut app);
+    until(&mut app, "the page going ends it", |_| {
+        !system.loopback() && !system.metering()
     });
 }
 
@@ -6561,6 +6727,7 @@ fn the_open_audio_panel_fits_inside_the_call_bar() {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default: true,
+            playback: howl_ui::core::AudioPlayback::Unknown,
         };
         for (inputs, outputs, rows) in [
             (vec![port("mic")], vec![port("speaker")], 2),
@@ -7089,6 +7256,7 @@ fn a_device_menu_follows_the_system() {
         uid: uid.into(),
         name: howl_client::DeviceName::Given(name.into()),
         default,
+        playback: howl_ui::core::AudioPlayback::Unknown,
     };
     system.say(AudioEvent::Devices {
         inputs: Vec::new(),
@@ -7126,6 +7294,34 @@ fn a_mention_in_the_chat_is_marked() {
         assert!(plain.background.is_none(), "{os:?}: the rest is plain");
         let stranger = app.screen().span_style("text:@nobody").unwrap();
         assert!(stranger.background.is_none(), "{os:?}: no one by that name");
+    });
+}
+
+/// A web address in the chat reads as a link and a tap opens it in the
+/// browser; the words around it stay plain.
+#[test]
+fn a_web_address_in_the_chat_is_a_link_that_opens() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+        let mut app = enter(os, &dir.join("me"), &link);
+        until(&mut app, "阿岚", |a| named(a, "阿岚").is_some());
+        open_chat(&mut app);
+        lan.say_to("林舟", "房间 https://b23.tv/AbC9，快来");
+        until(&mut app, "the message", |a| {
+            nodes(a)
+                .iter()
+                .any(|n| n.name.ends_with("：房间 https://b23.tv/AbC9，快来"))
+        });
+        let address = app.screen().span_style("text:https://b23.tv/AbC9").unwrap();
+        let plain = app.screen().span_style("text:，快来").unwrap();
+        assert!(address.decoration.underline, "{os:?}: underlined");
+        assert!(!plain.decoration.underline, "{os:?}: the rest is plain");
+        assert_ne!(address.color, plain.color, "{os:?}: in its own color");
+        app.press("text:https://b23.tv/AbC9").unwrap();
+        until(&mut app, "the browser", |a| {
+            a.screen().opened_urls() == ["https://b23.tv/AbC9"]
+        });
     });
 }
 

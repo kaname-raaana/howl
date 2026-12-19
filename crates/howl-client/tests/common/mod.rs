@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use howl_client::trigger::{Busy, Report, Trigger};
+use howl_client::trigger::{Bindings, Busy, Report};
 use howl_client::{
     Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Failure, Hash,
     ImageError, Invite, InviteInfo, KeySink, Media, Member, MemberInfo, MicLevel, Room, Server,
@@ -240,15 +240,15 @@ pub struct Device {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Told {
-    Bind(Option<Trigger>),
+    Bind(Bindings),
     Capture(Option<u64>),
 }
 
 struct FakeKeys(Arc<Mutex<Vec<Told>>>);
 
 impl TalkKeys for FakeKeys {
-    fn bind(&self, trigger: Option<Trigger>) {
-        self.0.lock().unwrap().push(Told::Bind(trigger));
+    fn bind(&self, bindings: Bindings) {
+        self.0.lock().unwrap().push(Told::Bind(bindings));
     }
 
     fn capture(&self, request: Option<u64>) {
@@ -278,7 +278,7 @@ impl FakeMedia {
         self.0.lock().unwrap().events.push(event);
     }
 
-    /// Reports as the talk key's listener; `false` while none runs.
+    /// Reports as the hotkeys' listener; `false` while none runs.
     pub fn key(&self, report: Report) -> bool {
         let mut device = self.0.lock().unwrap();
         device.keys.as_mut().map(|sink| sink(report)).is_some()

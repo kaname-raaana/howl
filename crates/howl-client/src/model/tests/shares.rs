@@ -12,7 +12,7 @@ fn ended(sharer: UserId) -> ServerMsg {
 /// the next begins.
 #[test]
 fn a_share_goes_out_once_the_device_learned_it_encodes() {
-    let mut t = T::unlearned(Store::open(":memory:".as_ref()).unwrap());
+    let mut t = T::unlearned(Store::open(":memory:".as_ref(), ME).unwrap(), ME);
     t.act(Action::Connect(A));
     let link = t.link(A);
     t.welcome(A, link, &["Lobby"]);

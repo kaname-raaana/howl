@@ -360,6 +360,7 @@ impl Devices {
             uid,
             name: DeviceName::Given(name),
             default,
+            playback: howl_ui::core::AudioPlayback::Unknown,
         };
         Self(Some(AudioEvent::Devices {
             inputs: vec![device("mic".into(), "麦克风".into(), true)],
