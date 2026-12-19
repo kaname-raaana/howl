@@ -117,6 +117,17 @@ mod macos {
         titled(mtm, "Howl")
     }
 
+    /// The main window, then the popovers over it: each shows in a panel
+    /// of its own, a child window of the main window.
+    fn panes(mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
+        let Some(w) = window(mtm) else {
+            return Vec::new();
+        };
+        let mut all = vec![w.clone()];
+        all.extend((w.childWindows().unwrap_or_default().iter()).filter(|c| c.isVisible()));
+        all
+    }
+
     fn titled(mtm: MainThreadMarker, title: &str) -> Option<Retained<NSWindow>> {
         NSApplication::sharedApplication(mtm)
             .windows()
@@ -124,8 +135,9 @@ mod macos {
             .find(|w| w.isVisible() && w.title().to_string() == title)
     }
 
-    /// Every element under the window, in the order AppKit lists them;
-    /// objects that are no element are walked through, as VoiceOver does.
+    /// Every element under the window and its popovers, in the order
+    /// AppKit lists them; objects that are no element are walked through,
+    /// as VoiceOver does.
     fn tree() -> Vec<Element> {
         fn visit<T: NSAccessibility + Message>(e: &T, depth: usize, out: &mut Vec<Element>) {
             let element = e.isAccessibilityElement();
@@ -163,7 +175,7 @@ mod macos {
         let mut out = Vec::new();
         // The app mounts before AppKit shows the window: until then the
         // tree is empty, and `until` waits.
-        if let Some(w) = window(mtm) {
+        for w in panes(mtm) {
             visit(&*w.contentView().expect("content"), 0, &mut out);
         }
         out
@@ -205,12 +217,10 @@ mod macos {
         }
     }
 
-    /// Presses the element with this identifier or label through
-    /// `AXPress`.
+    /// Presses the element with this identifier or label, in the window
+    /// or a popover over it, through `AXPress`.
     fn press(id: &'static str) -> bool {
-        let mtm = MainThreadMarker::new().expect("main thread");
-        let root = window(mtm).unwrap().contentView().expect("content");
-        find(&root, id).is_some_and(|v| v.accessibilityPerformPress())
+        anywhere(id).is_some_and(|(_, v)| v.accessibilityPerformPress())
     }
 
     /// Clicks the middle of the view with this identifier or label, as a
@@ -314,20 +324,22 @@ mod macos {
     /// points, as a mouse would, so AppKit tracks it over the view. Quartz
     /// posts the event, through Python's ctypes: this crate's tests hold
     /// no `unsafe`.
-    fn hover(at: NSRect) {
-        hover_at(at, 0.5);
+    async fn hover(at: NSRect) {
+        hover_at(at, 0.5).await;
     }
 
     /// Moves the real pointer onto `at`, `across` of its width from its
-    /// left, at its middle's height.
-    fn hover_at(at: NSRect, across: f64) {
-        let mtm = MainThreadMarker::new().expect("main thread");
-        let high = NSScreen::screens(mtm)
-            .firstObject()
-            .expect("a screen")
-            .frame()
-            .size
-            .height;
+    /// left, at its middle's height. The main thread runs meanwhile, as
+    /// under a real mouse: while it waits, the window server sends the
+    /// moves to the window under a popover the app has not yet let take
+    /// the pointer, and the popover's view never sees the pointer rest.
+    async fn hover_at(at: NSRect, across: f64) {
+        let high = on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            let screen = NSScreen::screens(mtm).firstObject().expect("a screen");
+            screen.frame().size.height
+        })
+        .await;
         // AppKit counts up from the main screen's bottom; Quartz down
         // from its top.
         let (x, y) = (
@@ -557,7 +569,10 @@ mod macos {
         })
         .await;
         assert!(on_main(|| press("bell")).await, "AXPress on 通知");
-        until("the notes", |t| t.iter().any(|e| e.id == "inbox")).await;
+        until("the notes", |t| {
+            t.iter().any(|e| e.id == "inbox") && t.iter().any(|e| e.id == "read-all")
+        })
+        .await;
         shot("inbox").await;
         assert!(on_main(|| press("bell")).await, "AXPress on 通知 again");
         until("the notes closed", |t| !t.iter().any(|e| e.id == "inbox")).await;
@@ -610,7 +625,7 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            on_main(move || hover(at)).await;
+            hover(at).await;
             timer(Duration::from_millis(1200)).await;
             shot("tooltip").await;
         }
@@ -747,24 +762,18 @@ mod macos {
         f(PATH.lock().unwrap().as_ref().expect("the path"));
     }
 
-    /// The view with this identifier or label in any of the app's
-    /// windows, with its window: a popover over the dock is a window of
-    /// its own.
+    /// The view with this identifier or label in the window or a popover
+    /// over it, with its window.
     fn anywhere(id: &'static str) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
         let mtm = MainThreadMarker::new().expect("main thread");
-        NSApplication::sharedApplication(mtm)
-            .windows()
-            .iter()
-            .filter(|w| w.isVisible())
-            .find_map(|w| {
-                let root: Retained<NSView> = w.contentView()?;
-                let view = find(&root, id)?;
-                Some((w.clone(), view))
-            })
+        panes(mtm).into_iter().find_map(|w| {
+            let view = find(&*w.contentView()?, id)?;
+            Some((w, view))
+        })
     }
 
-    /// Reads the app's windows until the view `id` shows, for up to ten
-    /// seconds.
+    /// Reads the window and its popovers until the view `id` shows, for up
+    /// to ten seconds.
     async fn until_shown(id: &'static str) {
         for _ in 0..100 {
             if on_main(move || anywhere(id).is_some()).await {
@@ -866,7 +875,7 @@ mod macos {
             // before that.
             let (plot, end) = (28.0, at.size.width - 11.2);
             let x = plot + 54.5 / 60.0 * (end - plot);
-            on_main(move || hover_at(at, x / at.size.width)).await;
+            hover_at(at, x / at.size.width).await;
             until_shown("network-tip").await;
             shot("net-tip").await;
         }
@@ -1015,11 +1024,8 @@ mod macos {
             .await;
             // No note yet: the notes offer no 全部已读.
             assert!(on_main(|| press("bell")).await, "AXPress on 通知");
-            until("the empty notes", |t| t.iter().any(|e| e.id == "inbox")).await;
-            assert!(
-                on_main(|| top_of("read-all")).await.is_none(),
-                "no 全部已读"
-            );
+            let notes = until("the empty notes", |t| t.iter().any(|e| e.id == "inbox")).await;
+            assert!(!notes.iter().any(|e| e.id == "read-all"), "no 全部已读");
             shot("inbox-empty").await;
             println!("ok");
             std::process::exit(0);
