@@ -17,8 +17,8 @@ use crate::theme::{
 };
 use crate::trend::{LinkTrend, Span};
 
-/// The y-axis labels' column, left of the plot.
-const AXIS: f32 = 28.0;
+/// The y-axis labels' column, left of the plot: 1000 and its gap fit.
+pub const AXIS: f32 = 32.0;
 /// Above the latency curve's top.
 const TOP: f32 = 8.0;
 /// From the latency curve's bottom to the loss bars' top, where 丢包 sits.
@@ -27,9 +27,8 @@ const LOSS_GAP: f32 = 30.0;
 const AXIS_ROW: f32 = 18.0;
 /// Between an axis label and what it names.
 const LABEL_GAP: f32 = 6.0;
-/// Between a line and the label above it.
-const ABOVE: f32 = 4.0;
-/// 丢包's middle line, under the curve's bottom.
+/// The middle line of the row under the curve's bottom: 丢包 and each
+/// 重连.
 const HEADING: f32 = 16.0;
 /// Between two loss bars, and the least a bar is wide or tall.
 const BAR_GAP: f32 = 2.0;
@@ -103,6 +102,49 @@ pub struct Label {
     pub kind: LabelKind,
 }
 
+impl Label {
+    fn font(&self) -> Font {
+        match self.kind {
+            LabelKind::Axis | LabelKind::Threshold => FONT_NET_AXIS,
+            LabelKind::Heading => FONT_NET_HEADING,
+        }
+    }
+
+    /// The box its text takes, a line tall.
+    fn bounds(&self) -> Bounds {
+        let font = self.font();
+        let w = text_width(&self.text, font);
+        let left = match self.align {
+            Align::Start => self.x,
+            Align::Middle => self.x - w / 2.0,
+            Align::End => self.x - w,
+        };
+        let half = font.line / 2.0;
+        Bounds([left, self.y - half, left + w, self.y + half])
+    }
+}
+
+/// A box: its left, top, right and bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bounds([f32; 4]);
+
+impl Bounds {
+    fn meets(&self, other: &Bounds) -> bool {
+        let ([l, t, r, b], [ol, ot, or, ob]) = (self.0, other.0);
+        l < or && ol < r && t < ob && ot < b
+    }
+}
+
+/// How wide `text` draws in `font`, at most: a CJK character takes the
+/// font's size, any other well under it. Canvas text has no measure here,
+/// and a wide guess only leaves a label out sooner.
+fn text_width(text: &str, font: Font) -> f32 {
+    (text.chars())
+        .map(|c| if c > '\u{2E80}' { 1.0 } else { 0.62 })
+        .sum::<f32>()
+        * font.size
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
     Start,
@@ -114,7 +156,7 @@ pub enum Align {
 pub enum LabelKind {
     /// Scales, times and gaps: small, in tertiary text.
     Axis,
-    /// The poor lines' labels: small, in secondary text.
+    /// The poor lines' values: small, in secondary text.
     Threshold,
     /// 丢包, as the card's 延迟 above it.
     Heading,
@@ -183,6 +225,10 @@ impl LinkChart {
             poor: poor_latency(ms),
         });
 
+        // Labels sit only where data never goes: the axis column left of
+        // the plot, the row between the curve and the bars, and the time
+        // row under the bars. In order of rank, a label that would meet one
+        // before it is left out, as a tick beside the 150 ms line.
         let label = |text: String, x, y, align, kind| Label {
             text,
             x,
@@ -190,22 +236,24 @@ impl LinkChart {
             align,
             kind,
         };
-        let lines = || (0..=trend.ceiling_ms).step_by(trend.grid_ms as usize);
-        let mut labels: Vec<Label> = lines()
-            .map(|ms| {
-                let at = y(ms);
-                label(
-                    ms.to_string(),
-                    left - LABEL_GAP,
-                    at,
-                    Align::End,
-                    LabelKind::Axis,
-                )
-            })
-            .collect();
         let axis = left - LABEL_GAP;
-        labels.extend([
-            label("0".into(), axis, loss_bottom, Align::End, LabelKind::Axis),
+        let row = plot + HEADING;
+        let below = loss_bottom + LABEL_GAP + FONT_NET_AXIS.line / 2.0;
+        let lines = || (0..=trend.ceiling_ms).step_by(trend.grid_ms as usize);
+        let [oldest, middle] = match trend.span {
+            Span::TenMinutes => [10, 5].map(strings::minutes_ago),
+            Span::Hour => [strings::hours_ago(1), strings::minutes_ago(30)],
+        };
+        let reconnect = strings::RECONNECT_GAP.get();
+        let half = text_width(reconnect, FONT_NET_AXIS) / 2.0;
+        let ranked = [
+            label(
+                GOOD_LATENCY_MS.to_string(),
+                axis,
+                y(GOOD_LATENCY_MS),
+                Align::End,
+                LabelKind::Threshold,
+            ),
             label(
                 strings::permille(GOOD_LOSS_PERMILLE),
                 axis,
@@ -214,35 +262,12 @@ impl LinkChart {
                 LabelKind::Threshold,
             ),
             label(
-                strings::poor_above(GOOD_LATENCY_MS),
-                right,
-                y(GOOD_LATENCY_MS) - ABOVE - FONT_NET_AXIS.line / 2.0,
-                Align::End,
-                LabelKind::Threshold,
-            ),
-            label(
                 strings::PACKET_LOSS.get().to_owned(),
                 0.0,
-                plot + HEADING,
+                row,
                 Align::Start,
                 LabelKind::Heading,
             ),
-        ]);
-        labels.extend(gaps.iter().map(|(a, b)| {
-            label(
-                strings::RECONNECT_GAP.get().to_owned(),
-                (a + b) / 2.0,
-                top + ABOVE + FONT_NET_AXIS.line / 2.0,
-                Align::Middle,
-                LabelKind::Axis,
-            )
-        }));
-        let below = loss_bottom + LABEL_GAP + FONT_NET_AXIS.line / 2.0;
-        let [oldest, middle] = match trend.span {
-            Span::TenMinutes => [10, 5].map(strings::minutes_ago),
-            Span::Hour => [strings::hours_ago(1), strings::minutes_ago(30)],
-        };
-        labels.extend([
             label(oldest, left, below, Align::Start, LabelKind::Axis),
             label(
                 middle,
@@ -258,7 +283,34 @@ impl LinkChart {
                 Align::End,
                 LabelKind::Axis,
             ),
-        ]);
+        ]
+        .into_iter()
+        .chain(lines().map(|ms| label(ms.to_string(), axis, y(ms), Align::End, LabelKind::Axis)))
+        .chain([label(
+            "0".into(),
+            axis,
+            loss_bottom,
+            Align::End,
+            LabelKind::Axis,
+        )])
+        .chain(gaps.iter().map(|(a, b)| {
+            label(
+                reconnect.to_owned(),
+                ((a + b) / 2.0).clamp(left + half, right - half),
+                row,
+                Align::Middle,
+                LabelKind::Axis,
+            )
+        }));
+        let mut labels: Vec<Label> = Vec::new();
+        for l in ranked {
+            if !labels
+                .iter()
+                .any(|placed| placed.bounds().meets(&l.bounds()))
+            {
+                labels.push(l);
+            }
+        }
 
         LinkChart {
             width,
@@ -421,10 +473,9 @@ impl LinkChart {
         }
         painter = painter.text_baseline(CanvasTextBaseline::Middle);
         for l in &self.labels {
-            let (font, ink) = match l.kind {
-                LabelKind::Axis => (FONT_NET_AXIS, p.text_tertiary),
-                LabelKind::Threshold => (FONT_NET_AXIS, p.text_secondary),
-                LabelKind::Heading => (FONT_NET_HEADING, p.text_secondary),
+            let ink = match l.kind {
+                LabelKind::Axis => p.text_tertiary,
+                LabelKind::Threshold | LabelKind::Heading => p.text_secondary,
             };
             let align = match l.align {
                 Align::Start => CanvasTextAlign::Left,
@@ -432,7 +483,7 @@ impl LinkChart {
                 Align::End => CanvasTextAlign::Right,
             };
             painter = painter
-                .font(&css_font(font))
+                .font(&css_font(l.font()))
                 .fill_color(ink)
                 .text_align(align)
                 .fill_text(&l.text, l.x, l.y);
@@ -729,7 +780,8 @@ mod tests {
         assert_eq!(high.poor_y, at(150.0, 300.0));
         assert!(high.poor_y > low.poor_y, "a higher scale lowers the line");
         assert_eq!(high.end.map(|d| d.poor), Some(true));
-        assert!(texts(&high).contains(&"较差 150 ms"));
+        let poor = (high.labels.iter()).find(|l| l.kind == LabelKind::Threshold && l.text == "150");
+        assert_eq!(poor.map(|l| l.y), Some(high.poor_y));
         let ticks = ["0", "100", "200", "300"];
         assert!(ticks.iter().all(|t| texts(&high).contains(t)));
         assert!(!texts(&low).contains(&"300"));
@@ -751,8 +803,12 @@ mod tests {
                     .map(|w| w[0] - w[1])
                     .fold(f32::MAX, f32::min);
                 assert!(apart > FONT_NET_AXIS.line, "{slow}: {apart} apart");
-                let ticks = ["0", "200", "400", "600", "800", "1000"];
-                assert_eq!(texts(&c)[..lines.len()], ticks);
+                // 200 sits too near the 150 line to keep its label.
+                let ticks: Vec<_> = (c.labels.iter())
+                    .filter(|l| l.kind == LabelKind::Axis && l.y <= c.bottom)
+                    .map(|l| l.text.as_str())
+                    .collect();
+                assert_eq!(ticks, ["0", "400", "600", "800", "1000"]);
                 let top = c.places[58].map(|(_, y)| y);
                 assert_eq!(top, Some(c.top), "{slow} at the top");
                 assert_eq!(trend.tip(58, T0 + 20_000).value, format!("{slow} ms"));
@@ -760,12 +816,102 @@ mod tests {
         }
     }
 
+    /// No label meets another, the curve, a dot or a bar, whatever the
+    /// data: loss far over 5 %, a curve along the 150 ms line, a slow
+    /// ping, drops close together or at the edges, on the desktop and on
+    /// phones.
+    #[test]
+    fn no_label_meets_another_or_the_data() {
+        // As in the network flow: good, then slow with heavy loss, a
+        // drop, and good again.
+        let mut flow = pings((0..50).map(|i| (28 + i % 9, [0, 25, 80][i as usize % 3])));
+        flow.extend([
+            pong(500, 190, 1000, 120),
+            pong(510, 240, 1000, 453),
+            dropped(515),
+        ]);
+        flow.extend([
+            pong(535, 30, 1000, 0),
+            pong(545, 38, 1000, 20),
+            pong(555, 31, 1000, 0),
+        ]);
+        let along_150 = pings((0..60u16).map(|i| (140 + (i % 3) * 10, 500 * u32::from(i % 2))));
+        let slow = rtts(&[30, 3000, 30]);
+        let mut drops = rtts(&[30; 60]);
+        for at in [0, 25, 32, 40, 588] {
+            drops.insert(
+                drops.partition_point(|m| m.at_ms() < T0 + at * 1000),
+                dropped(at),
+            );
+        }
+        let cases = [
+            ("flow", flow),
+            ("along 150", along_150),
+            ("slow", slow),
+            ("drops", drops),
+        ];
+        for (name, marks) in cases.iter().chain([&("none", Vec::new())]) {
+            for span in [Span::TenMinutes, Span::Hour] {
+                for (width, plot) in [
+                    (328.0, 120.0),
+                    (260.0, 130.0),
+                    (300.0, 130.0),
+                    (350.0, 130.0),
+                ] {
+                    let now = marks.last().map_or(T0, |m| m.at_ms());
+                    let c = LinkChart::of(&LinkTrend::of(marks, span, now), width, plot);
+                    let at = format!("{name}, {span:?}, {width}");
+                    for (i, l) in c.labels.iter().enumerate() {
+                        let b = l.bounds();
+                        for other in &c.labels[i + 1..] {
+                            assert!(!b.meets(&other.bounds()), "{at}: {l:?} meets {other:?}");
+                        }
+                        let [left, top, right, bottom] = b.0;
+                        assert!(left >= 0.0 && right <= c.width, "{at}: {l:?} out");
+                        assert!(top >= 0.0 && bottom <= c.height, "{at}: {l:?} out");
+                        for mark in marks_of(&c) {
+                            assert!(!b.meets(&mark), "{at}: {l:?} meets {mark:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The boxes the data takes: the curve's line, the end dot with its
+    /// ring, and the bars.
+    fn marks_of(c: &LinkChart) -> Vec<Bounds> {
+        let around = |(x, y): (f32, f32), r: f32| Bounds([x - r, y - r, x + r, y + r]);
+        let mut marks = Vec::new();
+        for curve in &c.curves {
+            let mut from = curve.start;
+            marks.push(around(from, NET_LINE / 2.0));
+            for [a, b, to] in &curve.segments {
+                for k in 1..=20 {
+                    let t = k as f32 / 20.0;
+                    let u = 1.0 - t;
+                    let at = |p: f32, q: f32, r: f32, s: f32| {
+                        u * u * u * p + 3.0 * u * u * t * q + 3.0 * u * t * t * r + t * t * t * s
+                    };
+                    let point = (at(from.0, a.0, b.0, to.0), at(from.1, a.1, b.1, to.1));
+                    marks.push(around(point, NET_LINE / 2.0));
+                }
+                from = *to;
+            }
+        }
+        marks.extend(c.end.map(|d| around((d.x, d.y), NET_DOT + NET_LINE / 2.0)));
+        marks.extend((c.bars.iter()).map(|b| Bounds([b.x, b.top, b.x + b.width, c.loss_bottom])));
+        marks
+    }
+
     #[test]
     fn the_x_labels_follow_the_span() {
         let ten = chart(&rtts(&[30]));
         fn x(c: &LinkChart) -> Vec<&str> {
-            let all = texts(c);
-            all[all.len() - 3..].to_vec()
+            (c.labels.iter())
+                .filter(|l| l.y > c.loss_bottom)
+                .map(|l| l.text.as_str())
+                .collect()
         }
         assert_eq!(x(&ten), ["10 分钟前", "5 分钟前", "现在"]);
         let hour = chart_of(&rtts(&[30]), Span::Hour);

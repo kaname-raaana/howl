@@ -873,7 +873,7 @@ mod macos {
             // newest ping: the three good pings take the last three, the
             // 20 s down about one before them, and the poor two the two
             // before that.
-            let (plot, end) = (28.0, at.size.width - 11.2);
+            let (plot, end) = (f64::from(howl_ui::link_chart::AXIS), at.size.width - 11.2);
             let x = plot + 54.5 / 60.0 * (end - plot);
             hover_at(at, x / at.size.width).await;
             until_shown("network-tip").await;

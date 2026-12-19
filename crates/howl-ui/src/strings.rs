@@ -850,8 +850,6 @@ formatters! {
     in_channel(channel: &str => "Lobby") => "你在{channel}", "You are in {channel}";
     update_available(version: impl std::fmt::Display => "0.3.0") => "发现新版本 {version}", "Version {version} is available";
     new_version_badge(version: impl std::fmt::Display => "0.3.0") => "新版本 {version}", "v{version} available";
-    /// The dashed line on the network chart where latency turns poor.
-    poor_above(ms: u32 => 150) => "较差 {ms} ms", "Poor {ms} ms";
     /// An x label of the network chart.
     minutes_ago(n: u64 => 5) => "{n} 分钟前", "{n} min ago";
     /// An x label of the network chart.
