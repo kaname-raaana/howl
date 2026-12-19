@@ -811,7 +811,7 @@ mod tests {
     #[test]
     fn a_slow_ping_keeps_the_grid_readable() {
         for slow in [3000, 10_000] {
-            for (width, plot) in [(328.0, 120.0), (300.0, 130.0)] {
+            for (width, plot) in [(259.2, 96.0), (328.0, 120.0), (300.0, 130.0)] {
                 let marks = rtts(&[30, slow, 30]);
                 let trend = LinkTrend::of(&marks, Span::TenMinutes, T0 + 20_000);
                 let c = LinkChart::of(&trend, width, plot);
@@ -836,8 +836,9 @@ mod tests {
 
     /// No label meets another, the curve, a dot or a bar, whatever the
     /// data: loss far over 5 %, a curve along the 150 ms line, a slow
-    /// ping, drops close together or at the edges, on the desktop and on
-    /// phones.
+    /// ping, drops close together or at the edges, at every width from a
+    /// narrow phone's to a wide one's, and the desktop's plot heights and
+    /// the phones'.
     #[test]
     fn no_label_meets_another_or_the_data() {
         // As in the network flow: good, then slow with heavy loss, a
@@ -870,12 +871,10 @@ mod tests {
         ];
         for (name, marks) in cases.iter().chain([&("none", Vec::new())]) {
             for span in [Span::TenMinutes, Span::Hour] {
-                for (width, plot) in [
-                    (328.0, 120.0),
-                    (260.0, 130.0),
-                    (300.0, 130.0),
-                    (350.0, 130.0),
-                ] {
+                let sizes = [96.0, 120.0, 130.0]
+                    .into_iter()
+                    .flat_map(|plot| (240..=360).map(move |w| (w as f32, plot)));
+                for (width, plot) in sizes {
                     let now = marks.last().map_or(T0, |m| m.at_ms());
                     let c = LinkChart::of(&LinkTrend::of(marks, span, now), width, plot);
                     let at = format!("{name}, {span:?}, {width}");

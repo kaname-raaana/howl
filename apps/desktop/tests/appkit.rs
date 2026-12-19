@@ -905,6 +905,9 @@ mod macos {
         // ring on the panel's first stop.
         assert!(on_main(|| click("signal")).await, "a click on the signal");
         until_shown("network").await;
+        let size = on_main(|| anywhere("network").map(|(_, v)| v.frame().size)).await;
+        let size = size.expect("the panel");
+        println!("the network panel: {} × {} pt", size.width, size.height);
         shot("net-10m").await;
         if std::env::var("HOWL_SHOTS").is_ok() {
             let at = on_main(|| {

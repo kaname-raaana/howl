@@ -40,7 +40,7 @@ pub fn popover(state: State) -> View {
         view()
             .w(px(theme::NET_PANEL_WIDTH))
             .p(px(theme::NET_PAD))
-            .gap(px(theme::SPACE_8))
+            .gap(px(theme::SPACE_6))
             .rounded(px(look::radius_float())),
     )
     .text_color(move || colors().text_primary)
@@ -149,10 +149,10 @@ fn hero(
 /// 延迟 and the span's choice over the chart.
 fn card(state: State, trend: Memo<LinkTrend>, span: Signal<Span>) -> impl IntoElement {
     view()
-        .pt(px(theme::SPACE_6))
+        .pt(px(theme::SPACE_5))
         .px(px(theme::SPACE_6))
-        .pb(px(theme::SPACE_5))
-        .gap(px(theme::SPACE_5))
+        .pb(px(theme::SPACE_4))
+        .gap(px(theme::SPACE_4))
         .rounded(px(theme::RADIUS_NET_CARD))
         .bg(move || colors().fill_control)
         .border(px(theme::SPACE_HAIRLINE))
@@ -296,7 +296,7 @@ fn stats(trend: Memo<LinkTrend>) -> impl IntoElement {
                 column
             } else {
                 column
-                    .pl(px(theme::SPACE_7))
+                    .pl(px(theme::SPACE_5))
                     .border_l(px(theme::SPACE_HAIRLINE))
                     .border_color(move || colors().line)
             }
@@ -309,7 +309,7 @@ fn foot(server: Memo<Option<Server>>) -> impl IntoElement {
         .flex_row()
         .justify_between()
         .gap(px(theme::SPACE_6))
-        .pt(px(theme::SPACE_6))
+        .pt(px(theme::SPACE_5))
         .border_t(px(theme::SPACE_HAIRLINE))
         .border_color(move || colors().line)
         .child(line(
