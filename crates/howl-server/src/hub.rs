@@ -3185,4 +3185,90 @@ mod tests {
         let me = users.iter().find(|u| u.id == cy.id).unwrap();
         assert_eq!((me.availability, me.note.clone()), Default::default());
     }
+
+    /// The time from a `Say` to a reader's `Chat` through the hub's own
+    /// loop and a real database in WAL mode with `synchronous = NORMAL`:
+    /// one message at a time, then `BURST` sent at once. A measure, not a
+    /// check: `cargo test -p howl-server --lib say_latency -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore]
+    async fn say_latency() {
+        const ONE_AT_A_TIME: usize = 2000;
+        // Within what the hub holds while the disk works.
+        const BURST: usize = 100;
+        let dir = tempfile::tempdir().unwrap();
+        let seed = ["Lobby".into(), "Side".into()];
+        let (db, lock) = crate::store::open(&dir.path().join("chat.db"), &seed).unwrap();
+        let (writes, writer) = crate::store::writer(db, lock);
+        let (mut hub, _voice) = hub();
+        let (ann_invite, bob_invite) = (hub.book.member_invite(), hub.book.member_invite());
+        let kept = Kept {
+            recent: std::mem::take(&mut hub.recent),
+            book: hub.book.clone(),
+            index: Index::new(HashMap::new(), 1 << 30),
+            next_seq: 1,
+            reads: Reads::default(),
+        };
+        let (voice, _voice_rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(INBOX);
+        let ip_bans = watch::Sender::new(HashSet::new());
+        let running = tokio::spawn(run(rx, voice, writes, kept, (None, 50), ip_bans));
+        // Ann reads none of her echoes: her queue holds them all.
+        let queue = 2 * (ONE_AT_A_TIME + BURST);
+        let (ann, mut ann_link) = login([1; 32], 1, queue, Some(ann_invite));
+        let (bob, mut bob_link) = login([2; 32], 2, queue, Some(bob_invite));
+        let ann_id = ann.id;
+        tx.send(ToHub::Join(ann)).await.unwrap();
+        tx.send(ToHub::Join(bob)).await.unwrap();
+        // Each hears its own Welcome once the disk keeps its membership.
+        for link in [&mut ann_link, &mut bob_link] {
+            while !matches!(link.rx.recv().await, Some(ServerMsg::Welcome { .. })) {}
+        }
+        let say = |n: usize| ToHub::Act {
+            id: ann_id,
+            conn: 1,
+            act: say_to(
+                None,
+                SayId([n as u8, (n >> 8) as u8, (n >> 16) as u8, 1, 2, 3]),
+            ),
+        };
+        let heard = async |link: &mut Link| loop {
+            if let Some(ServerMsg::Chat { chat, .. }) = link.rx.recv().await {
+                return chat.seq;
+            }
+        };
+        let mut took = Vec::with_capacity(ONE_AT_A_TIME);
+        for n in 0..ONE_AT_A_TIME {
+            let start = std::time::Instant::now();
+            tx.send(say(n)).await.unwrap();
+            heard(&mut bob_link).await;
+            took.push(start.elapsed());
+        }
+        took.sort_unstable();
+        let at = |q: f64| took[((took.len() - 1) as f64 * q) as usize];
+        eprintln!(
+            "one at a time, {ONE_AT_A_TIME}: p50 {:?}, p90 {:?}, p99 {:?}, max {:?}",
+            at(0.5),
+            at(0.9),
+            at(0.99),
+            took[took.len() - 1]
+        );
+        let start = std::time::Instant::now();
+        for n in 0..BURST {
+            tx.send(say(ONE_AT_A_TIME + n)).await.unwrap();
+        }
+        let sent = start.elapsed();
+        for _ in 0..BURST {
+            heard(&mut bob_link).await;
+        }
+        eprintln!(
+            "burst of {BURST}: all sent in {sent:?}, all heard in {:?}",
+            start.elapsed()
+        );
+        tx.send(ToHub::Stop).await.unwrap();
+        running.await.unwrap();
+        tokio::task::spawn_blocking(move || writer.join().unwrap().unwrap())
+            .await
+            .unwrap();
+    }
 }
