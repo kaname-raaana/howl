@@ -155,3 +155,35 @@ fn every_datagram_of_the_session_counts_and_no_other() {
     pong(&mut t, link, 20);
     assert_eq!(losses(&mut t), [(2, 0)]);
 }
+
+/// A late datagram that corrects a ping already shown reaches the front
+/// end, so a grade poor by loss does not stay poor until the next ping.
+/// A datagram that corrects nothing shown tells it nothing.
+#[test]
+fn a_late_correction_reaches_the_front_end() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    hear(&mut t, link, (0..100).filter(|s| !(90..96).contains(s)));
+    pong(&mut t, link, 33);
+    t.m.updates();
+    let shown = |t: &mut T| -> Vec<Vec<(u32, u32)>> {
+        (t.m.updates().into_iter())
+            .filter_map(|u| match u {
+                Update::Servers(s) => Some(s[0].room.as_ref().unwrap().link.clone()),
+                _ => None,
+            })
+            .map(|link| {
+                (link.iter())
+                    .filter_map(|m| match *m {
+                        LinkMark::Pong { due, lost, .. } => Some((due, lost)),
+                        LinkMark::Dropped { .. } => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    hear(&mut t, link, [100, 101]);
+    assert_eq!(shown(&mut t), Vec::<Vec<_>>::new(), "news of nothing shown");
+    hear(&mut t, link, [93]);
+    assert_eq!(shown(&mut t), [[(100, 5)]], "6 of 100 lost, then 5");
+}

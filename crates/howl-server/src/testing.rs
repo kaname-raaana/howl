@@ -22,6 +22,12 @@ pub async fn run_or_exit(server: Server, stop: impl Future<Output = ()>) {
     }
 }
 
+/// Whether a datagram from the server answers an address probe, and so
+/// is no voice: what a test path between an app and a server tells apart.
+pub fn is_probe_answer(datagram: &[u8]) -> bool {
+    howl_proto::probe::parse_answer(datagram).is_some()
+}
+
 /// A server that `spawn` runs.
 pub struct Spawned<T> {
     pub addr: SocketAddr,

@@ -63,8 +63,9 @@ impl Health {
     }
 
     /// The server's datagram `seq` of this session came, authentic and
-    /// not seen before.
-    pub(super) fn voice(&mut self, seq: u64) {
+    /// not seen before. Whether it corrected a mark already made: rare, as
+    /// only a datagram late across a ping does.
+    pub(super) fn voice(&mut self, seq: u64) -> bool {
         let h = &mut self.heard;
         if seq >= h.top {
             let skipped = seq - h.top;
@@ -80,23 +81,25 @@ impl Health {
             while h.missing.front().is_some_and(|(s, _)| h.top - s > REORDER) {
                 h.missing.pop_front();
             }
-            return;
+            return false;
         }
         let Some(i) = h.missing.iter().position(|(s, _)| *s == seq) else {
-            return;
+            return false;
         };
         let (_, mark) = h.missing.remove(i).expect("found");
         if mark == self.made {
             h.lost -= 1;
-            return;
+            return false;
         }
         let back = (self.made - mark) as usize;
         let mut marks = self.marks.to_vec();
         let i = marks.len().checked_sub(back);
-        if let Some(LinkMark::Pong { lost, .. }) = i.and_then(|i| marks.get_mut(i)) {
-            *lost -= 1;
-            self.marks = marks.into();
-        }
+        let Some(LinkMark::Pong { lost, .. }) = i.and_then(|i| marks.get_mut(i)) else {
+            return false;
+        };
+        *lost -= 1;
+        self.marks = marks.into();
+        true
     }
 
     fn push(&mut self, mark: LinkMark) {
