@@ -28,7 +28,7 @@ use crate::members::{Book, Extension, ExtensionLink, Invite, Member};
 use crate::reads::Reads;
 
 /// The wait before a batch the disk refused is tried again.
-const RETRY: Duration = Duration::from_secs(1);
+pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
 const VERSION: i32 = 2;
 /// The oldest schema `open` brings up to `VERSION`.

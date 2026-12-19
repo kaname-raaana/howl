@@ -2394,6 +2394,68 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// A message in a transaction the disk refuses reaches no one, however
+    /// often the writer tries it. Once the disk takes it, everyone hears it
+    /// once.
+    #[test]
+    fn a_chat_in_a_transaction_the_disk_refuses_reaches_no_one_until_it_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut hub, thread) = hub_on_disk(dir.path(), 1 << 30);
+        let side = rusqlite::Connection::open(dir.path().join("chat.db")).unwrap();
+        // Read marks are outside the savepoints of chat rows, so one that
+        // fails refuses the whole transaction.
+        side.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON read
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        ann.received();
+        bob.received();
+        let say = |text: &str| {
+            Act::Msg(ClientMsg::Say {
+                channel: None,
+                say_id: SayId::generate(),
+                text: text.into(),
+                mentions: Vec::new(),
+                image: None,
+                file: None,
+            })
+        };
+        // Its transaction holds no read mark, so it lands. Its post queues
+        // Ann's read mark, which the disk refuses from then on.
+        hub.act(ann.id, 1, say("first"));
+        let first = hub.next_seq - 1;
+        wait_for_disk(&mut hub, first);
+        ann.received();
+        bob.received();
+
+        // Every try of the batch that holds it holds the refused mark too.
+        hub.act(ann.id, 1, say("held"));
+        let held = hub.next_seq - 1;
+        std::thread::sleep(crate::store::RETRY * 2);
+        hub.release();
+        assert!(
+            ann.received().is_empty(),
+            "the author heard an unsaved chat"
+        );
+        assert!(bob.received().is_empty(), "a reader heard an unsaved chat");
+
+        side.execute_batch("DROP TRIGGER refuse").unwrap();
+        wait_for_disk(&mut hub, held);
+        for link in [&mut ann, &mut bob] {
+            let got = link.received();
+            let heard: Vec<_> = chats(&got)
+                .iter()
+                .map(|(_, c)| (c.seq, c.text.as_str()))
+                .collect();
+            assert_eq!(heard, [(held, "held")]);
+        }
+        drop(hub);
+        thread.join().unwrap();
+    }
+
     #[test]
     fn the_relay_learns_every_voice_session_and_forgets_dropped_ones() {
         let (mut hub, mut voice) = hub();
