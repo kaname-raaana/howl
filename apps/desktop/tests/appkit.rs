@@ -17,8 +17,8 @@
 //! held over 游戏开黑) and dropped. The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
-//! signal), then 网络 over the dock as net-10m, net-tip (the pointer on
-//! the poor stretch), net-1h and net-slow (one ping of 3 s).
+//! signal), then 网络 over the dock as net-10m, net-tip (two more poor
+//! pings, the pointer on one), net-1h and net-slow (one ping of 3 s).
 
 #[cfg(target_os = "macos")]
 mod support;
@@ -60,6 +60,8 @@ mod macos {
     use std::time::Duration;
 
     use howl_desktop::{Config, Invite, app, configure};
+    use howl_ui::link_chart::LinkChart;
+    use howl_ui::trend::{LinkTrend, Span};
     use nsh_core::prelude::*;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::AnyObject;
@@ -117,6 +119,17 @@ mod macos {
         titled(mtm, "Howl")
     }
 
+    /// The main window, then the popovers over it: each shows in a panel
+    /// of its own, a child window of the main window.
+    fn panes(mtm: MainThreadMarker) -> Vec<Retained<NSWindow>> {
+        let Some(w) = window(mtm) else {
+            return Vec::new();
+        };
+        let mut all = vec![w.clone()];
+        all.extend((w.childWindows().unwrap_or_default().iter()).filter(|c| c.isVisible()));
+        all
+    }
+
     fn titled(mtm: MainThreadMarker, title: &str) -> Option<Retained<NSWindow>> {
         NSApplication::sharedApplication(mtm)
             .windows()
@@ -124,8 +137,9 @@ mod macos {
             .find(|w| w.isVisible() && w.title().to_string() == title)
     }
 
-    /// Every element under the window, in the order AppKit lists them;
-    /// objects that are no element are walked through, as VoiceOver does.
+    /// Every element under the window and its popovers, in the order
+    /// AppKit lists them; objects that are no element are walked through,
+    /// as VoiceOver does.
     fn tree() -> Vec<Element> {
         fn visit<T: NSAccessibility + Message>(e: &T, depth: usize, out: &mut Vec<Element>) {
             let element = e.isAccessibilityElement();
@@ -163,7 +177,7 @@ mod macos {
         let mut out = Vec::new();
         // The app mounts before AppKit shows the window: until then the
         // tree is empty, and `until` waits.
-        if let Some(w) = window(mtm) {
+        for w in panes(mtm) {
             visit(&*w.contentView().expect("content"), 0, &mut out);
         }
         out
@@ -205,12 +219,10 @@ mod macos {
         }
     }
 
-    /// Presses the element with this identifier or label through
-    /// `AXPress`.
+    /// Presses the element with this identifier or label, in the window
+    /// or a popover over it, through `AXPress`.
     fn press(id: &'static str) -> bool {
-        let mtm = MainThreadMarker::new().expect("main thread");
-        let root = window(mtm).unwrap().contentView().expect("content");
-        find(&root, id).is_some_and(|v| v.accessibilityPerformPress())
+        anywhere(id).is_some_and(|(_, v)| v.accessibilityPerformPress())
     }
 
     /// Clicks the middle of the view with this identifier or label, as a
@@ -314,20 +326,22 @@ mod macos {
     /// points, as a mouse would, so AppKit tracks it over the view. Quartz
     /// posts the event, through Python's ctypes: this crate's tests hold
     /// no `unsafe`.
-    fn hover(at: NSRect) {
-        hover_at(at, 0.5);
+    async fn hover(at: NSRect) {
+        hover_at(at, 0.5).await;
     }
 
     /// Moves the real pointer onto `at`, `across` of its width from its
-    /// left, at its middle's height.
-    fn hover_at(at: NSRect, across: f64) {
-        let mtm = MainThreadMarker::new().expect("main thread");
-        let high = NSScreen::screens(mtm)
-            .firstObject()
-            .expect("a screen")
-            .frame()
-            .size
-            .height;
+    /// left, at its middle's height. The main thread runs meanwhile, as
+    /// under a real mouse: while it waits, the window server sends the
+    /// moves to the window under a popover the app has not yet let take
+    /// the pointer, and the popover's view never sees the pointer rest.
+    async fn hover_at(at: NSRect, across: f64) {
+        let high = on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            let screen = NSScreen::screens(mtm).firstObject().expect("a screen");
+            screen.frame().size.height
+        })
+        .await;
         // AppKit counts up from the main screen's bottom; Quartz down
         // from its top.
         let (x, y) = (
@@ -557,7 +571,10 @@ mod macos {
         })
         .await;
         assert!(on_main(|| press("bell")).await, "AXPress on 通知");
-        until("the notes", |t| t.iter().any(|e| e.id == "inbox")).await;
+        until("the notes", |t| {
+            t.iter().any(|e| e.id == "inbox") && t.iter().any(|e| e.id == "read-all")
+        })
+        .await;
         shot("inbox").await;
         assert!(on_main(|| press("bell")).await, "AXPress on 通知 again");
         until("the notes closed", |t| !t.iter().any(|e| e.id == "inbox")).await;
@@ -610,7 +627,7 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            on_main(move || hover(at)).await;
+            hover(at).await;
             timer(Duration::from_millis(1200)).await;
             shot("tooltip").await;
         }
@@ -747,24 +764,18 @@ mod macos {
         f(PATH.lock().unwrap().as_ref().expect("the path"));
     }
 
-    /// The view with this identifier or label in any of the app's
-    /// windows, with its window: a popover over the dock is a window of
-    /// its own.
+    /// The view with this identifier or label in the window or a popover
+    /// over it, with its window.
     fn anywhere(id: &'static str) -> Option<(Retained<NSWindow>, Retained<NSView>)> {
         let mtm = MainThreadMarker::new().expect("main thread");
-        NSApplication::sharedApplication(mtm)
-            .windows()
-            .iter()
-            .filter(|w| w.isVisible())
-            .find_map(|w| {
-                let root: Retained<NSView> = w.contentView()?;
-                let view = find(&root, id)?;
-                Some((w.clone(), view))
-            })
+        panes(mtm).into_iter().find_map(|w| {
+            let view = find(&*w.contentView()?, id)?;
+            Some((w, view))
+        })
     }
 
-    /// Reads the app's windows until the view `id` shows, for up to ten
-    /// seconds.
+    /// Reads the window and its popovers until the view `id` shows, for up
+    /// to ten seconds.
     async fn until_shown(id: &'static str) {
         for _ in 0..100 {
             if on_main(move || anywhere(id).is_some()).await {
@@ -773,6 +784,19 @@ mod macos {
             timer(Duration::from_millis(100)).await;
         }
         panic!("{id} never showed");
+    }
+
+    /// The texts of `view` and the views in it, each once, in order.
+    fn texts_in(view: &NSView, out: &mut Vec<String>) {
+        let label = view.accessibilityLabel().map(|l| l.to_string());
+        for t in [label.unwrap_or_default(), text(view.accessibilityValue())] {
+            if !t.is_empty() && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        for child in view.subviews().iter() {
+            texts_in(&child, out);
+        }
     }
 
     /// The latency the dock's signal says.
@@ -847,11 +871,38 @@ mod macos {
         // ring on the panel's first stop.
         assert!(on_main(|| click("signal")).await, "a click on the signal");
         until_shown("network").await;
+        let size = on_main(|| anywhere("network").map(|(_, v)| v.frame().size)).await;
+        let size = size.expect("the panel");
+        println!("the network panel: {} × {} pt", size.width, size.height);
         shot("net-10m").await;
         if std::env::var("HOWL_SHOTS").is_ok() {
+            // Two poor pings in a row, as the panel's chip says: the
+            // newest point sits in the last slot until half a step after
+            // it came, then one slot left, so the slot before the last
+            // always holds one of the two, and the path keeps each next
+            // ping as slow. The tip hides from VoiceOver, as the chart's
+            // own label speaks, so the chip is what tells a poor point.
+            for (ms, lose) in [(190, 12), (240, 9)] {
+                ping_at(ms, lose).await;
+            }
+            let poor = || async {
+                let grade = on_main(|| {
+                    let mut out = Vec::new();
+                    if let Some((_, chip)) = anywhere("network-grade") {
+                        texts_in(&chip, &mut out);
+                    }
+                    out
+                });
+                let grade = grade.await;
+                assert!(grade.iter().any(|t| t == "较差"), "the chip: {grade:?}");
+            };
+            poor().await;
+            // The canvas, its first view: it runs on past the view's
+            // right into the halo's room.
             let at = on_main(|| {
                 let (w, chart) = anywhere("network-chart")?;
-                Some(w.convertRectToScreen(chart.convertRect_toView(chart.bounds(), None)))
+                let canvas = chart.subviews().firstObject()?;
+                Some(w.convertRectToScreen(canvas.convertRect_toView(canvas.bounds(), None)))
             })
             .await
             .expect("the chart");
@@ -860,15 +911,18 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            // A poor point. Each point is 10 s, the newest centred on the
-            // newest ping: the three good pings take the last three, the
-            // 20 s down about one before them, and the poor two the two
-            // before that.
-            let (plot, end) = (28.0, at.size.width - 11.2);
-            let x = plot + 54.5 / 60.0 * (end - plot);
-            on_main(move || hover_at(at, x / at.size.width)).await;
+            // The pointer rests on the slot's middle, as the chart lays
+            // its slots out at the canvas's width.
+            let chart = LinkChart::of(
+                &LinkTrend::of(&[], Span::TenMinutes, 0),
+                at.size.width as f32,
+                howl_ui::theme::NET_CHART,
+            );
+            let x = f64::from(chart.hover(howl_ui::trend::POINTS - 2).x);
+            hover_at(at, x / at.size.width).await;
             until_shown("network-tip").await;
             shot("net-tip").await;
+            poor().await;
         }
         let pressed =
             on_main(|| anywhere("1 小时").is_some_and(|(_, v)| v.accessibilityPerformPress()));
@@ -1015,11 +1069,8 @@ mod macos {
             .await;
             // No note yet: the notes offer no 全部已读.
             assert!(on_main(|| press("bell")).await, "AXPress on 通知");
-            until("the empty notes", |t| t.iter().any(|e| e.id == "inbox")).await;
-            assert!(
-                on_main(|| top_of("read-all")).await.is_none(),
-                "no 全部已读"
-            );
+            let notes = until("the empty notes", |t| t.iter().any(|e| e.id == "inbox")).await;
+            assert!(!notes.iter().any(|e| e.id == "read-all"), "no 全部已读");
             shot("inbox-empty").await;
             println!("ok");
             std::process::exit(0);
