@@ -4,7 +4,7 @@
 
 use howl_ui::core::Server;
 use howl_ui::icons;
-use howl_ui::link_chart::{LinkChart, chip_ink, link_chart, link_ink};
+use howl_ui::link_chart::{HALO_ROOM, LinkChart, chip_ink, link_chart, link_ink};
 use howl_ui::scene;
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, colors};
@@ -16,11 +16,12 @@ use crate::look::{self, floating};
 use crate::parts::Typeset;
 use crate::state::State;
 
-/// The chart's width: the card's inside, and on the right the room the
-/// end dot's halo takes, which runs into the card's padding.
-const CHART_WIDTH: f32 =
-    theme::NET_PANEL_WIDTH - theme::NET_PAD - theme::NET_PAD - theme::SPACE_6 - theme::SPACE_6
-        + theme::NET_HALO * theme::HALO_TO;
+/// The chart's width: the card's inside, within its padding and its
+/// hairline border, and the end dot's halo room.
+const CHART_WIDTH: f32 = theme::NET_PANEL_WIDTH
+    - (theme::NET_PAD + theme::SPACE_HAIRLINE + theme::SPACE_6)
+    - (theme::NET_PAD + theme::SPACE_HAIRLINE + theme::SPACE_6)
+    + HALO_ROOM;
 
 /// The panel of the call's server; it shows while there is a call.
 pub fn popover(state: State) -> View {
@@ -41,7 +42,7 @@ pub fn popover(state: State) -> View {
         view()
             .w(px(theme::NET_PANEL_WIDTH))
             .p(px(theme::NET_PAD))
-            .gap(px(theme::SPACE_8))
+            .gap(px(theme::SPACE_6))
             .rounded(px(look::radius_float())),
     )
     .text_color(move || colors().text_primary)
@@ -150,10 +151,10 @@ fn hero(
 /// 延迟 and the span's choice over the chart.
 fn card(state: State, trend: Memo<LinkTrend>, span: Signal<Span>) -> impl IntoElement {
     view()
-        .pt(px(theme::SPACE_6))
+        .pt(px(theme::SPACE_5))
         .px(px(theme::SPACE_6))
-        .pb(px(theme::SPACE_5))
-        .gap(px(theme::SPACE_5))
+        .pb(px(theme::SPACE_4))
+        .gap(px(theme::SPACE_4))
         .rounded(px(theme::RADIUS_NET_CARD))
         .bg(move || colors().fill_control)
         .border(px(theme::SPACE_HAIRLINE))
@@ -297,7 +298,7 @@ fn stats(trend: Memo<LinkTrend>) -> impl IntoElement {
                 column
             } else {
                 column
-                    .pl(px(theme::SPACE_7))
+                    .pl(px(theme::SPACE_5))
                     .border_l(px(theme::SPACE_HAIRLINE))
                     .border_color(move || colors().line)
             }
@@ -310,7 +311,7 @@ fn foot(server: Memo<Option<Server>>) -> impl IntoElement {
         .flex_row()
         .justify_between()
         .gap(px(theme::SPACE_6))
-        .pt(px(theme::SPACE_6))
+        .pt(px(theme::SPACE_5))
         .border_t(px(theme::SPACE_HAIRLINE))
         .border_color(move || colors().line)
         .child(line(
