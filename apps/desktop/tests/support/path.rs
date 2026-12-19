@@ -3,6 +3,7 @@
 //! loses a share of the voice it passes, and can cut the link and refuse
 //! new ones until it is mended.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,10 @@ struct Bends {
     delay_ms: AtomicU64,
     /// One in this many datagrams to the app is lost; none at 0.
     lose_one_in: AtomicU64,
+    /// The server's datagrams to the app so far, and of them the lost,
+    /// the cut ones included.
+    passed: AtomicU64,
+    lost: AtomicU64,
     cut: AtomicBool,
     links: Mutex<Vec<AbortHandle>>,
 }
@@ -76,8 +81,7 @@ impl Path {
         (self.bends.delay_ms).store(delay.as_millis() as u64, Ordering::SeqCst);
     }
 
-    /// One in `n` voice datagrams to the app is lost from now on; none
-    /// at 0.
+    /// One in `n` datagrams to the app is lost from now on; none at 0.
     pub fn lose_one_in(&self, n: u64) {
         self.bends.lose_one_in.store(n, Ordering::SeqCst);
     }
@@ -92,6 +96,15 @@ impl Path {
 
     pub fn mend(&self) {
         self.bends.cut.store(false, Ordering::SeqCst);
+    }
+
+    /// The server's datagrams to the app so far, and of them the lost.
+    pub fn counts(&self) -> (u64, u64) {
+        let b = &self.bends;
+        (
+            b.passed.load(Ordering::SeqCst),
+            b.lost.load(Ordering::SeqCst),
+        )
     }
 }
 
@@ -127,32 +140,46 @@ async fn held(
     let _ = writer.await;
 }
 
-/// Voice both ways, as it comes, while the path is not cut.
+/// Datagrams both ways, as they come, while the path is not cut. Each
+/// of the app's sockets gets its own socket to the server, as a NAT keeps
+/// a mapping per source: the server's answers to one socket never reach
+/// another, as when the share plane's probe would take the voice.
 async fn datagrams(app_side: UdpSocket, server: SocketAddr, bends: Arc<Bends>) {
-    let up = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let mut app = None;
-    let mut passed = 0u64;
-    let (mut a, mut b) = (vec![0; 2048], vec![0; 2048]);
+    let app_side = Arc::new(app_side);
+    let mut ups: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
+    let mut buf = vec![0; 2048];
     loop {
-        tokio::select! {
-            got = app_side.recv_from(&mut a) => {
-                let Ok((n, from)) = got else { continue };
-                app = Some(from);
-                if !bends.cut.load(Ordering::SeqCst) {
-                    let _ = up.send_to(&a[..n], server).await;
-                }
+        let Ok((n, from)) = app_side.recv_from(&mut buf).await else {
+            continue;
+        };
+        let up = match ups.get(&from) {
+            Some(up) => up.clone(),
+            None => {
+                let up = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+                tokio::spawn(back(up.clone(), app_side.clone(), from, bends.clone()));
+                ups.insert(from, up.clone());
+                up
             }
-            got = up.recv(&mut b) => {
-                let Ok(n) = got else { continue };
-                passed += 1;
-                let one_in = bends.lose_one_in.load(Ordering::SeqCst);
-                if one_in > 0 && passed.is_multiple_of(one_in) {
-                    continue;
-                }
-                if let (Some(to), false) = (app, bends.cut.load(Ordering::SeqCst)) {
-                    let _ = app_side.send_to(&b[..n], to).await;
-                }
-            }
+        };
+        if !bends.cut.load(Ordering::SeqCst) {
+            let _ = up.send_to(&buf[..n], server).await;
         }
+    }
+}
+
+/// The server's datagrams to the app's socket `to`, less those lost.
+async fn back(up: Arc<UdpSocket>, app_side: Arc<UdpSocket>, to: SocketAddr, bends: Arc<Bends>) {
+    let mut buf = vec![0; 2048];
+    loop {
+        let Ok(n) = up.recv(&mut buf).await else {
+            continue;
+        };
+        let passed = bends.passed.fetch_add(1, Ordering::SeqCst) + 1;
+        let one_in = bends.lose_one_in.load(Ordering::SeqCst);
+        if (one_in > 0 && passed.is_multiple_of(one_in)) || bends.cut.load(Ordering::SeqCst) {
+            bends.lost.fetch_add(1, Ordering::SeqCst);
+            continue;
+        }
+        let _ = app_side.send_to(&buf[..n], to).await;
     }
 }
