@@ -856,7 +856,8 @@ formatters! {
     hours_ago(n: u64 => 1) => "{n} 小时前", "{n} h ago";
     /// The hover value of an hour's point: the mean of its round trips.
     mean_round_trip(ms: u32 => 28) => "平均 {ms} ms", "Avg {ms} ms";
-    /// The hover line of a point's loss, `—` when no voice came.
+    /// A loss: a point's on its tip, `—` when no voice came, or the
+    /// signal's when the loss makes the link poor.
     loss_of(loss: &str => "1.2%") => "丢包 {loss}", "Loss {loss}";
 }
 
@@ -1072,6 +1073,12 @@ pub fn tenths(permille: u32) -> String {
     format!("{:.1}", f64::from(permille) / 10.0)
 }
 
+/// A loss as the panel and the signal write it: a percent with one
+/// decimal.
+pub fn percent(permille: u32) -> String {
+    format!("{}{PERCENT}", tenths(permille))
+}
+
 /// What the stats row writes after a count of reconnects.
 pub fn times(n: u32) -> String {
     by(
@@ -1194,6 +1201,7 @@ mod tests {
             ("layer_rate", layer_rate("30 fps", "2 Mbps")),
             ("permille", permille(15)),
             ("tenths", tenths(50)),
+            ("percent", percent(62)),
             ("times", times(2)),
             ("connected_for", connected_for(62 * 60 * 1000)),
             ("link_summary", link_summary("28 ms", "80 ms", "0.8%", 1)),
@@ -1254,6 +1262,7 @@ mod tests {
         assert_eq!(zh["who_watches"], "阿岚、Bob 等 3 人");
         assert_eq!(zh["watched_by"], "Bob、Cy 正在观看");
         assert_eq!(zh["tenths"], "5.0");
+        assert_eq!(zh["percent"], "6.2%");
         assert_eq!(zh["connected_for"], "已连接 1 小时 2 分钟");
         assert_eq!(
             zh["link_summary"],

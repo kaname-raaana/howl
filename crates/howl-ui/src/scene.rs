@@ -832,12 +832,26 @@ pub fn poor_latency(ms: u32) -> bool {
     ms > GOOD_LATENCY_MS
 }
 
-/// Whether a ping finds the link too poor for good voice: its round trip
-/// too slow, or its loss, where known, too high. The dock's signal and the
-/// panel's grade follow it, at two pings in a row; the chart inks each
-/// half by its own line.
-pub fn poor(rtt_ms: u32, loss: Option<Loss>) -> bool {
-    poor_latency(rtt_ms) || loss.is_some_and(Loss::poor)
+/// Why a ping finds the link too poor for good voice: its round trip too
+/// slow, or else its loss too high, per thousand, rounded to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoorBy {
+    Latency,
+    Loss(u32),
+}
+
+impl PoorBy {
+    /// Why a ping with this round trip and loss, where known, is poor;
+    /// `None` when it is good. The dock's signal and the panel's grade
+    /// follow it, at two pings in a row; the chart inks each half by its
+    /// own line.
+    pub fn of(rtt_ms: u32, loss: Option<Loss>) -> Option<PoorBy> {
+        if poor_latency(rtt_ms) {
+            return Some(PoorBy::Latency);
+        }
+        loss.filter(|l| l.poor())
+            .map(|l| PoorBy::Loss(l.permille()))
+    }
 }
 
 /// Of the voice due, the datagrams lost: at least `LOSS_MIN_DUE` due.
@@ -871,9 +885,10 @@ pub enum Signal {
     /// Online, before the first latency sample.
     Measuring,
     /// The last ping's round trip: poor once two pings in a row were
-    /// poor by `poor`, each with the loss since the ping before.
+    /// poor by `PoorBy::of`, each with the loss since the ping before,
+    /// and why the last one was.
     Good(u32),
-    Poor(u32),
+    Poor(u32, PoorBy),
     /// The first connection is on its way.
     Connecting,
     /// The link failed, or the first connection did, and the core tries
@@ -889,7 +904,7 @@ impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
             Status::Online => {
-                // Each ping's round trip and whether it was poor. One poor
+                // Each ping's round trip and why it was poor. One poor
                 // ping is no poor link: the grade turns poor at the second
                 // in a row, and good at the first good one. A ping after
                 // a drop stands alone.
@@ -898,14 +913,14 @@ impl Signal {
                         rtt_ms, due, lost, ..
                     } => {
                         let ms = rtt_ms.into();
-                        Some((ms, poor(ms, Loss::of(lost.into(), due.into()))))
+                        Some((ms, PoorBy::of(ms, Loss::of(lost.into(), due.into()))))
                     }
                     LinkMark::Dropped { .. } => None,
                 };
                 let link = server.room.as_ref().map_or(&[][..], |r| &r.link[..]);
                 let mut back = link.iter().rev().map(graded);
                 match (back.next().flatten(), back.next().flatten()) {
-                    (Some((ms, true)), Some((_, true))) => Signal::Poor(ms),
+                    (Some((ms, Some(why))), Some((_, Some(_)))) => Signal::Poor(ms, why),
                     (Some((ms, _)), _) => Signal::Good(ms),
                     (None, _) => Signal::Measuring,
                 }
@@ -922,7 +937,7 @@ impl Signal {
     pub fn bars(self) -> usize {
         match self {
             Signal::Good(_) | Signal::Measuring => 3,
-            Signal::Poor(_) => 2,
+            Signal::Poor(..) => 2,
             _ => 0,
         }
     }
@@ -930,7 +945,10 @@ impl Signal {
     pub fn label(self) -> String {
         match self {
             Signal::Measuring => strings::MEASURING,
-            Signal::Good(ms) | Signal::Poor(ms) => return strings::latency(ms),
+            Signal::Good(ms) | Signal::Poor(ms, PoorBy::Latency) => return strings::latency(ms),
+            Signal::Poor(_, PoorBy::Loss(permille)) => {
+                return strings::loss_of(&strings::percent(permille));
+            }
             Signal::Connecting => strings::CONNECTING,
             Signal::Reconnecting => strings::RECONNECTING,
             Signal::Refused(r) => return refusal_line(r),
@@ -945,7 +963,7 @@ impl Signal {
     pub fn grade(self) -> String {
         match self {
             Signal::Good(_) => strings::LINK_GOOD.get().to_owned(),
-            Signal::Poor(_) => strings::LINK_POOR.get().to_owned(),
+            Signal::Poor(..) => strings::LINK_POOR.get().to_owned(),
             other => other.label(),
         }
     }
@@ -1748,6 +1766,7 @@ mod tests {
 
     use super::*;
     use crate::fixture::{self, member};
+    use crate::language::{Lang, speak_alone};
 
     fn room(me: u8, members: Vec<Member>) -> Room {
         Room {
@@ -2019,30 +2038,44 @@ mod tests {
             Signal::Measuring,
             "back before its first ping"
         );
-        // Loss over 5 % since the ping before is poor too, with the
-        // latency for the label; a few datagrams tell no loss. Each case
-        // is two pings in a row.
-        let heard = |s: &mut Server, due: u32, lost: u32| {
+        // Loss over 5 % since the ping before is poor too, and then the
+        // label says the loss; a few datagrams tell no loss. Each case is
+        // two pings in a row.
+        let heard = |s: &mut Server, rtt_ms: u16, due: u32, lost: u32| {
             let mark = howl_client::LinkMark::Pong {
                 at_ms: 1,
-                rtt_ms: 33,
+                rtt_ms,
                 due,
                 lost,
             };
             s.room.as_mut().unwrap().link = [mark, mark].into();
         };
-        heard(&mut s, 500, 116);
-        assert_eq!(Signal::of(&s), Signal::Poor(33));
-        assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
-        heard(&mut s, 500, 25);
+        heard(&mut s, 33, 500, 116);
+        assert_eq!(Signal::of(&s), Signal::Poor(33, PoorBy::Loss(232)));
+        assert_eq!(Signal::of(&s).label(), "丢包 23.2%");
+        assert_eq!(Signal::of(&s).grade(), "较差");
+        heard(&mut s, 33, 500, 25);
         assert_eq!(Signal::of(&s), Signal::Good(33), "5 % is good");
+        assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
         // Over 5 % by a hair is poor, though it rounds to 5.0 %.
-        for due in [495, 496] {
-            heard(&mut s, due, 25);
-            assert_eq!(Signal::of(&s), Signal::Poor(33), "25 of {due}");
+        for (due, shown) in [(495, 51), (496, 50)] {
+            heard(&mut s, 33, due, 25);
+            let poor = Signal::Poor(33, PoorBy::Loss(shown));
+            assert_eq!(Signal::of(&s), poor, "25 of {due}");
         }
-        heard(&mut s, 4, 2);
+        heard(&mut s, 33, 4, 2);
         assert_eq!(Signal::of(&s), Signal::Good(33), "2 of 4");
+        // Slow and lossy: the latency is the reason.
+        heard(&mut s, 200, 500, 116);
+        assert_eq!(Signal::of(&s), Signal::Poor(200, PoorBy::Latency));
+        assert_eq!(Signal::of(&s).label(), "延迟 200 ms");
+        speak_alone(Lang::En);
+        let en = [Signal::of(&s).label(), {
+            heard(&mut s, 33, 500, 116);
+            Signal::of(&s).label()
+        }];
+        speak_alone(Lang::Zh);
+        assert_eq!(en, ["Latency 200 ms", "Loss 23.2%"]);
         s.status = retrying(1, 500);
         assert_eq!(Signal::of(&s).label(), "正在重连");
         s.room = None;
@@ -2057,9 +2090,10 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "服务器已满");
         s.status = Status::Off;
         assert_eq!(Signal::of(&s).label(), "未连接");
-        let grades = [Signal::Good(5), Signal::Poor(300), Signal::Reconnecting].map(Signal::grade);
+        let poor = Signal::Poor(300, PoorBy::Latency);
+        let grades = [Signal::Good(5), poor, Signal::Reconnecting].map(Signal::grade);
         assert_eq!(grades, ["良好", "较差", "正在重连"]);
-        let bars = [Signal::Measuring, Signal::Good(5), Signal::Poor(300)].map(Signal::bars);
+        let bars = [Signal::Measuring, Signal::Good(5), poor].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
     }
@@ -2085,7 +2119,11 @@ mod tests {
                 Signal::Good(200),
                 "poor, good, poor",
             ),
-            (vec![poor, poor], Signal::Poor(200), "poor, poor"),
+            (
+                vec![poor, poor],
+                Signal::Poor(200, PoorBy::Latency),
+                "poor, poor",
+            ),
             (vec![poor, poor, good], Signal::Good(30), "poor, poor, good"),
             (
                 vec![poor, drop, poor],
@@ -2097,6 +2135,16 @@ mod tests {
             s.room.as_mut().unwrap().link = marks.into();
             assert_eq!(Signal::of(&s), signal, "{case}");
         }
+        // Poor by latency, then by loss: the last ping's reason.
+        let lossy = LinkMark::Pong {
+            at_ms: 1,
+            rtt_ms: 33,
+            due: 100,
+            lost: 6,
+        };
+        s.room.as_mut().unwrap().link = [poor, lossy].into();
+        assert_eq!(Signal::of(&s), Signal::Poor(33, PoorBy::Loss(60)));
+        assert_eq!(Signal::of(&s).label(), "丢包 6.0%");
     }
 
     #[test]

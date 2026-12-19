@@ -212,7 +212,7 @@ fn capsule(x: f32, y: f32, h: f32) -> String {
 pub(crate) fn signal_ink(signal: Signal, ink: Rgba, p: &Palette) -> Rgba {
     match signal {
         Signal::Good(_) | Signal::Measuring => ink,
-        Signal::Poor(_) => p.warning,
+        Signal::Poor(..) => p.warning,
         _ => p.text_secondary,
     }
 }
@@ -303,7 +303,7 @@ mod tests {
             (measuring.ink, measuring.rest, measuring.pulse),
             (ink, [1.0; 3], Pulse::Breathe)
         );
-        let poor = of(Signal::Poor(260));
+        let poor = of(Signal::Poor(260, crate::scene::PoorBy::Latency));
         assert_eq!(
             (poor.ink, poor.rest, poor.pulse),
             (p.warning, [1.0, 1.0, unlit], Pulse::Still)

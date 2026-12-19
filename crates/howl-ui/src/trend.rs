@@ -259,7 +259,7 @@ impl LinkTrend {
     /// The chart for a screen reader: the stats with the peak.
     pub fn summary(&self) -> String {
         let ms = |v: Option<u32>| known(v.map(strings::round_trip));
-        let loss = self.loss_avg_permille.map(percent);
+        let loss = self.loss_avg_permille.map(strings::percent);
         strings::link_summary(
             &ms(self.avg_ms),
             &ms(self.peak_ms),
@@ -282,7 +282,7 @@ impl LinkTrend {
         let at = (self.start_ms + index as u64 * step + step / 2).min(now_ms);
         Tip {
             value,
-            loss: strings::loss_of(&known(point.loss_permille().map(percent))),
+            loss: strings::loss_of(&known(point.loss_permille().map(strings::percent))),
             time: match self.span {
                 Span::TenMinutes => scene::clock_seconds(at),
                 Span::Hour => scene::clock(at),
@@ -296,11 +296,6 @@ fn known(value: Option<String>) -> String {
     value.unwrap_or_else(|| strings::NOT_KNOWN.to_owned())
 }
 
-/// A loss as the panel writes it: a percent with one decimal.
-fn percent(permille: u32) -> String {
-    format!("{}{}", strings::tenths(permille), strings::PERCENT)
-}
-
 /// Rounded to the nearest.
 fn mean(values: impl Iterator<Item = u32>) -> Option<u32> {
     let (sum, n) = values.fold((0u64, 0u64), |(sum, n), v| (sum + u64::from(v), n + 1));
@@ -310,7 +305,7 @@ fn mean(values: impl Iterator<Item = u32>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::poor;
+    use crate::scene::PoorBy;
 
     /// Some time by this device's clock.
     const T0: u64 = 1_765_000_000_000;
@@ -570,8 +565,15 @@ mod tests {
     fn poor_is_above_150_ms_and_above_5_percent() {
         assert!(!poor_latency(150) && poor_latency(151));
         let loss = |lost| Loss::of(lost, 1000);
-        assert!(!poor(150, loss(50)) && !poor(150, None));
-        assert!(poor(151, loss(0)) && poor(30, loss(51)));
+        assert_eq!(PoorBy::of(150, loss(50)), None);
+        assert_eq!(PoorBy::of(150, None), None);
+        assert_eq!(PoorBy::of(151, loss(0)), Some(PoorBy::Latency));
+        assert_eq!(PoorBy::of(30, loss(51)), Some(PoorBy::Loss(51)));
+        assert_eq!(
+            PoorBy::of(151, loss(51)),
+            Some(PoorBy::Latency),
+            "latency first"
+        );
         // Over 5 % by a hair is poor, though it shows as 5.0 %.
         for due in [495, 496] {
             assert!(Loss::of(25, due).is_some_and(Loss::poor), "25 of {due}");

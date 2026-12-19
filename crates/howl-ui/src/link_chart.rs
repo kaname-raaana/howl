@@ -1059,7 +1059,8 @@ mod tests {
     fn the_chips_ink_follows_the_glyph() {
         let p = crate::theme::Theme::Dark.palette();
         assert_eq!(chip_ink(Signal::Good(20), &p), p.accent);
-        assert_eq!(chip_ink(Signal::Poor(200), &p), p.warning);
+        let poor = Signal::Poor(200, crate::scene::PoorBy::Latency);
+        assert_eq!(chip_ink(poor, &p), p.warning);
         assert_eq!(chip_ink(Signal::Reconnecting, &p), p.text_secondary);
     }
 }
