@@ -45,8 +45,10 @@ pub fn a11y_expanded(expanded: bool) -> AccessibilityState {
     }
 }
 
-/// Renders message runs, highlighting `@` mentions with `weight`, `radius`, and `pad_x`.
-pub fn mention_spans(
+/// Renders a message's runs: each `@` mention in `weight` on its own fill,
+/// rounded by `radius` and padded by `pad_x`; each link underlined in the
+/// accent text color, opening its URL in the browser when pressed.
+pub fn text_spans(
     runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static,
     weight: FontWeight,
     radius: f32,
@@ -55,17 +57,24 @@ pub fn mention_spans(
     text("").child(dynamic(move || {
         runs()
             .into_iter()
-            .map(|(run, mention)| {
-                let span = text(run);
-                if !mention {
-                    return span;
+            .map(|run| {
+                let span = text(run.text);
+                match run.kind {
+                    scene::RunKind::Plain => span,
+                    scene::RunKind::Mention => span
+                        .font_weight(weight)
+                        .text_color(move || colors().text_primary)
+                        .bg(move || colors().fill_mention)
+                        .rounded(px(radius))
+                        .px(px(pad_x))
+                        .test_id("mention"),
+                    scene::RunKind::Link(url) => span
+                        .text_color(move || colors().accent_text)
+                        .underline()
+                        .role(AccessibilityRole::Link)
+                        .test_id("link")
+                        .on_press(move || drop(open_url(url.clone()))),
                 }
-                span.font_weight(weight)
-                    .text_color(move || colors().text_primary)
-                    .bg(move || colors().fill_mention)
-                    .rounded(px(radius))
-                    .px(px(pad_x))
-                    .test_id("mention")
             })
             .collect::<Vec<_>>()
     }))

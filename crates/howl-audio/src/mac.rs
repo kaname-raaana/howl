@@ -10,11 +10,13 @@ use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
     AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyScope,
     AudioObjectPropertySelector, kAudioAggregateDevicePropertyActiveSubDeviceList,
-    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
-    kAudioDeviceTransportTypeAggregate, kAudioHardwarePropertyDefaultInputDevice,
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams,
+    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeAggregate,
+    kAudioDeviceTransportTypeAirPlay, kAudioDeviceTransportTypeBuiltIn,
+    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -22,7 +24,7 @@ use crate::callback::Shared;
 use crate::control::{Backend, Control, Emit};
 use crate::follow::{Follower, Plan, Platform};
 use crate::vpio::{self, check};
-use crate::{Choice, Device, DeviceError, DeviceName, Direction, lock};
+use crate::{Choice, Device, DeviceError, DeviceName, Direction, Playback, lock};
 
 /// The least microphone buffer, in frames (16 KB).
 const MIN_INPUT: usize = 4096;
@@ -175,6 +177,8 @@ struct Info {
     name: String,
     inputs: bool,
     outputs: bool,
+    /// Where it plays, for an output (`playback`).
+    playback: Playback,
     /// For an aggregate, its devices in CoreAudio's order; VPIO takes none
     /// of them whole.
     aggregate: Option<Vec<AudioObjectID>>,
@@ -194,6 +198,7 @@ impl Info {
             uid: self.uid.clone(),
             name: DeviceName::Given(self.name.clone()),
             default: default == Some(self.id),
+            playback: self.playback,
         }
     }
 }
@@ -382,9 +387,18 @@ fn snapshot() -> Result<Vec<Info>, DeviceError> {
             let streams = |scope| list(id, kAudioDevicePropertyStreams, scope).ok();
             // SAFETY: the transport type is a UInt32.
             let transport = unsafe { read(id, kAudioDevicePropertyTransportType, global, 0u32) };
-            let aggregate = (transport? == kAudioDeviceTransportTypeAggregate)
+            let transport = transport?;
+            let aggregate = (transport == kAudioDeviceTransportTypeAggregate)
                 .then(|| list(id, kAudioAggregateDevicePropertyActiveSubDeviceList, global).ok())
                 .map(Option::unwrap_or_default);
+            let outputs = !streams(kAudioObjectPropertyScopeOutput)?.is_empty();
+            let source = (outputs && transport == kAudioDeviceTransportTypeBuiltIn)
+                .then(|| data_source(id))
+                .flatten();
+            let playback = match outputs {
+                true => playback(transport, source),
+                false => Playback::Unknown,
+            };
             Some(Info {
                 id,
                 uid: text(id, kAudioDevicePropertyDeviceUID)?,
@@ -392,12 +406,57 @@ fn snapshot() -> Result<Vec<Info>, DeviceError> {
                 inputs: streams(kAudioObjectPropertyScopeInput)?
                     .into_iter()
                     .any(|stream| echoes.real(id, stream)),
-                outputs: !streams(kAudioObjectPropertyScopeOutput)?.is_empty(),
+                outputs,
+                playback,
                 aggregate,
             })
         })
         .collect())
 }
+/// The data sources CoreAudio gives a built-in output: the internal
+/// speaker and the headphone jack. Intel Macs switch one device between
+/// the two, so a change of it wakes the followers too.
+const INTERNAL_SPEAKER: u32 = u32::from_be_bytes(*b"ispk");
+const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
+
+/// Where an output of `transport`, with the data source `source`, plays.
+/// Only a built-in output's data source and AirPlay say; Bluetooth, USB,
+/// HDMI and DisplayPort may be headphones or speakers.
+fn playback(transport: u32, source: Option<u32>) -> Playback {
+    let built_in = transport == kAudioDeviceTransportTypeBuiltIn;
+    match source {
+        Some(INTERNAL_SPEAKER) if built_in => Playback::Loudspeaker,
+        Some(HEADPHONES) if built_in => Playback::Ear,
+        _ if transport == kAudioDeviceTransportTypeAirPlay => Playback::Loudspeaker,
+        _ => Playback::Unknown,
+    }
+}
+
+/// A built-in output's data source, watched from the first read on.
+fn data_source(id: AudioObjectID) -> Option<u32> {
+    static WATCHED: Mutex<Vec<AudioObjectID>> = Mutex::new(Vec::new());
+    let scope = kAudioObjectPropertyScopeOutput;
+    let mut watched = lock(&WATCHED);
+    if !watched.contains(&id) {
+        let address = address(kAudioDevicePropertyDataSource, scope);
+        // SAFETY: `address` outlives the call, and `changed` takes no
+        // client data.
+        let status = unsafe {
+            AudioObjectAddPropertyListener(
+                id,
+                NonNull::from(&address),
+                Some(changed),
+                ptr::null_mut(),
+            )
+        };
+        if status == 0 {
+            watched.push(id);
+        }
+    }
+    // SAFETY: a data source is a UInt32.
+    unsafe { read(id, kAudioDevicePropertyDataSource, scope, 0u32) }
+}
+
 fn default_id(direction: Direction) -> Option<AudioObjectID> {
     let selector = match direction {
         Direction::Input => kAudioHardwarePropertyDefaultInputDevice,
@@ -554,6 +613,7 @@ mod tests {
             name: uid.into(),
             inputs,
             outputs,
+            playback: Playback::Unknown,
             aggregate: None,
         }
     }
@@ -570,6 +630,46 @@ mod tests {
             multi,
             info(4, "aux-mic", true, false),
         ]
+    }
+
+    /// The internal speaker and AirPlay play into the room, the jack at
+    /// the ear; Bluetooth, USB and displays do not say.
+    #[test]
+    fn where_an_output_plays_follows_its_transport_and_data_source() {
+        use objc2_core_audio::{
+            kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeDisplayPort,
+            kAudioDeviceTransportTypeUSB,
+        };
+        let built_in = kAudioDeviceTransportTypeBuiltIn;
+        let cases = [
+            (built_in, Some(INTERNAL_SPEAKER), Playback::Loudspeaker),
+            (built_in, Some(HEADPHONES), Playback::Ear),
+            (built_in, None, Playback::Unknown),
+            (
+                kAudioDeviceTransportTypeAirPlay,
+                None,
+                Playback::Loudspeaker,
+            ),
+            (kAudioDeviceTransportTypeBluetooth, None, Playback::Unknown),
+            (kAudioDeviceTransportTypeUSB, None, Playback::Unknown),
+            (
+                kAudioDeviceTransportTypeDisplayPort,
+                None,
+                Playback::Unknown,
+            ),
+            (
+                kAudioDeviceTransportTypeUSB,
+                Some(INTERNAL_SPEAKER),
+                Playback::Unknown,
+            ),
+        ];
+        for (transport, source, want) in cases {
+            assert_eq!(
+                playback(transport, source),
+                want,
+                "{transport:#x} {source:?}"
+            );
+        }
     }
 
     fn resolved(uid: Option<&str>, default: Option<u32>, direction: Direction) -> Option<u32> {
@@ -682,6 +782,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default,
+            playback: Playback::Unknown,
         }
     }
 
@@ -765,7 +866,7 @@ mod tests {
             .unwrap()
         };
         let (before, known) = (streams(), lock(&ECHOES).known.clone());
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
         // No device has this ID, so the open fails after New.
         let mic = (999_999, device("none", false));
         let mac = Mac(Arc::new(Control::new(Choice::default())));
@@ -801,7 +902,7 @@ mod tests {
             move |event| {
                 let _ = events.send(event);
             },
-            move |_, _, output| {
+            move |_, _, output, _| {
                 output.fill(0.0);
                 lock(&seen).push(Instant::now());
             },
@@ -891,7 +992,7 @@ mod tests {
                         let _ = dropped.send(start.elapsed());
                     }
                 },
-                |_, _, output| output.fill(0.0),
+                |_, _, output, _| output.fill(0.0),
             )
             .unwrap(),
         );

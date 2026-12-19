@@ -151,7 +151,7 @@ pub fn settings() -> Settings {
         avatar: None,
         transmit: Transmit::Voice,
         threshold: Threshold::Auto,
-        talk_key: None,
+        keys: Default::default(),
         cues: true,
         notify: true,
         share_quality: ShareQuality::default(),

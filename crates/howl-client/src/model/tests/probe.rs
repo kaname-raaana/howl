@@ -131,7 +131,7 @@ fn trusting_again_keeps_the_server_until_the_address_answers() {
         .collect();
     assert_eq!(keys.first(), Some(&(c, addr)), "A's place, before B");
     assert!(!keys.iter().any(|(k, _)| *k == A), "{keys:?}");
-    let kept: Vec<_> = (t.store.load().unwrap().servers.iter())
+    let kept: Vec<_> = (t.store.load(ME).unwrap().servers.iter())
         .map(|s| s.key)
         .collect();
     assert_eq!(kept, [c, B], "the store keeps the place");

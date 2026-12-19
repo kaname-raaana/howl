@@ -185,6 +185,7 @@ fn lists(ports: &Ports) -> [Vec<Device>; 2] {
         uid: port.uid.clone(),
         name: port.label(),
         default: ports.inputs.iter().any(|used| used.uid == port.uid),
+        playback: crate::Playback::Unknown,
     });
     [inputs.collect(), ports.offered()]
 }
@@ -560,6 +561,7 @@ fn route(allowed: Option<bool>) -> Result<(Device, Device), DeviceError> {
         uid: port.uid.clone(),
         name: port.label(),
         default: true,
+        playback: crate::Playback::Unknown,
     });
     let output = ports.outputs.first();
     let output = output.map(|port| ios_ports::routed_output(port, &ports.available));
@@ -580,6 +582,7 @@ fn routed(
             uid: String::new(),
             name: DeviceName::Given(String::new()),
             default: true,
+            playback: crate::Playback::Unknown,
         },
         None => return Err(DeviceError::NoDevice(Direction::Input)),
     };
@@ -649,6 +652,7 @@ mod tests {
             uid: uid.into(),
             name: DeviceName::Given(uid.into()),
             default: true,
+            playback: crate::Playback::Unknown,
         };
         let none = port("");
         let input = DeviceError::NoDevice(Direction::Input);
@@ -688,7 +692,7 @@ mod tests {
         // SAFETY: `component` came from FindNext, and `unit` outlives the call.
         let status = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
         assert_eq!(status, 0);
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
         drop(vpio::tests::idle(unit, &shared));
         // The session stays active: deactivated right after this dispose,
         // it made a later test's New abort on an RPC timeout in the
@@ -723,7 +727,7 @@ mod tests {
         let (seen, stopper) = (Arc::clone(&events), Arc::clone(&control));
         let calls = Arc::new(AtomicUsize::new(0));
         let called = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _, _| {
             called.fetch_add(1, SeqCst);
         }));
         let emit = control.reporter(move |event| {

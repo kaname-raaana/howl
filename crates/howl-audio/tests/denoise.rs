@@ -3,7 +3,9 @@ use common::{Counting, Rng, counting, level, voice};
 
 use std::time::{Duration, Instant};
 
-use howl_audio::{Denoiser, FRAME, Gate, Heard, LEVEL_FLOOR, PreRoll, SAMPLE_RATE, Threshold, Vad};
+use howl_audio::{
+    Denoiser, FRAME, Gate, Heard, LEVEL_FLOOR, Mic, PreRoll, SAMPLE_RATE, Threshold, Vad,
+};
 
 const RATE: f32 = SAMPLE_RATE as f32;
 // The rules under test, written out so that changing one fails a test.
@@ -517,7 +519,11 @@ fn short_answers_after_silence_open_and_keep_first_frame() {
             let mut sent: Vec<(u32, Vec<u8>)> = Vec::new();
             let mut open_at = None;
             for (at, f) in (0..).zip(frames(&pcm)) {
-                m.process(&f, boundary.epoch(), &mut [0.0; FRAME]);
+                let mic = Mic {
+                    epoch: boundary.epoch(),
+                    ..Mic::default()
+                };
+                m.process(&f, mic, &mut [0.0; FRAME], None);
                 port.collect(|frame, pkt| {
                     // The gate opens on the frame the pre-roll goes with.
                     open_at.get_or_insert(at);

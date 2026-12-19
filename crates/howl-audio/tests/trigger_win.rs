@@ -11,7 +11,7 @@ use std::mem::size_of;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use howl_audio::trigger::{Access, Button, Key, Listener, Report, Trigger};
+use howl_audio::trigger::{Access, Bindings, Button, Hotkey, Key, Listener, Report, Trigger};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -142,6 +142,13 @@ fn expect(reports: &Receiver<Report>, want: &[Report], what: &str) {
     assert_eq!(got, want, "{what}");
 }
 
+/// The talk key alone.
+fn talk(trigger: Trigger) -> Bindings {
+    let mut bound = Bindings::default();
+    bound.set(Hotkey::Talk, Some(trigger));
+    bound
+}
+
 #[test]
 #[ignore = "sends keys and clicks into the desktop session"]
 fn raw_input_reports_sent_input() {
@@ -152,29 +159,45 @@ fn raw_input_reports_sent_input() {
     .unwrap();
     expect(&reports, &[Report::Access(Access::Ready)], "access");
 
-    listener.bind(Some(key(F13)));
+    listener.bind(talk(key(F13)));
     send_key(F13, true);
     send_key(F13, true);
     send_key(F13, true);
     send_key(F13, false);
-    expect(&reports, &[Report::Down, Report::Up], "a key, with repeat");
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        "a key, with repeat",
+    );
 
-    listener.bind(Some(key(RIGHT_CTRL)));
+    listener.bind(talk(key(RIGHT_CTRL)));
     send_key(RIGHT_CTRL, true);
     send_key(RIGHT_CTRL, false);
-    expect(&reports, &[Report::Down, Report::Up], "Right Ctrl alone");
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        "Right Ctrl alone",
+    );
 
     let shield = Shield::new();
-    listener.bind(Some(Trigger::Button(Button::Back)));
+    listener.bind(talk(Trigger::Button(Button::Back)));
     send_button(Button::Back, true);
     send_button(Button::Forward, true);
     send_button(Button::Forward, false);
     send_button(Button::Back, false);
-    expect(&reports, &[Report::Down, Report::Up], "mouse button 4");
-    listener.bind(Some(Trigger::Button(Button::Middle)));
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        "mouse button 4",
+    );
+    listener.bind(talk(Trigger::Button(Button::Middle)));
     send_button(Button::Middle, true);
     send_button(Button::Middle, false);
-    expect(&reports, &[Report::Down, Report::Up], "the middle button");
+    expect(
+        &reports,
+        &[Report::Down(Hotkey::Talk), Report::Up(Hotkey::Talk)],
+        "the middle button",
+    );
     drop(shield);
 
     listener.capture(Some(1));
@@ -190,13 +213,16 @@ fn raw_input_reports_sent_input() {
         "capture",
     );
 
-    listener.bind(Some(key(F13)));
+    listener.bind(talk(key(F13)));
     send_key(F13, true);
-    expect(&reports, &[Report::Down], "a held key");
+    expect(&reports, &[Report::Down(Hotkey::Talk)], "a held key");
     let dropped = Instant::now();
     drop(listener);
     eprintln!("the listener stopped in {:?}", dropped.elapsed());
     send_key(F13, false);
-    assert_eq!(reports.try_iter().collect::<Vec<_>>(), [Report::Up]);
+    assert_eq!(
+        reports.try_iter().collect::<Vec<_>>(),
+        [Report::Up(Hotkey::Talk)]
+    );
     assert!(reports.recv_timeout(QUIET).is_err(), "the sink is gone");
 }

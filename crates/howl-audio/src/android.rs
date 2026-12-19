@@ -567,18 +567,41 @@ impl AndroidBridge {
         })
     }
 
-    /// Whether the system has an echo canceller, by
-    /// AcousticEchoCanceler.isAvailable.
-    fn has_echo_canceller(&self) -> Option<bool> {
+    /// Whether the system has the audio effect `class`, such as
+    /// "AcousticEchoCanceler", by its isAvailable.
+    fn has_effect(&self, class: &str) -> Option<bool> {
+        let class = format!("android/media/audiofx/{class}");
         self.with_env(|env| {
-            env.call_static_method(
-                "android/media/audiofx/AcousticEchoCanceler",
-                "isAvailable",
-                "()Z",
-                &[],
-            )?
-            .z()
+            env.call_static_method(class.as_str(), "isAvailable", "()Z", &[])?
+                .z()
         })
+    }
+
+    /// Whether the audio effect `class`, such as "AutomaticGainControl",
+    /// is on for the audio session `session`, by its create, getEnabled
+    /// and release. None where the system has no such effect for it, or a
+    /// call failed.
+    fn effect_enabled(&self, class: &str, session: i32) -> Option<bool> {
+        let class = format!("android/media/audiofx/{class}");
+        let create = format!("(I)L{class};");
+        self.with_env(|env| {
+            let args = [JValue::Int(session)];
+            let effect = env
+                .call_static_method(class.as_str(), "create", &create, &args)?
+                .l()?;
+            if effect.is_null() {
+                return Ok(None);
+            }
+            let enabled = env.call_method(&effect, "getEnabled", "()Z", &[]);
+            // No JNI call may run while an exception is pending.
+            if env.exception_check()? {
+                env.exception_clear()?;
+            }
+            // Frees the native effect now rather than at garbage collection.
+            env.call_method(&effect, "release", "()V", &[])?;
+            Ok(enabled.and_then(|v| v.z()).ok())
+        })
+        .flatten()
     }
 
     fn start_service(&self) -> bool {
@@ -773,6 +796,19 @@ fn lookup(library: &CStr, name: &CStr) -> Option<NonNull<c_void>> {
 /// A setter of AAudio's stream builder that takes a 32-bit value.
 type Setter = unsafe extern "C" fn(*mut ffi::AAudioStreamBuilder, i32);
 
+/// AAudioStream_getSessionId.
+type SessionId = unsafe extern "C" fn(*mut ffi::AAudioStream) -> ffi::aaudio_session_id_t;
+
+/// AAudio's session id getter from Android 9 (API 28) on, as the setters.
+fn session_id() -> Option<SessionId> {
+    static GETTER: OnceLock<Option<SessionId>> = OnceLock::new();
+    *GETTER.get_or_init(|| {
+        let getter = lookup(c"libaaudio.so", c"AAudioStream_getSessionId")?;
+        // SAFETY: the NDK's AAudio.h declares it so.
+        Some(unsafe { mem::transmute::<*mut c_void, SessionId>(getter.as_ptr()) })
+    })
+}
+
 /// AAudio's builder setters from Android 9 (API 28) on: the session id,
 /// the input preset, the usage and the content type. Missing before.
 fn voice_setters() -> [Option<Setter>; 4] {
@@ -801,10 +837,13 @@ fn voice_setters() -> [Option<Setter>; 4] {
 /// device can do, not what one stream or route does, so the process keeps
 /// the first definite answer. A failed query, or no app as in CLI tests,
 /// counts on Android for that open and asks again at the next.
+///
+/// `Platform`'s `levels` is false here: `with_agc` reads it from each
+/// microphone's session.
 fn echo(cancel_echo: bool) -> Echo {
     static ECHO: OnceLock<Echo> = OnceLock::new();
     if !cancel_echo {
-        return Echo::Off;
+        return Echo::Off { levels: false };
     }
     if let Some(&echo) = ECHO.get() {
         return echo;
@@ -812,12 +851,27 @@ fn echo(cancel_echo: bool) -> Echo {
     let [_, preset, ..] = voice_setters();
     let known = match preset {
         None => Some(false),
-        Some(_) => android_bridge().and_then(AndroidBridge::has_echo_canceller),
+        Some(_) => android_bridge().and_then(|b| b.has_effect("AcousticEchoCanceler")),
     };
+    let platform = Echo::Platform { levels: false };
     match known {
-        Some(true) => *ECHO.get_or_init(|| Echo::Platform),
+        Some(true) => *ECHO.get_or_init(|| platform),
         Some(false) => *ECHO.get_or_init(|| Echo::Software),
-        None => Echo::Platform,
+        None => platform,
+    }
+}
+
+/// `echo` once a microphone's session says whether Android levels its
+/// voice, as `agc`: Android does where its AutomaticGainControl reads on
+/// for the session, else Howl does. A query that failed counts as off, so
+/// a voice may be leveled twice, but never not at all. The device's
+/// isAvailable would not tell whether the session has the effect on.
+fn with_agc(echo: Echo, agc: Option<bool>) -> Echo {
+    match echo {
+        Echo::Platform { .. } => Echo::Platform {
+            levels: agc == Some(true),
+        },
+        echo => echo,
     }
 }
 
@@ -825,8 +879,8 @@ fn echo(cancel_echo: bool) -> Echo {
 /// and none to a VOICE_RECOGNITION one.
 fn mic_preset(echo: Echo) -> ffi::aaudio_input_preset_t {
     match echo {
-        Echo::Platform => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _,
-        Echo::Software | Echo::Off => ffi::AAUDIO_INPUT_PRESET_VOICE_RECOGNITION as _,
+        Echo::Platform { .. } => ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _,
+        Echo::Software | Echo::Off { .. } => ffi::AAUDIO_INPUT_PRESET_VOICE_RECOGNITION as _,
     }
 }
 
@@ -938,6 +992,19 @@ impl Stream {
         check(step, unsafe { ffi::AAudioStream_requestStart(self.ptr()) })
     }
 
+    /// Whether Android's automatic gain control is on for the stream's
+    /// audio session. None where it cannot say: before Android 9 (API 28),
+    /// or outside an app, as in CLI tests.
+    fn agc(&self) -> Option<bool> {
+        // SAFETY: the stream is live.
+        let session = unsafe { session_id()?(self.ptr()) };
+        // AAUDIO_SESSION_ID_NONE, -1, or none allocated.
+        if session <= 0 {
+            return None;
+        }
+        android_bridge()?.effect_enabled("AutomaticGainControl", session)
+    }
+
     /// Its burst and its buffer capacity in frames. `render` and `drain`
     /// take its samples as mono f32 at 48 kHz, so a stream that runs
     /// otherwise fails, though AAudio fails such an open itself. So does one
@@ -999,11 +1066,12 @@ struct Streams {
 }
 
 /// A started microphone stream ready to join a speaker, with its burst and
-/// buffer capacity.
+/// buffer capacity, and what Android does to it.
 struct LiveMic {
     stream: Stream,
     burst: usize,
     capacity: usize,
+    echo: Echo,
 }
 
 impl Streams {
@@ -1013,7 +1081,10 @@ impl Streams {
         let stream = builder.open("open microphone")?;
         let (burst, capacity) = stream.shape("open microphone")?;
         stream.start("start microphone")?;
+        // Unverified: Android has attached the preset's effects to the
+        // session by the time the stream started.
         Ok(LiveMic {
+            echo: with_agc(echo, stream.agc()),
             stream,
             burst,
             capacity,
@@ -1028,9 +1099,9 @@ impl Streams {
         shared: &Arc<Shared>,
         health: &Arc<Health>,
     ) -> Result<Self, DeviceError> {
-        let (mic_stream, mic_burst, mic_capacity) = match mic {
-            Some(mic) => (Some(mic.stream), mic.burst, mic.capacity),
-            None => (None, 0, 0),
+        let (mic_stream, mic_burst, mic_capacity, echo) = match mic {
+            Some(mic) => (Some(mic.stream), mic.burst, mic.capacity, mic.echo),
+            None => (None, 0, 0, echo),
         };
         let speaker = Builder::new(None, speaker, generation)?;
         // SAFETY: the builder is live; `render` takes the generation as a
@@ -1351,7 +1422,7 @@ mod tests {
     fn idle_period(shared: &Arc<Shared>) -> Box<Period> {
         Box::new(Period {
             mic: None,
-            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform),
+            feed: Feed::new(shared, MAX_PERIOD, Echo::Platform { levels: true }),
             health: health(),
             chunk: Box::new([]),
             reads: 0,
@@ -1359,13 +1430,31 @@ mod tests {
         })
     }
 
+    /// Howl levels a microphone unless its session reads Android's gain
+    /// control on: a query that failed counts as off. The rest of the
+    /// path stays as it was.
+    #[test]
+    fn howl_levels_unless_the_session_reads_android_gain_control_on() {
+        for (agc, levels) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let platform = Echo::Platform { levels: false };
+            assert_eq!(
+                with_agc(platform, agc),
+                Echo::Platform { levels },
+                "{agc:?}"
+            );
+            for echo in [Echo::Software, Echo::Off { levels: false }] {
+                assert_eq!(with_agc(echo, agc), echo, "{agc:?}");
+            }
+        }
+    }
+
     /// Howl's canceller never shares a microphone with Android's.
     #[test]
     fn only_android_echo_cancelling_opens_a_voice_communication_microphone() {
         let communication = ffi::AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION as _;
-        assert_eq!(mic_preset(Echo::Platform), communication);
+        assert_eq!(mic_preset(Echo::Platform { levels: false }), communication);
         assert_ne!(mic_preset(Echo::Software), communication);
-        assert_ne!(mic_preset(Echo::Off), communication);
+        assert_ne!(mic_preset(Echo::Off { levels: false }), communication);
     }
 
     #[test]
@@ -1373,7 +1462,7 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&heard);
         let boundary = Boundary::default();
-        let shared = Arc::new(Shared::new(boundary.clone(), move |input, _, _| {
+        let shared = Arc::new(Shared::new(boundary.clone(), move |input, _, _, _| {
             lock(&sink).extend_from_slice(input);
         }));
         let mut period = idle_period(&shared);
@@ -1392,7 +1481,7 @@ mod tests {
     #[test]
     fn retire_waits_for_a_running_period_and_keeps_late_ones_out() {
         let slot = Slot::new();
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
         let generation = slot.generation();
         slot.arm(generation, idle_period(&shared));
         let (inside, leave) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -1429,11 +1518,14 @@ mod tests {
     fn a_long_speaker_period_reaches_the_callback_in_slices() {
         let lengths = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&lengths);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, output| {
-            assert_eq!(input.len(), output.len());
-            output.fill(1.0);
-            lock(&seen).push(output.len());
-        }));
+        let shared = Arc::new(Shared::new(
+            Boundary::default(),
+            move |input, _, output, _| {
+                assert_eq!(input.len(), output.len());
+                output.fill(1.0);
+                lock(&seen).push(output.len());
+            },
+        ));
         let mut period = idle_period(&shared);
         let mut output = vec![0.0; MAX_PERIOD + 100];
         period.run(&mut output);
@@ -1597,7 +1689,7 @@ mod tests {
             }
             lock(&seen).push(event);
         });
-        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _| {}));
+        let shared = Arc::new(Shared::new(Boundary::default(), |_, _, _, _| {}));
         Rig {
             follower: Follower::new(&control, &shared, emit),
             events,
@@ -1867,7 +1959,7 @@ mod tests {
         let _turns = lock(&TESTS);
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&inputs);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, _, _| {
             lock(&seen).push(input.iter().all(|&s| s == 0.0));
         }));
         let (streams, mic_err) = Streams::open(0, false, true, &shared, &health()).unwrap();
@@ -2104,7 +2196,7 @@ mod tests {
         let _turns = lock(&TESTS);
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |_, _, _, _| {
             counted.fetch_add(1, SeqCst);
         }));
         let generation = SLOT.generation();
@@ -2150,7 +2242,7 @@ mod tests {
     fn after_a_failed_microphone_read_the_callback_hears_silence() {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&heard);
-        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, _| {
+        let shared = Arc::new(Shared::new(Boundary::default(), move |input, _, _, _| {
             lock(&seen).extend_from_slice(input);
         }));
         let mut period = idle_period(&shared);

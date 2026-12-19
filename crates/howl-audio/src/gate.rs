@@ -62,7 +62,7 @@ const VERIFY: f32 = 0.10;
 /// Words at 0 dB missed or cut by 40 ms or more at the start: 42, 32, 19,
 /// 16 and 13 with 2 to 6 frames; noise sent at -32 dBFS stays within 4.55 to
 /// 5.06 %. Each frame more delays the receiver a frame.
-const PRE_ROLL: usize = 4;
+pub(crate) const PRE_ROLL: usize = 4;
 /// 300 ms of frames. Bridging pauses keeps a sentence in one talk, and every
 /// new talk costs a pre-roll's worth of delay. Noise frames sent at -32
 /// dBFS: 4.09, 4.82 and 5.47 % with 10, 15 and 20.
