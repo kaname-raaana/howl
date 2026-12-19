@@ -19,6 +19,10 @@ use crate::trend::{LinkTrend, Span};
 
 /// The y-axis labels' column, left of the plot: 1000 and its gap fit.
 pub const AXIS: f32 = 32.0;
+/// Right of the plot, the room the end dot's halo takes at its widest:
+/// a chart is this much wider than the card's inside, as the halo runs
+/// into the card's padding.
+pub const HALO_ROOM: f32 = NET_HALO * HALO_TO;
 /// Above the latency curve's top.
 const TOP: f32 = 8.0;
 /// From the latency curve's bottom to the loss bars' top, where 丢包 sits.
@@ -174,7 +178,7 @@ pub struct Hover {
 
 impl LinkChart {
     pub fn of(trend: &LinkTrend, width: f32, plot: f32) -> LinkChart {
-        let (left, right, top, bottom) = (AXIS, width - NET_HALO * HALO_TO, TOP, plot);
+        let (left, right, top, bottom) = (AXIS, width - HALO_ROOM, TOP, plot);
         let loss_top = plot + LOSS_GAP;
         let loss_bottom = loss_top + NET_LOSS;
         let n = trend.points.len().max(1);
@@ -527,7 +531,7 @@ pub fn link_chart(
     let chart = computed(chart);
     let progress = animated_value(1.0);
     let halo = Halo {
-        radius: progress.interpolate(&[0.0, 1.0], &[NET_HALO * HALO_FROM, NET_HALO * HALO_TO]),
+        radius: progress.interpolate(&[0.0, 1.0], &[NET_HALO * HALO_FROM, HALO_ROOM]),
         alpha: progress.interpolate(&[0.0, 1.0], &[OPACITY_HALO, 0.0]),
     };
     effect(move || {

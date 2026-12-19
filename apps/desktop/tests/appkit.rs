@@ -60,6 +60,8 @@ mod macos {
     use std::time::Duration;
 
     use howl_desktop::{Config, Invite, app, configure};
+    use howl_ui::link_chart::{HALO_ROOM, LinkChart};
+    use howl_ui::trend::{LinkTrend, Span};
     use nsh_core::prelude::*;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::AnyObject;
@@ -784,6 +786,53 @@ mod macos {
         panic!("{id} never showed");
     }
 
+    /// The texts of `view` and the views in it, each once, in order.
+    fn texts_in(view: &NSView, out: &mut Vec<String>) {
+        let label = view.accessibilityLabel().map(|l| l.to_string());
+        for t in [label.unwrap_or_default(), text(view.accessibilityValue())] {
+            if !t.is_empty() && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        for child in view.subviews().iter() {
+            texts_in(&child, out);
+        }
+    }
+
+    /// The chart's tip once it says other than `before` and holds still:
+    /// the pointer passes another point on its way to the one it rests on.
+    async fn tip_after(before: &[String]) -> Vec<String> {
+        let read = || {
+            on_main(|| {
+                let mut out = Vec::new();
+                if let Some((_, tip)) = anywhere("network-tip") {
+                    texts_in(&tip, &mut out);
+                }
+                out
+            })
+        };
+        let mut last = read().await;
+        for _ in 0..100 {
+            timer(Duration::from_millis(100)).await;
+            let now = read().await;
+            if !now.is_empty() && now != before && now == last {
+                return now;
+            }
+            last = now;
+        }
+        panic!("no new tip after {before:?}; the last: {last:?}");
+    }
+
+    /// Whether a tip tells a poor point: over 150 ms, or over 5 % lost.
+    fn poor_tip(tip: &[String]) -> bool {
+        tip.iter().any(|t| {
+            let ms = t.strip_suffix(" ms").and_then(|n| n.parse::<u32>().ok());
+            let lost = (t.strip_prefix("丢包 ").and_then(|l| l.strip_suffix('%')))
+                .and_then(|l| l.parse::<f64>().ok());
+            ms.is_some_and(|ms| ms > 150) || lost.is_some_and(|l| l > 5.0)
+        })
+    }
+
     /// The latency the dock's signal says.
     fn latency(t: &[Element]) -> Option<u32> {
         let e = t.iter().find(|e| e.id == "signal")?;
@@ -869,14 +918,30 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            // A poor point. Each point is 10 s, the newest centred on the
-            // newest ping: the three good pings take the last three, the
-            // 20 s down about one before them, and the poor two the two
-            // before that.
-            let (plot, end) = (f64::from(howl_ui::link_chart::AXIS), at.size.width - 11.2);
-            let x = plot + 54.5 / 60.0 * (end - plot);
-            hover_at(at, x / at.size.width).await;
-            until_shown("network-tip").await;
+            // A poor point. The two poor pings sit left of the three good
+            // ones and the drop, how far left as long as the drop took.
+            // From the newest point leftwards, the pointer rests on each
+            // slot's middle, as the chart lays its slots out at this
+            // width, until the tip tells a poor point. The view holds the
+            // card's inside; the chart runs on into the halo's room.
+            let chart = LinkChart::of(
+                &LinkTrend::of(&[], Span::TenMinutes, 0),
+                at.size.width as f32 + HALO_ROOM,
+                howl_ui::theme::NET_CHART,
+            );
+            let mut tip = Vec::new();
+            for i in (0..howl_ui::trend::POINTS).rev() {
+                let x = f64::from(chart.hover(i).x);
+                hover_at(at, x / at.size.width).await;
+                tip = tip_after(&tip).await;
+                if poor_tip(&tip) {
+                    break;
+                }
+            }
+            assert!(
+                poor_tip(&tip),
+                "no tip told a poor point; the last: {tip:?}"
+            );
             shot("net-tip").await;
         }
         let pressed =

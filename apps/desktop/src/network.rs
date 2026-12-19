@@ -4,7 +4,7 @@
 
 use howl_ui::core::Server;
 use howl_ui::icons;
-use howl_ui::link_chart::{LinkChart, chip_ink, link_chart, link_ink};
+use howl_ui::link_chart::{HALO_ROOM, LinkChart, chip_ink, link_chart, link_ink};
 use howl_ui::scene;
 use howl_ui::strings;
 use howl_ui::theme::{self, Font, colors};
@@ -16,11 +16,10 @@ use crate::look::{self, floating};
 use crate::parts::Typeset;
 use crate::state::State;
 
-/// The chart's width: the card's inside, and on the right the room the
-/// end dot's halo takes, which runs into the card's padding.
+/// The chart's width: the card's inside, and the end dot's halo room.
 const CHART_WIDTH: f32 =
     theme::NET_PANEL_WIDTH - theme::NET_PAD - theme::NET_PAD - theme::SPACE_6 - theme::SPACE_6
-        + theme::NET_HALO * theme::HALO_TO;
+        + HALO_ROOM;
 
 /// The panel of the call's server; it shows while there is a call.
 pub fn popover(state: State) -> View {
