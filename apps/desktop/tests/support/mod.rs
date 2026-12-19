@@ -207,6 +207,18 @@ pub fn members_only_server_granting(
     invites: usize,
     granted: Option<Granted>,
 ) -> (SocketAddr, ServerKey, Token, Vec<Token>) {
+    let (addr, key, admin, members, _) = members_only_server_linking(invites, granted, 0);
+    (addr, key, admin, members)
+}
+
+/// `members_only_server_granting`, with `links` extension links the
+/// server's operator made, each of which registers one extension that
+/// waits for an admin.
+pub fn members_only_server_linking(
+    invites: usize,
+    granted: Option<Granted>,
+    links: usize,
+) -> (SocketAddr, ServerKey, Token, Vec<Token>, Vec<Token>) {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     std::mem::forget(stop);
     let keys = Keypair::generate();
@@ -225,7 +237,10 @@ pub fn members_only_server_granting(
             if let Some((id, name, scopes)) = granted {
                 server.grant_extension(id, name, scopes).unwrap();
             }
-            tx.send((server.local_addr().unwrap(), admin, members))
+            let links = (0..links)
+                .map(|_| server.extension_link().unwrap())
+                .collect::<Vec<_>>();
+            tx.send((server.local_addr().unwrap(), admin, members, links))
                 .unwrap();
             run_or_exit(server, async {
                 let _ = stopped.await;
@@ -233,8 +248,8 @@ pub fn members_only_server_granting(
             .await;
         });
     });
-    let (addr, admin, members) = rx.recv().unwrap();
-    (addr, pubkey, admin, members)
+    let (addr, admin, members, links) = rx.recv().unwrap();
+    (addr, pubkey, admin, members, links)
 }
 
 /// Starts an open server, one anyone with its address joins without an

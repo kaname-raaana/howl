@@ -9,6 +9,8 @@ Its stderr is its log: the runner copies each line to its own stderr as `plugin:
 
 ## Run a plugin
 
+The release archive needs no install. Run these commands in its top folder as `./howl-bot` (on Windows, `.\howl-bot.exe`), for example `./howl-bot run examples/dice --link -`.
+
 1. An admin makes an extension link in the server's settings and gives it to you.
 2. Register the plugin: `howl-bot run <plugin dir> --link -`, then paste the link and press Enter.
    `--link -` reads the link from stdin, so it stays out of the shell history and the process list.
@@ -48,6 +50,7 @@ It works with `run` and `dev`.
   A name changed after an admin approved the bot waits for an admin: until then the bot keeps the approved name.
 - `version`: the plugin's own version, as admins see it.
 - `run`: the program and its arguments. The runner starts it in the plugin directory.
+  On Windows, `python3` is often only the Microsoft Store shortcut, which prints "Python was not found" and exits. The runner then restarts the plugin again and again, and the bot never answers. Install Python from the Microsoft Store, or set `run` to `["py", "dice.py"]` for the python.org installer.
 - `scopes`: what the plugin asks the server for. Admins grant some or all of them.
 - `gates`: must be empty in api 1.
 

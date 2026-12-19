@@ -239,8 +239,8 @@ test_tools() {
     for tool in x86_64-w64-mingw32-gcc x86_64-w64-mingw32-objdump x86_64-w64-mingw32-windres makensis cargo-zigbuild zig; do
         stub "$tool" 'exit 0'
     done
-    stub rustup 'printf "%s\n" x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu'
-    run check_tools windows server || fail "the tools of windows and server failed: $(cat "$tmp/err")"
+    stub rustup 'printf "%s\n" x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin'
+    run check_tools windows server bot || fail "the tools of windows, server and bot failed: $(cat "$tmp/err")"
     rm "$tmp/bin/zig" "$tmp/bin/makensis"
     stub rustup 'echo x86_64-pc-windows-gnu'
     # Only the stubs and the tools every target needs: this machine's own
@@ -249,8 +249,8 @@ test_tools() {
     for tool in git cargo jq rg shasum unzip awk; do
         ln -s "$(command -v "$tool")" "$tmp/base/$tool"
     done
-    PATH=$tmp/bin:$tmp/base run check_tools windows server && fail "missing tools passed"
-    for tool in zig makensis "the Rust target aarch64-unknown-linux-gnu"; do
+    PATH=$tmp/bin:$tmp/base run check_tools windows server bot && fail "missing tools passed"
+    for tool in zig makensis "the Rust target aarch64-unknown-linux-gnu" "the Rust target aarch64-apple-darwin"; do
         rg -qxF "  $tool" "$tmp/err" || fail "the report does not name $tool: $(cat "$tmp/err")"
     done
     rg -qF "zig-" "$tmp/err" && fail "the report names a tool that is there"
@@ -324,7 +324,20 @@ test_manifest() {
     [ "$(jq -r '.version' "$out")" = "9.9.9" ] || fail "latest.json version mismatch"
 }
 
-for t in checkout version build scan setup phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums manifest; do
+# A run of only `bot` signs no latest.json: no updater installs howl-bot.
+test_bot_manifest() {
+    local d=$tmp/bot-dist
+    mkdir -p "$d"
+    (
+        dist=$d
+        built=(howl-bot-9.9.9-linux-x86_64.tar.gz howl-bot-9.9.9-windows-x64.zip)
+        HOWL_UPDATE_KEY=$tmp/no-key run write_manifest
+    ) || fail "a run of only bot failed at latest.json: $(cat "$tmp/err")"
+    [ -e "$d/latest.json" ] && fail "a run of only bot wrote latest.json"
+    rg -qF "$tmp/no-key" "$tmp/err" && fail "a run of only bot looked for the update key"
+}
+
+for t in checkout version build scan setup phone_lock nsh nsh_json weak_framework sign_apk sign_mac tools minos mac_icon sums manifest bot_manifest; do
     "test_$t"
 done
 if [ "$failed" -ne 0 ]; then
