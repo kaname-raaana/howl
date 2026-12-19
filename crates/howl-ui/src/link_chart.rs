@@ -246,6 +246,8 @@ impl LinkChart {
         };
         let reconnect = strings::RECONNECT_GAP.get();
         let half = text_width(reconnect, FONT_NET_AXIS) / 2.0;
+        // A plot too narrow for the word has no room for it at all.
+        let fits = right - left >= 2.0 * half;
         let ranked = [
             label(
                 GOOD_LATENCY_MS.to_string(),
@@ -293,7 +295,7 @@ impl LinkChart {
             Align::End,
             LabelKind::Axis,
         )])
-        .chain(gaps.iter().map(|(a, b)| {
+        .chain(gaps.iter().filter(|_| fits).map(|(a, b)| {
             label(
                 reconnect.to_owned(),
                 ((a + b) / 2.0).clamp(left + half, right - half),
@@ -878,6 +880,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A chart too narrow for the 重连 label leaves it out, in either
+    /// language: an English phone chart under 99 pt with a gap.
+    #[test]
+    fn a_chart_too_narrow_for_its_reconnect_label_leaves_it_out() {
+        use crate::language::{Lang, speak_alone};
+        let mut marks = rtts(&[30; 60]);
+        marks.drain(40..44);
+        marks.insert(40, dropped(395));
+        let trend = LinkTrend::of(&marks, Span::TenMinutes, T0 + 590_000);
+        for lang in [Lang::Zh, Lang::En] {
+            speak_alone(lang);
+            let reconnect = strings::RECONNECT_GAP.get();
+            for width in (40..=140).map(|w| w as f32) {
+                let c = LinkChart::of(&trend, width, 130.0);
+                let band = c.labels.iter().filter(|l| l.text == reconnect);
+                for l in band {
+                    let [left, _, right, _] = l.bounds().0;
+                    let inside = left >= c.left - 0.01 && right <= c.right + 0.01;
+                    assert!(inside, "{width}: {l:?}");
+                }
+            }
+            let wide = LinkChart::of(&trend, 328.0, 130.0);
+            assert!(texts(&wide).contains(&reconnect), "{lang:?}");
+        }
+        speak_alone(Lang::Zh);
     }
 
     /// The boxes the data takes: the curve's line, the end dot with its
