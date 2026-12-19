@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn a_slow_ping_keeps_the_grid_readable() {
         for slow in [3000, 10_000] {
-            for (width, plot) in [(259.2, 96.0), (328.0, 120.0), (300.0, 130.0)] {
+            for (width, plot) in [(257.2, 96.0), (328.0, 120.0), (300.0, 130.0)] {
                 let marks = rtts(&[30, slow, 30]);
                 let trend = LinkTrend::of(&marks, Span::TenMinutes, T0 + 20_000);
                 let c = LinkChart::of(&trend, width, plot);
