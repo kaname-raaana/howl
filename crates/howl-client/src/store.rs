@@ -75,6 +75,7 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
          ALTER TABLE setting ADD COLUMN mute_key INTEGER;
          ALTER TABLE setting ADD COLUMN deafen_key INTEGER;
          ALTER TABLE server ADD COLUMN voice INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE message ADD COLUMN bot INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE read RENAME TO read_2;",
         READ,
         "INSERT INTO read SELECT ?1, server, channel, seq FROM read_2;
@@ -371,7 +372,8 @@ impl Store {
                      file_size INTEGER,
                      color INTEGER NOT NULL DEFAULT 0,
                      mentions BLOB,
-                     say_id BLOB NOT NULL
+                     say_id BLOB NOT NULL,
+                     bot INTEGER NOT NULL DEFAULT 0
                  ) STRICT;
                  {READ}
                  PRAGMA user_version = {VERSION};
@@ -471,7 +473,7 @@ impl Store {
         let columns = "server, channel, id, author, name, at, text, delivery, seq, image, thumb,
              width, height, file, file_name, file_size, color";
         let sql = format!(
-            "SELECT {columns}, mentions, say_id FROM message ORDER BY server, channel, at, id"
+            "SELECT {columns}, mentions, say_id, bot FROM message ORDER BY server, channel, at, id"
         );
         let lines = (self.db.prepare(&sql)?)
             .query_map([], |row| {
@@ -621,9 +623,9 @@ impl Store {
                 } => tx.execute(
                     "INSERT OR REPLACE INTO message (id, server, channel, author, name, at,
                          text, delivery, seq, image, thumb, width, height,
-                         file, file_name, file_size, color, mentions, say_id)
+                         file, file_name, file_size, color, mentions, say_id, bot)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19)",
+                         ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         line.id,
                         server.0,
@@ -643,7 +645,8 @@ impl Store {
                         line.file.as_ref().map(|f| f.size),
                         line.color.index(),
                         mentions_to(&line.mentions),
-                        line.say_id.0
+                        line.say_id.0,
+                        line.bot
                     ],
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
@@ -847,6 +850,7 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
         image: picture(row)?,
         file: file(row)?,
         delivery,
+        bot: row.get(19)?,
         live: false,
     })
 }
@@ -1044,11 +1048,13 @@ mod tests {
             image: Some(picture),
             file: None,
             delivery: Delivery::Sent,
+            bot: false,
             live: false,
         };
         let filed = Line {
             id: 2,
             mentions: Vec::new(),
+            bot: true,
             image: None,
             file: Some(ChatFile {
                 hash: Hash([3; 32]),
@@ -1082,10 +1088,11 @@ mod tests {
     }
 
     /// A schema 1 store, from before echo cancellation, availability,
-    /// leaving voice, the mute and deafen keys and read marks by identity,
-    /// keeps its servers and settings, turns echo cancellation on, shows
-    /// this user online with no note and in each server's voice, and ends
-    /// with a new store's columns.
+    /// leaving voice, the mute and deafen keys, read marks by identity and
+    /// the bot mark, keeps its servers, settings and lines, turns echo
+    /// cancellation on, shows this user online with no note and in each
+    /// server's voice, marks no line a bot's, and ends with a new store's
+    /// columns.
     #[test]
     fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
         let dir = tempfile::tempdir().unwrap();
@@ -1098,16 +1105,38 @@ mod tests {
             note: Some("忙".into()),
             ..Prefs::default()
         };
+        let line = Line {
+            id: 1,
+            seq: Some(7),
+            say_id: SayId([7; 6]),
+            author: UserId([2; 32]),
+            name: "Bob".into(),
+            color: Color::new(4).unwrap(),
+            at: 1,
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            delivery: Delivery::Sent,
+            bot: false,
+            live: false,
+        };
         let out = Saved {
             voice: false,
             ..saved(1)
         };
-        let writes = [Write::Server(out), Write::Settings(prefs.clone())];
+        let writes = [
+            Write::Server(out),
+            Write::Settings(prefs.clone()),
+            Write::Line {
+                server: saved(1).key,
+                channel: ChannelId(1),
+                line: line.clone(),
+            },
+        ];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        let tables = |db: &Connection| {
-            let [server, setting, read] = ["server", "setting", "read"].map(|t| columns(db, t));
-            (server, setting, read)
-        };
+        let tables =
+            |db: &Connection| ["server", "setting", "message", "read"].map(|t| columns(db, t));
         let new = tables(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
         file.execute_batch(&format!(
@@ -1117,6 +1146,7 @@ mod tests {
              ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
              ALTER TABLE server DROP COLUMN voice;
+             ALTER TABLE message DROP COLUMN bot;
              {READ_2}
              PRAGMA user_version = 1;"
         ))
@@ -1125,6 +1155,7 @@ mod tests {
 
         let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         assert_eq!(kept.servers, [saved(1)]);
+        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
         let on = Prefs {
             echo_cancel: true,
             availability: Availability::Online,
@@ -1140,8 +1171,8 @@ mod tests {
         assert_eq!(tables(&file), new);
     }
 
-    /// A schema 2 store, from before the mute and deafen keys, availability
-    /// and leaving voice, keeps its talk key and binds neither, shows this
+    /// A schema 2 store, from before the mute and deafen keys, availability,
+    /// leaving voice and the bot mark, keeps its talk key and binds neither, shows this
     /// user online and in each server's voice; its read marks become those
     /// of the identity that opens it. A copy of it as it was stays beside it
     /// under a name that says its schema; a store already up to date
@@ -1174,6 +1205,7 @@ mod tests {
              ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
              ALTER TABLE server DROP COLUMN voice;
+             ALTER TABLE message DROP COLUMN bot;
              {READ_2}
              PRAGMA user_version = 2;"
         ))
@@ -1284,7 +1316,8 @@ mod tests {
     /// A store that Howl 0.1.4 wrote moves to schema 3 in one step with
     /// one copy: every table ends as a new store's, each row stays, the
     /// user is online and in the server's voice with only the talk key
-    /// bound, and the read mark becomes the opening identity's.
+    /// bound, the line is no bot's, and the read mark becomes the opening
+    /// identity's.
     #[test]
     fn a_store_from_0_1_4_moves_to_schema_3_with_one_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -1320,6 +1353,10 @@ mod tests {
         assert_eq!(kept.prefs, prefs);
         assert_eq!(kept.volumes.len(), 1);
         assert_eq!(kept.lines.len(), 1);
+        assert!(
+            !kept.lines[0].2.bot,
+            "a line from before the bot mark is no bot's"
+        );
         assert_eq!(kept.reads, [(ServerKey([0; 32]), ChannelId(1), 7)]);
         assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
         let version: i32 = (store.db)
@@ -1448,6 +1485,7 @@ mod tests {
             image: None,
             file: None,
             delivery: Delivery::Sent,
+            bot: false,
             live: false,
         };
         let server = ServerKey([1; 32]);

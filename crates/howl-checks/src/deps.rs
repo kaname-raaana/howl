@@ -15,6 +15,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     // L1
     ("howl-server", &["howl-proto"]),
     ("howl-client", &["howl-proto", "howl-audio", "howl-video"]),
+    // `howl-bot dev` runs a server in its own process.
+    ("howl-bot", &["howl-proto", "howl-server"]),
     // L2
     ("howl-ui", &["howl-client"]),
     ("howl-checks", &[]),

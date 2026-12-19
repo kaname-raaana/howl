@@ -8,6 +8,8 @@ mod ban;
 mod channel_admin;
 #[path = "admin/drag_move.rs"]
 mod drag_move;
+#[path = "admin/extensions.rs"]
+mod extensions;
 #[path = "admin/identity_file.rs"]
 mod identity_file;
 #[path = "admin/invite_refused.rs"]

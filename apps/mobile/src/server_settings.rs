@@ -1,6 +1,7 @@
 //! An admin's server settings, and anyone else's member list, which is
-//! their 成员 group alone. The settings: the server's name, its channels
-//! and its bans on pages of their own, whether its address alone lets people in,
+//! their 成员 group and the server's extensions. The settings: the
+//! server's name, its channels, its bans and its extensions on pages of
+//! their own, whether its address alone lets people in,
 //! its icon and its channels' icons, each channel's voice quality, the
 //! relay's bitrate, and its members online first, offline ones too, each
 //! with their role and whether they are online, then the server's
@@ -16,31 +17,37 @@ use howl_ui::language::Word;
 use howl_ui::live::{self, core};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, BanRow, ChannelAction, MemberRow, name_tail};
-use howl_ui::theme::{PHONE, SPACE_1, SPACE_2, SPACE_10, SPACE_12, colors};
+use howl_ui::theme::{PHONE, SPACE_1, SPACE_10, SPACE_12, colors};
 use howl_ui::{share, strings};
-use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
 use crate::admin;
+use crate::extensions::{self, Over};
 use crate::look::{admin_tag, avatar, channel_avatar, icon, label, mark, square};
 use crate::parts::{
-    Deeper, SheetHost, Surface, Tile, bad_image, card, footer, group, item, link, menu_key, page,
-    picture_menu, present, toggle, word_key,
+    Deeper, SheetHost, Surface, Tile, bad_image, card, footer, group, groups, item, link, menu_key,
+    page, picture_menu, present, scrolled, toggle, word_key,
 };
 use crate::state::State;
 
-/// The sheet: the main page, and 频道 or 封禁列表 pushed over it. 频道 has
-/// 编辑 at its header's end, which shows 上移 and 下移 on each channel
-/// until 完成.
+/// The sheet: the main page, and 频道, 封禁列表 or 扩展 pushed over it,
+/// with an extension or 添加扩展 over 扩展. 频道 has 编辑 at its header's
+/// end, which shows 上移 and 下移 on each channel until 完成.
 pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoElement {
     let l = &PHONE;
     let deep = signal(None::<Deep>);
+    let over = signal(None::<Over>);
     let editing = signal(false);
     let open = move |to: Option<Deep>| {
         batch(|| {
             deep.set(to);
+            over.set(None);
             editing.set(false);
         });
+    };
+    let up = move || match over.get_untracked() {
+        Some(_) => over.set(None),
+        None => open(None),
     };
     let channels_page = move || {
         let word = move || {
@@ -64,6 +71,11 @@ pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoEleme
         page("bans", strings::BANS, Surface::Form, bans(state, server))
             .on_dismiss(move || open(None))
     };
+    let extensions_page = move || {
+        let content = extensions::page_content(state, server, move |to| over.set(Some(to)));
+        page("extensions", strings::EXTENSIONS, Surface::Form, content)
+            .on_dismiss(move || open(None))
+    };
     present(
         host,
         || strings::SERVER_SETTINGS_TITLE.get().to_owned(),
@@ -76,13 +88,29 @@ pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoEleme
         ),
         Some(Deeper {
             shown: Rc::new(move || deep.get().is_some()),
-            up: Rc::new(move || open(None)),
+            up: Rc::new(up),
             pages: vec![
                 when(move || deep.get() == Some(Deep::Channels), channels_page).into_element(),
                 when(move || deep.get() == Some(Deep::Bans), bans_page).into_element(),
+                when(
+                    move || deep.get() == Some(Deep::Extensions),
+                    extensions_page,
+                )
+                .into_element(),
+                over_page(state, server, over),
             ],
         }),
     )
+}
+
+/// The page `over` names, while it does.
+fn over_page(state: State, server: ServerKey, over: Signal<Option<Over>>) -> AnyElement {
+    let up = move || over.set(None);
+    let page = move || {
+        let to = untracked(|| over.get()).unwrap_or_else(|| unreachable!("shown with a page"));
+        extensions::over_page(state, server, to, up)
+    };
+    when(move || over.get().is_some(), page).into_element()
 }
 
 /// A page the main one pushes.
@@ -90,6 +118,7 @@ pub fn sheet(state: State, server: ServerKey, host: SheetHost) -> impl IntoEleme
 enum Deep {
     Channels,
     Bans,
+    Extensions,
 }
 
 impl Deep {
@@ -103,15 +132,18 @@ impl Deep {
                 glyph: "ban",
                 fill: |c| c.icon_tile_red,
             },
+            Deep::Extensions => extensions::TILE,
         }
     }
 }
 
 /// The sheet of a member who is no admin: every member, offline ones too,
-/// each with their role and whether they are online.
+/// each with their role and whether they are online, then the server's
+/// extensions, each of which opens its page to read.
 pub fn members(state: State, server: ServerKey, host: SheetHost) -> impl IntoElement {
     let l = &PHONE;
     let rows = move || state.live.member_rows(server);
+    let over = signal(None::<Over>);
     present(
         host,
         || strings::MEMBERS.get().to_owned(),
@@ -120,13 +152,23 @@ pub fn members(state: State, server: ServerKey, host: SheetHost) -> impl IntoEle
             "members",
             strings::MEMBERS,
             Surface::Form,
-            scrolled(groups(state).child(card(each(
-                rows,
-                |r| r.id,
-                move |r, i| member(state, server, r, i),
-            )))),
+            scrolled(
+                groups(state)
+                    .child(card(each(
+                        rows,
+                        |r| r.id,
+                        move |r, i| member(state, server, r, i),
+                    )))
+                    .child(extensions::members_group(state, server, move |to| {
+                        over.set(Some(to));
+                    })),
+            ),
         ),
-        None,
+        Some(Deeper {
+            shown: Rc::new(move || over.get().is_some()),
+            up: Rc::new(move || over.set(None)),
+            pages: vec![over_page(state, server, over)],
+        }),
     )
 }
 
@@ -146,7 +188,18 @@ fn main(state: State, server: ServerKey, open: impl Fn(Deep) + Copy + 'static) -
                         link(false, Deep::Bans.tile(), strings::BANS, || None)
                             .test_id("settings-bans")
                             .on_press(move || open(Deep::Bans)),
-                    ),
+                    )
+                    .child(when(
+                        move || {
+                            let shown = state.live.server().filter(|s| s.key == server);
+                            scene::server_menu(shown.as_ref()).extensions
+                        },
+                        move || {
+                            link(false, Deep::Extensions.tile(), strings::EXTENSIONS, || None)
+                                .test_id("settings-extensions")
+                                .on_press(move || open(Deep::Extensions))
+                        },
+                    )),
             ))
             .child(open_server(state, server))
             .child(icons(state, server))
@@ -166,32 +219,6 @@ fn version(state: State, server: ServerKey) -> impl IntoElement {
         scene::server_version(shown.as_ref()).unwrap_or_default()
     };
     footer(line).test_id("server-version")
-}
-
-/// A page of the sheet: why the server refused this user's last request,
-/// while it shows, over the groups.
-fn groups(state: State) -> View {
-    let l = &PHONE;
-    let denied = move || admin::denied(state).map(scene::denied_line);
-    view()
-        .gap(px(SPACE_10))
-        .pt(px(SPACE_2))
-        .pb(px(SPACE_12))
-        .child(when(
-            move || denied().is_some(),
-            move || {
-                label(move || denied().unwrap_or_default().get(), l.body)
-                    .text_color(move || colors().danger)
-                    .px(px(l.group_heading_x))
-                    .role(AccessibilityRole::Text)
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .test_id("denied")
-            },
-        ))
-}
-
-fn scrolled(content: impl IntoElement) -> impl IntoElement {
-    scroll().flex_1().child(content)
 }
 
 /// 允许凭地址加入, the platform's switch, with what it does under it.

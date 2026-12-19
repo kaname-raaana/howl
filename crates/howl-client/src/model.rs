@@ -147,7 +147,7 @@ pub enum LinkEvent {
         server: ServerInfo,
         /// The server's build, from its hello.
         version: Version,
-        /// The session's wire revision.
+        /// The session's wire revision: the older of the two ends'.
         rev: u16,
     },
     Msg(ServerMsg),
@@ -713,6 +713,22 @@ impl Model {
             Action::ListMembers(server) => self.list_request(server, ClientMsg::Members, true),
             Action::ListBans(server) => self.list_request(server, ClientMsg::Bans, false),
             Action::ListInvites(server) => self.list_request(server, ClientMsg::Invites, false),
+            Action::ListExtensions(server) => {
+                let Some(e) = entry(&mut self.servers, server) else {
+                    return;
+                };
+                e.lists.ask(&ClientMsg::Extensions);
+                if e.room.as_ref().is_some_and(RoomState::extensions) {
+                    self.send(server, ClientMsg::Extensions);
+                }
+            }
+            Action::CreateExtensionLink { server, request } => {
+                let e = self.servers.iter_mut().find(|e| e.saved.key == server);
+                let e = e.filter(|e| e.room.as_ref().is_some_and(RoomState::extensions));
+                if let Some(c) = e.and_then(|e| e.conn.session_mut()) {
+                    c.pending.extension_link(server, request, &mut self.fx);
+                }
+            }
             Action::RevokeInvite { server, token } => self.send(server, ClientMsg::Revoke(token)),
             Action::Admin { server, change } => {
                 let Some(e) = self.servers.iter().find(|e| e.saved.key == server) else {
@@ -843,16 +859,8 @@ impl Model {
                 rev,
             } => {
                 let voices = &mut self.voices;
-                e.welcome(
-                    self.me,
-                    users,
-                    server,
-                    version,
-                    rev,
-                    voices,
-                    now,
-                    &mut self.fx,
-                );
+                let fx = &mut self.fx;
+                e.welcome(self.me, users, server, version, rev, voices, now, fx);
                 if e.expire_later(now, self.next_notice) {
                     self.next_notice += 1;
                 }
@@ -1104,6 +1112,19 @@ impl Model {
                     });
                 }
             }
+            ServerMsg::Extensions(extensions) => self.fx.answer(Update::Extensions {
+                server: key,
+                extensions,
+            }),
+            ServerMsg::ExtensionLink { token, addr, .. } => {
+                if let Some(request) = s.pending.link_answered() {
+                    self.fx.answer(Update::ExtensionLink {
+                        server: key,
+                        request,
+                        link: Ok(invite(saved, Some(token), addr)),
+                    });
+                }
+            }
             ServerMsg::InviteDenied(denied) => {
                 let mine = room.me().user.clone();
                 if let Some(request) = s.pending.answered() {
@@ -1133,6 +1154,19 @@ impl Model {
                     _ => None,
                 };
                 let own_state = matches!(msg, ServerMsg::State { id: who, .. } if who == me);
+                // The server refuses an extension link with a plain
+                // `Denied`, in its turn; no other request of a session
+                // hears `TooManyInvites`, and one that heard `NotAdmin`
+                // would hear it too.
+                if let ServerMsg::Denied(denied @ (Denied::TooManyInvites | Denied::NotAdmin)) = msg
+                    && let Some(request) = s.pending.link_answered()
+                {
+                    self.fx.answer(Update::ExtensionLink {
+                        server: key,
+                        request,
+                        link: Err(denied),
+                    });
+                }
                 let (voices, fx) = (&mut self.voices, &mut self.fx);
                 noticed = room.on_msg(key, msg, saved.voice, lists, voices, id, now, fx);
                 // The token saved for a `Redeem` did its work.
@@ -1885,10 +1919,20 @@ impl Entry {
     /// now, and the members the server last listed who are not.
     fn people(&self) -> Vec<chat::Person<'_>> {
         let online = self.room.iter().flat_map(|r| &r.members);
-        let mut people: Vec<_> = online.map(|m| (m.user.id, m.user.name.as_str())).collect();
+        let mut people: Vec<_> = (online.map(|m| chat::Person {
+            id: m.user.id,
+            name: m.user.name.as_str(),
+            bot: m.user.bot,
+        }))
+        .collect();
         for m in self.lists.list().into_iter().flatten() {
-            if !people.iter().any(|(id, _)| *id == m.id) {
-                people.push((m.id, m.name.as_str()));
+            if !people.iter().any(|p| p.id == m.id) {
+                let name = m.name.as_str();
+                people.push(chat::Person {
+                    id: m.id,
+                    name,
+                    bot: false,
+                });
             }
         }
         people
@@ -1915,6 +1959,7 @@ fn asks(action: &Action) -> Option<ServerKey> {
     match action {
         Action::CreateInvite { server, .. }
         | Action::RevokeInvite { server, .. }
+        | Action::CreateExtensionLink { server, .. }
         | Action::Admin { server, .. } => Some(*server),
         _ => None,
     }

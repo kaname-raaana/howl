@@ -12,6 +12,7 @@ L2  howl-ui                                -> howl-client, nsh-core
 L1  howl-client                            -> howl-proto, howl-audio, howl-video
                                               (dev: howl-server)
     howl-server                            -> howl-proto
+    howl-bot                               -> howl-proto, howl-server
 L0  howl-proto                             -> howl-wire-derive
     howl-wire-derive, howl-audio, howl-video -> (no workspace deps)
 
@@ -30,6 +31,12 @@ Apps use `howl-client` and `howl-server` in `dev-dependencies` (for tests, examp
 Apps and `howl-ui` never depend on `howl-proto`, `howl-audio` or `howl-video`.
 `howl-ui` uses `nsh-core` for its runtime (the core's latest state as signals, effects, tasks, notifications, and the app's lifecycle) and for color values.
 It never uses `nsh-platform-*`, `nsh-base`, or `nsh-engine`.
+
+### Why `howl-bot` Depends on `howl-server`
+
+`howl-bot` runs a plugin as an extension: it speaks the extension link of `howl-proto` to a server, as `howl-client` speaks the session.
+`howl-bot dev` runs a server on loopback in the same process, with the plugin's scopes granted, so a plugin author needs no server of their own.
+Nothing depends on `howl-bot`.
 
 ### Why the Hotkey Trigger Lives in `howl-audio`
 

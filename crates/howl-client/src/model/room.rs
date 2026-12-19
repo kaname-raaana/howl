@@ -1,7 +1,9 @@
 //! The room of an online session, or of one that retries: who is there,
 //! the server's channels and settings, and the notices of their changes.
 
-use howl_proto::{ChannelInfo, MAX_CHANNELS, ServerInfo, ServerMsg, User, VoiceState};
+use howl_proto::{
+    ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, ServerInfo, ServerMsg, User, VoiceState,
+};
 use tokio::time::Instant;
 
 use super::admin::Lists;
@@ -79,6 +81,12 @@ impl RoomState {
         self.me
     }
 
+    /// The session speaks of extensions: an older one never names them,
+    /// and fails to send what asks for them.
+    pub(super) fn extensions(&self) -> bool {
+        self.rev >= EXTENSIONS_REV
+    }
+
     /// The server knows of voice apart from being online, and of
     /// availability: a session of wire revision 3 on.
     pub(super) fn presence(&self) -> bool {
@@ -148,9 +156,11 @@ impl RoomState {
     ) -> bool {
         let here = self.here();
         // Out of voice, a member is in no call: as if they left it. This
-        // user out of it is in none, so no one comes or goes.
-        let in_call =
-            |channel: ChannelId, state: VoiceState| in_voice && channel == here && !state.off;
+        // user out of it is in none, so no one comes or goes. A bot is in
+        // none either: its coming and going is no news to the people there.
+        let in_call = |user: &User, channel: ChannelId, state: VoiceState| {
+            in_voice && !user.bot && channel == here && !state.off
+        };
         let mut noticed = false;
         let mut ended = None;
         match msg {
@@ -158,7 +168,7 @@ impl RoomState {
                 let speaker = voices.new_speaker(voices.volume(user.id), fx);
                 // Who is present decides the suffixes in the chat too.
                 fx.chat_changed(key);
-                if in_call(user.channel, user.state) {
+                if in_call(&user, user.channel, user.state) {
                     self.notify(NoticeKind::Entered, &user, id, now);
                     noticed = true;
                 }
@@ -174,7 +184,7 @@ impl RoomState {
                     let gone = self.members.remove(i);
                     ended = Some(gone.speaker);
                     let gone = gone.user;
-                    if in_call(gone.channel, gone.state) {
+                    if in_call(&gone, gone.channel, gone.state) {
                         self.notify(NoticeKind::Left, &gone, id, now);
                         noticed = true;
                     }
@@ -188,14 +198,17 @@ impl RoomState {
                 };
                 let (from, user) = (m.user.channel, m.user.clone());
                 m.user.channel = channel;
-                let (was, is) = (in_call(from, user.state), in_call(channel, user.state));
+                let (was, is) = (
+                    in_call(&user, from, user.state),
+                    in_call(&user, channel, user.state),
+                );
                 noticed = self.notify_call(who, was, is, &user, id, now);
             }
             ServerMsg::State { id: who, state } => {
                 if let Some(m) = self.member(who) {
                     let (was, is) = (
-                        in_call(m.user.channel, m.user.state),
-                        in_call(m.user.channel, state),
+                        in_call(&m.user, m.user.channel, m.user.state),
+                        in_call(&m.user, m.user.channel, state),
                     );
                     m.user.state = state;
                     let user = m.user.clone();

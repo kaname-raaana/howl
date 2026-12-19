@@ -1,5 +1,6 @@
 //! Who may log in and who may run the server: the members, the invites
-//! still open, and what every user sees of the server. The hub owns one
+//! still open, the extensions and their links, and what every user sees of
+//! the server. The hub owns one
 //! `Book`, read from the database at the start, so no admission reads the
 //! disk; after a change the hub queues a copy of the whole book for it.
 
@@ -8,9 +9,11 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use howl_proto::{
-    Ban, BanTarget, ChannelId, CloseReason, Color, Denied, INVITE_DAYS, InviteInfo,
-    MAX_ADMIN_INVITES, MAX_BANS, MAX_MEMBERS, MemberInfo, ServerInfo, Token, UserId,
+    Ban, BanTarget, ChannelId, CloseReason, Color, Denied, EXTENSION_LINK_TIME, ExtensionInfo,
+    Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS, MAX_MEMBERS,
+    MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
 };
+use unicode_normalization::UnicodeNormalization;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -44,6 +47,69 @@ impl Invite {
     }
 }
 
+/// A program that an extension link brings, under a key that is never a
+/// member's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extension {
+    /// The name it registered with, or the one an admin last approved.
+    pub name: String,
+    /// The name its last link brought, when not `name`, until an admin
+    /// decides on it.
+    pub new_name: Option<String>,
+    /// The avatar, version and wants of its last link.
+    pub avatar: Option<Hash>,
+    pub version: String,
+    pub wants: Scopes,
+    /// Within `decided`.
+    pub grant: Scopes,
+    /// `wants` as they were when an admin last set the grant.
+    pub decided: Scopes,
+    pub enabled: bool,
+    /// The admin who last set the grant; `None` until one does.
+    pub by: Option<UserId>,
+    /// When the grant was last set, or the extension registered.
+    pub at: u64,
+}
+
+impl Extension {
+    /// What its link may see and do: the grant, within what the link asks.
+    pub fn scopes(&self) -> Scopes {
+        self.grant & self.wants
+    }
+}
+
+/// An admin's decision on an extension, and what they saw it ask for.
+pub struct Decision<'a> {
+    pub scopes: Scopes,
+    pub enabled: bool,
+    pub wants: Scopes,
+    pub name: &'a str,
+}
+
+/// `name` as a reader may take it: compatibility forms, such as full-width
+/// letters, folded to their plain ones, and case folded.
+fn fold(name: &str) -> String {
+    name.nfkc().flat_map(char::to_lowercase).collect()
+}
+
+/// Whether the folded `name` holds `#` and four hex digits, as the suffix
+/// a client shows to tell people of one name apart.
+fn suffix_like(folded: &str) -> bool {
+    let hex = |rest: &str| rest.chars().take(4).filter(char::is_ascii_hexdigit).count() == 4;
+    folded
+        .match_indices('#')
+        .any(|(at, _)| hex(&folded[at + 1..]))
+}
+
+/// A link that registers one extension and is then used up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionLink {
+    /// `None` for one the operator asked for.
+    pub creator: Option<UserId>,
+    /// Milliseconds since the Unix epoch.
+    pub expires: u64,
+}
+
 #[derive(Clone)]
 pub struct Book {
     /// Its `relay_bitrate` is what the relay holds lanes to now: the one
@@ -55,6 +121,8 @@ pub struct Book {
     pub members: HashMap<UserId, Member>,
     pub invites: HashMap<Token, Invite>,
     pub bans: HashMap<BanTarget, Ban>,
+    pub extensions: HashMap<UserId, Extension>,
+    pub extension_links: HashMap<Token, ExtensionLink>,
     /// The last channel id given, which no channel gets again.
     pub last_channel: ChannelId,
     /// Changed since the last `take_changed`.
@@ -81,6 +149,8 @@ impl Book {
             members,
             invites,
             bans: HashMap::new(),
+            extensions: HashMap::new(),
+            extension_links: HashMap::new(),
             changed: false,
         }
     }
@@ -151,6 +221,9 @@ impl Book {
         let banned = [BanTarget::User(id), BanTarget::ip(ip)];
         if banned.iter().any(|t| self.bans.contains_key(t)) {
             return Err(CloseReason::Banned);
+        }
+        if self.extensions.contains_key(&id) {
+            return Err(CloseReason::NotMember);
         }
         let invite = token.filter(|t| self.invites.get(t).is_some_and(|i| i.live(now)));
         let known = self.members.contains_key(&id);
@@ -378,6 +451,7 @@ impl Book {
         if !admin {
             self.invites
                 .retain(|_, i| !(i.creator == Some(id) && i.admin));
+            self.extension_links.retain(|_, l| l.creator != Some(id));
         }
         self.changed = true;
         Ok(true)
@@ -480,7 +554,205 @@ impl Book {
     fn forget(&mut self, id: UserId) {
         self.members.remove(&id);
         self.invites.retain(|_, i| i.creator != Some(id));
+        self.extension_links.retain(|_, l| l.creator != Some(id));
         self.changed = true;
+    }
+
+    /// Lets in the extension `id` from `ip`, as its link names and wants
+    /// it, or says why not. A member's key is never an extension's. A
+    /// known extension comes back without a link while enabled, and keeps
+    /// its grant whatever it wants now. An unknown key registers with a
+    /// link still open, which it uses up, while the server keeps fewer
+    /// than `MAX_EXTENSIONS`; it starts with no grant.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_extension(
+        &mut self,
+        id: UserId,
+        ip: IpAddr,
+        name: &str,
+        avatar: Option<Hash>,
+        link: Option<Token>,
+        wants: &Wants,
+        now: u64,
+        online_full: bool,
+    ) -> Result<(), CloseReason> {
+        let banned = [BanTarget::User(id), BanTarget::ip(ip)];
+        if banned.iter().any(|t| self.bans.contains_key(t)) {
+            return Err(CloseReason::Banned);
+        }
+        if self.members.contains_key(&id) {
+            return Err(CloseReason::NotMember);
+        }
+        let open = link.filter(|t| self.extension_links.get(t).is_some_and(|l| now < l.expires));
+        match self.extensions.get(&id) {
+            Some(e) if !e.enabled => return Err(CloseReason::Disabled),
+            Some(_) => {}
+            None if open.is_none() => {
+                return Err(match link {
+                    Some(_) => CloseReason::BadInvite,
+                    None => CloseReason::NotMember,
+                });
+            }
+            None if self.extensions.len() >= MAX_EXTENSIONS => return Err(CloseReason::Full),
+            None => {}
+        }
+        let keeps = self.extensions.get(&id).is_some_and(|e| e.name == name);
+        if !keeps && !self.name_free(id, name) {
+            return Err(CloseReason::BadName);
+        }
+        if online_full {
+            return Err(CloseReason::Full);
+        }
+        if !self.extensions.contains_key(&id) {
+            self.extension_links.remove(&open.unwrap());
+            let extension = Extension {
+                name: name.to_owned(),
+                new_name: None,
+                avatar: None,
+                version: String::new(),
+                wants: Scopes::NONE,
+                grant: Scopes::NONE,
+                decided: Scopes::NONE,
+                enabled: true,
+                by: None,
+                at: now,
+            };
+            self.extensions.insert(id, extension);
+            self.changed = true;
+        }
+        let e = self.extensions.get_mut(&id).unwrap();
+        let was = e.clone();
+        e.new_name = (e.name != name).then(|| name.to_owned());
+        e.avatar = avatar;
+        e.version.clone_from(&wants.version);
+        e.wants = wants.scopes.known();
+        self.changed |= *e != was;
+        Ok(())
+    }
+
+    /// Whether the extension `id` may take `name`: it folds to no member's
+    /// name nor any other extension's, approved or asked for, and looks
+    /// like no suffix. So a bot passes for no one, on a client of any
+    /// revision, and a mention meant for someone else never names it.
+    fn name_free(&self, id: UserId, name: &str) -> bool {
+        let folded = fold(name);
+        let same = |other: &str| fold(other) == folded;
+        let others = self.extensions.iter().filter(|(e, _)| **e != id);
+        !suffix_like(&folded)
+            && !self.members.values().any(|m| same(&m.name))
+            && !others
+                .map(|(_, e)| e)
+                .any(|e| same(&e.name) || e.new_name.as_deref().is_some_and(same))
+    }
+
+    /// A link that registers one extension, open for
+    /// `EXTENSION_LINK_TIME`, with the time it expires. `by` is the admin
+    /// who asks, or `None` for the operator. The server keeps at most
+    /// `MAX_EXTENSIONS` open.
+    pub fn extension_link(&mut self, by: Option<UserId>, now: u64) -> Result<(Token, u64), Denied> {
+        if let Some(by) = by {
+            self.require_admin(by)?;
+        }
+        let before = self.extension_links.len();
+        self.extension_links.retain(|_, l| now < l.expires);
+        self.changed |= self.extension_links.len() != before;
+        if self.extension_links.len() >= MAX_EXTENSIONS {
+            return Err(Denied::TooManyInvites);
+        }
+        let expires = now + EXTENSION_LINK_TIME.as_millis() as u64;
+        let token = Token::generate();
+        let link = ExtensionLink {
+            creator: by,
+            expires,
+        };
+        self.extension_links.insert(token, link);
+        self.changed = true;
+        Ok((token, expires))
+    }
+
+    /// An admin grants the extension `id` scopes within what it wants,
+    /// and enables or disables it: `Ok(false)` when that is no change.
+    /// Either way the admin decided on what they saw it ask for, within
+    /// what it asks for now: a scope left out of the grant asks for nothing
+    /// until its link wants it anew, and a scope it asked for since the
+    /// admin looked asks still. It takes the name the admin saw if its link
+    /// still asks for that one.
+    pub fn set_extension(
+        &mut self,
+        by: UserId,
+        id: UserId,
+        d: Decision,
+        now: u64,
+    ) -> Result<bool, Denied> {
+        self.require_admin(by)?;
+        let e = self.extensions.get_mut(&id).ok_or(Denied::NotMember)?;
+        let decided = d.wants.known() & e.wants;
+        let grant = d.scopes.known() & decided;
+        let renamed = e.new_name.as_deref() == Some(d.name);
+        let approved = e.by.is_some();
+        let same = e.grant == grant && e.enabled == d.enabled && e.decided == decided;
+        if same && approved && !renamed {
+            return Ok(false);
+        }
+        if renamed {
+            e.name = e.new_name.take().unwrap();
+        }
+        e.grant = grant;
+        e.decided = decided;
+        e.enabled = d.enabled;
+        e.by = Some(by);
+        e.at = now;
+        self.changed = true;
+        Ok(true)
+    }
+
+    /// Removes the extension `id` and its grant: its key registers again
+    /// only with a new link.
+    pub fn remove_extension(&mut self, by: UserId, id: UserId) -> Result<(), Denied> {
+        self.require_admin(by)?;
+        self.extensions.remove(&id).ok_or(Denied::NotMember)?;
+        self.changed = true;
+        Ok(())
+    }
+
+    /// The operator registers `id` as `name` and grants it `scopes`, as an
+    /// admin would approve it, for an extension they run themselves.
+    pub fn grant_extension(&mut self, id: UserId, name: &str, scopes: Scopes, now: u64) {
+        let scopes = scopes.known();
+        let extension = Extension {
+            name: name.to_owned(),
+            new_name: None,
+            avatar: None,
+            version: String::new(),
+            wants: scopes,
+            grant: scopes,
+            decided: scopes,
+            enabled: true,
+            by: None,
+            at: now,
+        };
+        self.extensions.insert(id, extension);
+        self.changed = true;
+    }
+
+    /// Every extension, which any member may see; `online` says which are.
+    pub fn list_extensions(&self, online: impl Fn(UserId) -> bool) -> Vec<ExtensionInfo> {
+        (self.extensions.iter())
+            .map(|(id, e)| ExtensionInfo {
+                id: *id,
+                name: e.name.clone(),
+                avatar: e.avatar,
+                version: e.version.clone(),
+                wants: e.wants,
+                grant: e.grant,
+                decided: e.decided,
+                enabled: e.enabled,
+                online: online(*id),
+                by: e.by,
+                at: e.at,
+                new_name: e.new_name.clone(),
+            })
+            .collect()
     }
 
     /// Uses the open invite `token`: an admin invite is gone, any other
@@ -1071,5 +1343,300 @@ mod tests {
         assert_eq!(operator.filter(|i| i.admin).count(), 1);
         book.admit(BOB, IP, "Bob", Some(rec2), NOW, false).unwrap();
         assert!(book.is_admin(BOB));
+    }
+
+    const DICE: UserId = UserId([9; 32]);
+    const DAY: u64 = EXTENSION_LINK_TIME.as_millis() as u64;
+
+    fn wants(scopes: Scopes) -> Wants {
+        Wants {
+            api: 1,
+            version: "0.1.0".into(),
+            scopes,
+        }
+    }
+
+    /// An admin's decision on what the extension asks for now.
+    fn decide(
+        book: &mut Book,
+        by: UserId,
+        id: UserId,
+        scopes: Scopes,
+        enabled: bool,
+        now: u64,
+    ) -> Result<bool, Denied> {
+        let e = book.extensions.get(&id);
+        let wants = e.map_or(Scopes::NONE, |e| e.wants);
+        let name = e.map_or(String::new(), |e| {
+            e.new_name.clone().unwrap_or(e.name.clone())
+        });
+        let seen = Decision {
+            scopes,
+            enabled,
+            wants,
+            name: &name,
+        };
+        book.set_extension(by, id, seen, now)
+    }
+
+    fn named(
+        book: &mut Book,
+        id: UserId,
+        name: &str,
+        link: Option<Token>,
+    ) -> Result<(), CloseReason> {
+        let wants = wants(Scopes::ALL);
+        book.admit_extension(id, IP, name, None, link, &wants, NOW, false)
+    }
+
+    fn register(
+        book: &mut Book,
+        id: UserId,
+        link: Option<Token>,
+        scopes: Scopes,
+        now: u64,
+    ) -> Result<(), CloseReason> {
+        book.admit_extension(id, IP, "Dice", None, link, &wants(scopes), now, false)
+    }
+
+    /// An extension link lets one key in, once, for a day; a known
+    /// extension comes back without one.
+    #[test]
+    fn an_extension_link_registers_one_extension_within_a_day() {
+        let mut book = book();
+        let (link, expires) = book.extension_link(Some(ANN), NOW).unwrap();
+        assert_eq!(expires, NOW + DAY);
+        let all = Scopes::ALL;
+        assert_eq!(
+            register(&mut book, DICE, None, all, NOW),
+            Err(CloseReason::NotMember)
+        );
+        let late = register(&mut book, DICE, Some(link), all, NOW + DAY);
+        assert_eq!(late, Err(CloseReason::BadInvite), "expired");
+        register(&mut book, DICE, Some(link), all, NOW + DAY - 1).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.enabled, e.by), (Scopes::NONE, true, None));
+        let again = register(&mut book, UserId([8; 32]), Some(link), all, NOW);
+        assert_eq!(again, Err(CloseReason::BadInvite), "used up");
+        register(&mut book, DICE, None, all, NOW).unwrap();
+        assert_eq!(book.extension_link(Some(BOB), NOW), Err(Denied::NotAdmin));
+    }
+
+    /// A member's key is never an extension's, nor an extension's a
+    /// member's.
+    #[test]
+    fn members_and_extensions_never_share_a_key() {
+        let mut book = book();
+        let (link, _) = book.extension_link(None, NOW).unwrap();
+        let as_ann = register(&mut book, ANN, Some(link), Scopes::ALL, NOW);
+        assert_eq!(as_ann, Err(CloseReason::NotMember));
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        let (invite, _) = book.invite(ANN, 1, false, NOW).unwrap();
+        let as_member = book.admit(DICE, IP, "Dice", Some(invite), NOW, false);
+        assert_eq!(as_member, Err(CloseReason::NotMember));
+        book.set_open(true);
+        let open = book.admit(DICE, IP, "Dice", None, NOW, false);
+        assert_eq!(open, Err(CloseReason::NotMember), "an open server too");
+    }
+
+    /// The grant never passes what the extension wants. Wider wants keep
+    /// the old grant; narrower ones narrow what its link gets.
+    #[test]
+    fn the_grant_stays_within_what_the_extension_wants() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let few = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
+        register(&mut book, DICE, Some(link), few, NOW).unwrap();
+        assert!(decide(&mut book, ANN, DICE, Scopes::ALL, true, NOW + 1).unwrap());
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.by, e.at), (few, Some(ANN), NOW + 1));
+        assert!(
+            !decide(&mut book, ANN, DICE, few, true, NOW + 2).unwrap(),
+            "no change"
+        );
+
+        register(&mut book, DICE, None, Scopes::ALL, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!(
+            (e.grant, e.wants, e.scopes()),
+            (few, Scopes::ALL, few),
+            "asks for more"
+        );
+        register(&mut book, DICE, None, Scopes::PRESENCE, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!(
+            (e.grant, e.scopes()),
+            (few, Scopes::PRESENCE),
+            "asks for less"
+        );
+        register(&mut book, DICE, None, Scopes(u32::MAX), NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].wants, Scopes::ALL, "only known bits");
+        assert_eq!(
+            decide(&mut book, BOB, DICE, few, true, NOW),
+            Err(Denied::NotAdmin)
+        );
+        assert_eq!(
+            decide(&mut book, ANN, BOB, few, true, NOW),
+            Err(Denied::NotMember),
+            "not an extension"
+        );
+    }
+
+    /// The book keeps what the extension wanted when an admin last set
+    /// its grant: a narrower grant asks for nothing, and only a link that
+    /// wants more than that asks again, until an admin decides once more.
+    #[test]
+    fn an_admin_decides_on_what_the_extension_wanted_then() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let few = Scopes::PRESENCE | Scopes::CHAT_MENTIONS;
+        register(&mut book, DICE, Some(link), few, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].decided, Scopes::NONE);
+        decide(&mut book, ANN, DICE, Scopes::PRESENCE, true, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.decided), (Scopes::PRESENCE, few), "narrowed");
+
+        register(&mut book, DICE, None, few, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].decided, few, "the same wants");
+        register(&mut book, DICE, None, Scopes::ALL, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.wants, e.decided), (Scopes::ALL, few), "wants more");
+        let listed = book.list_extensions(|_| false);
+        assert_eq!((listed[0].wants, listed[0].decided), (Scopes::ALL, few));
+
+        // Keeping the grant as it is still decides on the new wants.
+        let kept = decide(&mut book, ANN, DICE, Scopes::PRESENCE, true, NOW + 1);
+        assert_eq!(kept, Ok(true));
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.decided), (Scopes::PRESENCE, Scopes::ALL));
+        let again = decide(&mut book, ANN, DICE, Scopes::PRESENCE, true, NOW + 2);
+        assert_eq!(again, Ok(false), "nothing left to decide");
+    }
+
+    /// A disabled extension is refused; a removed one needs a new link.
+    #[test]
+    fn a_disabled_extension_is_refused_and_a_removed_one_needs_a_new_link() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        decide(&mut book, ANN, DICE, Scopes::ALL, false, NOW).unwrap();
+        let disabled = register(&mut book, DICE, None, Scopes::ALL, NOW);
+        assert_eq!(disabled, Err(CloseReason::Disabled));
+        book.remove_extension(ANN, DICE).unwrap();
+        let removed = register(&mut book, DICE, None, Scopes::ALL, NOW);
+        assert_eq!(removed, Err(CloseReason::NotMember));
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].grant, Scopes::NONE, "starts over");
+    }
+
+    /// The server keeps `MAX_EXTENSIONS` extensions, and as many links.
+    #[test]
+    fn the_server_keeps_at_most_max_extensions() {
+        let mut book = book();
+        for n in 0..MAX_EXTENSIONS as u8 {
+            let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+            let name = format!("Dice {n}");
+            named(&mut book, UserId([100 + n; 32]), &name, Some(link)).unwrap();
+        }
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let full = register(&mut book, DICE, Some(link), Scopes::ALL, NOW);
+        assert_eq!(full, Err(CloseReason::Full));
+        for _ in 1..MAX_EXTENSIONS {
+            book.extension_link(Some(ANN), NOW).unwrap();
+        }
+        assert_eq!(
+            book.extension_link(Some(ANN), NOW),
+            Err(Denied::TooManyInvites)
+        );
+        book.extension_link(Some(ANN), NOW + DAY).unwrap();
+    }
+
+    /// An extension's name tells it from every member and every other
+    /// extension, however its case or width differs, and holds nothing a
+    /// client adds to tell people of one name apart.
+    #[test]
+    fn an_extension_takes_no_name_a_reader_could_mistake() {
+        let mut book = book();
+        admit_member(&mut book, BOB, "Bob");
+        let link = |book: &mut Book| Some(book.extension_link(Some(ANN), NOW).unwrap().0);
+        for taken in ["Ann", "bob", "ＢＯＢ", "Dice#3f2a", "D＃３Ｆ２Ａ", "#cafe"] {
+            let l = link(&mut book);
+            assert_eq!(
+                named(&mut book, DICE, taken, l),
+                Err(CloseReason::BadName),
+                "{taken}"
+            );
+        }
+        let l = link(&mut book);
+        named(&mut book, DICE, "Dice", l).unwrap();
+        let l = link(&mut book);
+        let twin = named(&mut book, UserId([8; 32]), "DICE", l);
+        assert_eq!(twin, Err(CloseReason::BadName), "another extension's");
+        assert_eq!(
+            named(&mut book, DICE, "Bob", None),
+            Err(CloseReason::BadName)
+        );
+        named(&mut book, DICE, "Dice #1", None).unwrap();
+    }
+
+    /// A new name waits for an admin: the extension keeps the name it has,
+    /// and takes the new one only when an admin decides on it.
+    #[test]
+    fn a_new_name_waits_for_an_admin() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        named(&mut book, DICE, "Dice", Some(link)).unwrap();
+        named(&mut book, DICE, "Dice 2", None).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!(
+            (e.name.as_str(), e.new_name.as_deref()),
+            ("Dice", Some("Dice 2"))
+        );
+        let listed = &book.list_extensions(|_| false)[0];
+        assert_eq!(
+            (listed.name.as_str(), listed.new_name.as_deref()),
+            ("Dice", Some("Dice 2"))
+        );
+
+        // An admin who saw an older name decides on that, and the new one
+        // still waits.
+        let stale = Decision {
+            scopes: Scopes::NONE,
+            enabled: true,
+            wants: Scopes::ALL,
+            name: "Dice",
+        };
+        book.set_extension(ANN, DICE, stale, NOW).unwrap();
+        assert_eq!(book.extensions[&DICE].new_name.as_deref(), Some("Dice 2"));
+        assert_eq!(
+            decide(&mut book, ANN, DICE, Scopes::NONE, true, NOW),
+            Ok(true)
+        );
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.name.as_str(), e.new_name.as_deref()), ("Dice 2", None));
+        named(&mut book, DICE, "Dice 2", None).unwrap();
+        assert_eq!(book.extensions[&DICE].new_name, None, "asks for no change");
+    }
+
+    /// An admin decides on the wants they saw: a scope the extension asked
+    /// for since asks anew, and is not granted.
+    #[test]
+    fn an_admin_decides_on_the_wants_they_saw() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        let few = Scopes::PRESENCE;
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        let seen = Decision {
+            scopes: Scopes::ALL,
+            enabled: true,
+            wants: few,
+            name: "Dice",
+        };
+        book.set_extension(ANN, DICE, seen, NOW).unwrap();
+        let e = &book.extensions[&DICE];
+        assert_eq!((e.grant, e.decided), (few, few));
+        let listed = &book.list_extensions(|_| false)[0];
+        assert!(!listed.decided.contains(listed.wants), "still asks");
     }
 }

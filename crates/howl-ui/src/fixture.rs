@@ -64,11 +64,21 @@ pub fn member(n: u8, channel: u32) -> Member {
         sharing: None,
         volume: Volume::default(),
         admin: false,
+        bot: false,
         color: color(n),
         avatar: None,
         in_voice: true,
         availability: Availability::Online,
         note: None,
+    }
+}
+
+/// Person `n`'s place taken by a bot, named `b{n}`.
+pub fn bot(n: u8, channel: u32) -> Member {
+    Member {
+        name: format!("b{n}"),
+        bot: true,
+        ..member(n, channel)
     }
 }
 
@@ -94,6 +104,7 @@ pub fn channels(names: &[&str]) -> Vec<Channel> {
 pub fn room(members: Vec<Member>) -> Room {
     Room {
         version: howl_client::VERSION,
+        extensions: true,
         me: ME,
         link: Default::default(),
         online_ms: None,
@@ -186,6 +197,7 @@ pub fn message(id: i64, author: u8) -> Message {
         image: None,
         file: None,
         delivery: Delivery::Sent,
+        bot: false,
         live: false,
     }
 }

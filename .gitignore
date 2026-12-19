@@ -6,3 +6,4 @@
 *.db.lock
 *.bak
 .DS_Store
+.howl-bot/

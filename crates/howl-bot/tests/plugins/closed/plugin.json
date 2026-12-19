@@ -1,0 +1,1 @@
+{"api": 1, "name": "closed", "version": "1", "run": ["python3", "closed.py"], "scopes": ["presence", "chat.read", "chat.write"]}

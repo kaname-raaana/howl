@@ -42,6 +42,7 @@ const PLATFORM: &[&str] = &[
     "crates/howl-audio/tests/trigger_mac.rs",
     "crates/howl-audio/tests/trigger_win.rs",
     "crates/howl-audio/tests/wasapi.rs",
+    "crates/howl-bot/src/platform.rs",
     "crates/howl-client/src/platform.rs",
     "crates/howl-client/src/screen.rs",
     "crates/howl-server/src/main.rs",

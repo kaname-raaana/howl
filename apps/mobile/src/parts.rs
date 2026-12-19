@@ -16,8 +16,9 @@ use nsh_core::{
 
 use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
+use howl_ui::scene;
 use howl_ui::strings;
-use howl_ui::theme::{self, PHONE, Palette, SPACE_2, colors, weight};
+use howl_ui::theme::{self, PHONE, Palette, SPACE_2, SPACE_10, SPACE_12, colors, weight};
 
 use crate::look::{color, icon, ios, label, reach, square, styled};
 use crate::state::{Sheet, Side, State};
@@ -377,6 +378,32 @@ pub fn bad_image(state: State) -> impl IntoElement {
     )
 }
 
+/// A page of the sheet: why the server refused this user's last request,
+/// while it shows, over the groups.
+pub fn groups(state: State) -> View {
+    let l = &PHONE;
+    let denied = move || crate::admin::denied(state).map(scene::denied_line);
+    view()
+        .gap(px(SPACE_10))
+        .pt(px(SPACE_2))
+        .pb(px(SPACE_12))
+        .child(when(
+            move || denied().is_some(),
+            move || {
+                label(move || denied().unwrap_or_default().get(), l.body)
+                    .text_color(move || colors().danger)
+                    .px(px(l.group_heading_x))
+                    .role(AccessibilityRole::Text)
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .test_id("denied")
+            },
+        ))
+}
+
+pub fn scrolled(content: impl IntoElement) -> impl IntoElement {
+    scroll().flex_1().child(content)
+}
+
 pub fn group(heading: Word, rows: impl IntoElement) -> impl IntoElement {
     let l = &PHONE;
     view()
@@ -732,7 +759,7 @@ pub fn toggle(
     what: Word,
     on: impl Fn() -> bool + Copy + 'static,
     set: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> View {
     let l = &PHONE;
     view()
         .min_w(px(l.switch_width))

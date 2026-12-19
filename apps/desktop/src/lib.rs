@@ -7,6 +7,7 @@ mod column;
 mod controls;
 mod dock;
 mod drag;
+mod extensions;
 mod idle;
 mod inbox;
 mod invites;

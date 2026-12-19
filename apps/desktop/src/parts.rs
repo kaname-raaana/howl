@@ -492,6 +492,18 @@ pub fn admin_badge() -> impl IntoElement {
     chip(strings::ADMIN, || false)
 }
 
+/// The tag after a bot's name, which the server marks: the bot's name
+/// alone could be anyone's.
+pub fn bot_badge() -> impl IntoElement {
+    chip(strings::BOT, || false)
+}
+
+/// The 新请求 tag after a permission an extension asked for since an
+/// admin last approved it.
+pub fn new_request_badge() -> impl IntoElement {
+    chip(strings::NEW_REQUEST, || false)
+}
+
 /// The "你" tag after this user's own name in the tree.
 pub fn you_tag() -> impl IntoElement {
     stage_you_tag(|| false)

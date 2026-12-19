@@ -17,6 +17,7 @@ pub(super) struct Lists {
     members: bool,
     invites: bool,
     bans: bool,
+    extensions: bool,
     /// The server's last member list, with names and roles that live
     /// events changed since.
     list: Option<Vec<MemberInfo>>,
@@ -29,6 +30,7 @@ impl Lists {
             ClientMsg::Members => self.members = true,
             ClientMsg::Invites => self.invites = true,
             ClientMsg::Bans => self.bans = true,
+            ClientMsg::Extensions => self.extensions = true,
             _ => {}
         }
     }
@@ -42,12 +44,14 @@ impl Lists {
     }
 
     /// What a new session asks again. The server lists its bans to an
-    /// admin alone and denies anyone else, with a notice.
-    pub(super) fn asks(&self, admin: bool) -> Vec<ClientMsg> {
+    /// admin alone and denies anyone else, with a notice; only a session
+    /// that speaks of `extensions` may ask for them.
+    pub(super) fn asks(&self, admin: bool, extensions: bool) -> Vec<ClientMsg> {
         let asks = [
             (self.members, ClientMsg::Members),
             (self.invites, ClientMsg::Invites),
             (self.bans && admin, ClientMsg::Bans),
+            (self.extensions && extensions, ClientMsg::Extensions),
         ];
         (asks.into_iter())
             .filter_map(|(asked, msg)| asked.then_some(msg))
@@ -65,9 +69,12 @@ impl Lists {
 
     /// A member who came online shows by their name and role now. Only
     /// the server's list adds a member: it is checked as a whole and has
-    /// the server's time.
+    /// the server's time. A bot is no member, so it asks for no list.
     pub(super) fn joined(&mut self, key: ServerKey, user: &User, fx: &mut Fx) {
         let Some(list) = &mut self.list else { return };
+        if user.bot {
+            return;
+        }
         match list.iter_mut().find(|m| m.id == user.id) {
             Some(m) => {
                 m.name.clone_from(&user.name);
@@ -103,12 +110,15 @@ impl Lists {
     }
 }
 
-/// The front end's names of the `ClientMsg::Invite`s sent on this session
-/// and not answered yet, oldest first: the server answers each once, in
-/// order, so an answer is the oldest one's, and one with none waiting is
-/// ignored.
+/// The front end's names of the `ClientMsg::Invite`s, and apart from them
+/// of the `ClientMsg::ExtensionLink`s, sent on this session and not
+/// answered yet, oldest first: the server answers each once, in order, so
+/// an answer is the oldest one's, and one with none waiting is ignored.
 #[derive(Default)]
-pub(super) struct Pending(VecDeque<u64>);
+pub(super) struct Pending {
+    invites: VecDeque<u64>,
+    links: VecDeque<u64>,
+}
 
 impl Pending {
     /// Asks the server for a new invite link and keeps the request's name
@@ -121,7 +131,7 @@ impl Pending {
         request: u64,
         fx: &mut Fx,
     ) {
-        self.0.push_back(request);
+        self.invites.push_back(request);
         let msg = ClientMsg::Invite {
             days: days.clamp(*INVITE_DAYS.start(), *INVITE_DAYS.end()),
             admin,
@@ -129,9 +139,23 @@ impl Pending {
         fx.send(key, msg);
     }
 
-    /// The oldest request still waiting, which the answer that came is for.
+    /// The oldest invite request still waiting, which the answer that
+    /// came is for.
     pub(super) fn answered(&mut self) -> Option<u64> {
-        self.0.pop_front()
+        self.invites.pop_front()
+    }
+
+    /// Asks the server for a new extension link and keeps the request's
+    /// name for its answer.
+    pub(super) fn extension_link(&mut self, key: ServerKey, request: u64, fx: &mut Fx) {
+        self.links.push_back(request);
+        fx.send(key, ClientMsg::ExtensionLink);
+    }
+
+    /// The oldest extension link request still waiting, which the answer
+    /// that came is for.
+    pub(super) fn link_answered(&mut self) -> Option<u64> {
+        self.links.pop_front()
     }
 }
 
@@ -148,6 +172,7 @@ pub(super) enum Change {
 pub(super) fn change(change: AdminChange, room: Option<&RoomState>) -> Change {
     let relay = room.map(|r| relay_bitrates(r.relay_ceiling));
     let known = |c| room.is_some_and(|r| r.channel(c).is_some());
+    let extensions = room.is_some_and(RoomState::extensions);
     let msg = match change {
         AdminChange::SetAdmin { user, admin } => ClientMsg::SetAdmin { id: user, admin },
         AdminChange::Remove(user) => ClientMsg::Remove(user),
@@ -196,6 +221,24 @@ pub(super) fn change(change: AdminChange, room: Option<&RoomState>) -> Change {
         AdminChange::Open(open) => ClientMsg::SetOpen(open),
         AdminChange::Ban { user, ip } => ClientMsg::Ban { id: user, ip },
         AdminChange::Unban(target) => ClientMsg::Unban(target),
+        // An older session cannot send it, and its link would end.
+        AdminChange::SetExtension { .. } | AdminChange::RemoveExtension(_) if !extensions => {
+            return Change::Drop;
+        }
+        AdminChange::SetExtension {
+            id,
+            scopes,
+            enabled,
+            wants,
+            name,
+        } => ClientMsg::SetExtension {
+            id,
+            scopes,
+            enabled,
+            wants,
+            name,
+        },
+        AdminChange::RemoveExtension(id) => ClientMsg::RemoveExtension(id),
     };
     Change::Send(msg)
 }

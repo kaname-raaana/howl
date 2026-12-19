@@ -854,6 +854,7 @@ Chat = struct
   mentions: Vec<Mention>
   image: Option<Picture>
   file: Option<ChatFile>
+  bot: bool
 ChatFile = struct
   hash: Hash
   name: String
@@ -950,7 +951,17 @@ ClientMsg = enum
     channel: ChannelId
     seq: u64
   38 Bye
-  39 SetAvailability
+  39 Extensions
+  40 ExtensionLink
+  41 SetExtension
+    id: UserId
+    scopes: Scopes
+    enabled: bool
+    wants: Scopes
+    name: String
+  42 RemoveExtension
+    0: UserId
+  43 SetAvailability
     availability: Availability
     note: Option<String>
 CloseReason = enum
@@ -964,6 +975,8 @@ CloseReason = enum
   7 Removed
   8 Banned
   9 Kicked
+  10 Disabled
+  11 TooOften
 Codecs = u8 bits
   bit 0 H264
   bit 1 H265
@@ -984,6 +997,66 @@ Denied = enum
   11 TooManyChannels
   12 ChannelTaken
   13 NotOnline
+  14 NoScope
+ExtAct = enum
+  0 Ping
+  1 Say
+    re: u32
+    channel: ChannelId
+    say_id: SayId
+    text: String
+    mentions: Vec<Mention>
+  2 Move
+    re: u32
+    channel: ChannelId
+ExtEvent = enum
+  0 Welcome
+    me: UserId
+    grant: Scopes
+    server: ServerInfo
+    users: Vec<User>
+    more: u16
+  1 Online
+    0: Vec<User>
+  2 Joined
+    0: User
+  3 Left
+    0: UserId
+  4 Moved
+    id: UserId
+    channel: ChannelId
+  5 Renamed
+    id: UserId
+    name: String
+  6 Server
+    0: ServerInfo
+  7 Chat
+    channel: ChannelId
+    chat: Chat
+  8 Done
+    re: u32
+    seq: Option<u64>
+  9 Denied
+    re: u32
+    why: Denied
+  10 Granted
+    0: Scopes
+  11 Pong
+  12 Closed
+    0: CloseReason
+ExtensionInfo = struct
+  id: UserId
+  name: String
+  avatar: Option<Hash>
+  version: String
+  wants: Scopes
+  grant: Scopes
+  decided: Scopes
+  enabled: bool
+  online: bool
+  by: Option<UserId>
+  at: u64
+  new_name: Option<String>
 Hash = struct
   0: [u8; 32]
 InviteInfo = struct
@@ -1021,6 +1094,11 @@ Open = enum
     invite: Option<Token>
     off: bool
   1 Blobs
+  2 Extension
+    name: String
+    avatar: Option<Hash>
+    link: Option<Token>
+    wants: Wants
 Picture = struct
   full: Hash
   thumb: Hash
@@ -1039,6 +1117,8 @@ Role = enum
   1 Watcher
 SayId = struct
   0: [u8; 6]
+Scopes = struct
+  0: u32
 ServerInfo = struct
   name: Option<String>
   icon: Option<Hash>
@@ -1146,7 +1226,13 @@ ServerMsg = enum
     0: u16
   36 SayBusy
     0: SayId
-  37 Availability
+  37 Extensions
+    0: Vec<ExtensionInfo>
+  38 ExtensionLink
+    token: Token
+    expires: u64
+    addr: Option<String>
+  39 Availability
     id: UserId
     availability: Availability
     note: Option<String>
@@ -1190,6 +1276,7 @@ User = struct
   admin: bool
   color: Color
   silenced: bool
+  bot: bool
   availability: Availability
   note: Option<String>
 UserId = struct
@@ -1208,3 +1295,7 @@ VoiceState = struct
   muted: bool
   deafened: bool
   off: bool
+Wants = struct
+  api: u16
+  version: String
+  scopes: Scopes

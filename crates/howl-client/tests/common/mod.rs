@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use howl_client::trigger::{Bindings, Busy, Report};
 use howl_client::{
-    Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Failure, Hash,
-    ImageError, Invite, InviteInfo, KeySink, Media, Member, MemberInfo, MicLevel, Room, Server,
-    ServerKey, Settings, ShareId, ShareSource, ShareStats, Status, Talk, TalkKeys, Threshold,
-    Token, Unfetched, Update, UserId, Video,
+    Action, Audio, AudioEvent, Ban, ChannelId, Chat, Choice, Client, Delivery, Denied,
+    ExtensionInfo, Failure, Hash, ImageError, Invite, InviteInfo, KeySink, Media, Member,
+    MemberInfo, MicLevel, Room, Server, ServerKey, Settings, ShareId, ShareSource, ShareStats,
+    Status, Talk, TalkKeys, Threshold, Token, Unfetched, Update, UserId, Video,
 };
 use howl_server::Keypair;
 use image::codecs::jpeg::JpegEncoder;
@@ -400,6 +400,10 @@ pub struct User {
     pub bans: Option<Vec<Ban>>,
     /// The last answer to `ListInvites` or `RevokeInvite`.
     pub open_invites: Option<Vec<InviteInfo>>,
+    /// The server's last word of its extensions.
+    pub extensions: Option<Vec<ExtensionInfo>>,
+    /// The answers to `CreateExtensionLink`, by request.
+    pub extension_links: HashMap<u64, Result<Invite, Denied>>,
     /// The newest stats of each server's shares.
     pub stats: HashMap<ServerKey, ShareStats>,
 }
@@ -454,6 +458,8 @@ impl User {
             added: HashMap::new(),
             bans: None,
             open_invites: None,
+            extensions: None,
+            extension_links: HashMap::new(),
             stats: HashMap::new(),
         }
     }
@@ -509,6 +515,10 @@ impl User {
             }
             Update::Bans { bans, .. } => self.bans = Some(bans),
             Update::Invites { invites, .. } => self.open_invites = Some(invites),
+            Update::Extensions { extensions, .. } => self.extensions = Some(extensions),
+            Update::ExtensionLink { request, link, .. } => {
+                self.extension_links.insert(request, link);
+            }
             Update::BadImage(why) => self.bad_images.push(why),
             Update::Fetched { file, got, .. } => self.fetched.push((file, got)),
             Update::Stats { server, stats } => {

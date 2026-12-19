@@ -31,7 +31,8 @@ pub fn title(state: State, server: ServerKey, user: UserId) -> AnyElement {
     let dot = move || member().as_ref().and_then(scene::status_dot);
     let status = move || {
         let m = member()?;
-        (scene::status_dot(&m).is_some() || m.note.is_some()).then(|| scene::status_line(&m))
+        (scene::status_dot(&m).is_some() || m.note.is_some()).then_some(())?;
+        scene::status_line(&m)
     };
     view()
         .role(AccessibilityRole::Header)

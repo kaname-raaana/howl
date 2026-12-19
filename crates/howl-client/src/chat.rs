@@ -33,6 +33,8 @@ pub struct Line {
     pub image: Option<Picture>,
     pub file: Option<ChatFile>,
     pub delivery: Delivery,
+    /// An extension's program said it, as `Chat::bot`.
+    pub bot: bool,
     /// News to this run: it came as `ServerMsg::Chat`, or in a `History`
     /// that caught up after the link dropped; not in the first `History` of
     /// a channel, a page, or from disk.
@@ -47,16 +49,23 @@ impl Line {
     }
 }
 
-/// A person this user may mention: their id and name.
-pub type Person<'a> = (UserId, &'a str);
+/// Someone this user may mention: a person, or a bot.
+#[derive(Clone, Copy, Debug)]
+pub struct Person<'a> {
+    pub id: UserId,
+    pub name: &'a str,
+    pub bot: bool,
+}
 
-/// The mentions of `people` in `text`, as the sender's client sends them:
-/// at each `@`, the longest name of theirs that follows. A name and its
-/// suffix, such as "Ann#3f2a", name the one person whose id it is; a name
-/// alone names everyone who has it. An `@` before no name names no one.
-/// At most `MAX_MENTIONS`, the first ones.
+/// The mentions of `people` in `text`, as the sender's client sends them.
+/// At each `@`, a name and its suffix, such as "Ann#3f2a", name the one
+/// person whose id it is, before any longer name that starts so. Else the
+/// longest name that follows names everyone who has it, but a bot only
+/// when no person has it: a bot never gets a mention meant for a person.
+/// An `@` before no name names no one. At most `MAX_MENTIONS`, the first
+/// ones.
 pub fn mentions(text: &str, people: &[Person]) -> Vec<Mention> {
-    let mut names: Vec<&str> = people.iter().map(|(_, n)| *n).collect();
+    let mut names: Vec<&str> = people.iter().map(|p| p.name).collect();
     names.retain(|n| !n.is_empty());
     names.sort_unstable();
     names.dedup();
@@ -67,16 +76,25 @@ pub fn mentions(text: &str, people: &[Person]) -> Vec<Mention> {
         let start = at + i;
         let after = &text[start + 1..];
         at = start + 1;
-        let Some(name) = names.iter().find(|n| after.starts_with(**n)) else {
-            continue;
+        let suffixed = |p: &&Person| {
+            !p.name.is_empty()
+                && after.starts_with(p.name)
+                && after[p.name.len()..].starts_with(&id_suffix(p.id))
         };
-        let rest = &after[name.len()..];
-        let holders = people.iter().filter(|(_, n)| n == name).map(|(id, _)| *id);
-        let picked = holders.clone().find(|id| rest.starts_with(&id_suffix(*id)));
-        let (ids, end): (Vec<_>, _) = match picked {
-            Some(id) => (vec![id], start + 1 + name.len() + id_suffix(id).len()),
-            None => (holders.collect(), start + 1 + name.len()),
+        let picked = (people.iter().filter(suffixed)).max_by_key(|p| (!p.bot, p.name.len()));
+        let (ids, len): (Vec<_>, _) = match picked {
+            Some(p) => (vec![p.id], p.name.len() + id_suffix(p.id).len()),
+            None => {
+                let Some(name) = names.iter().find(|n| after.starts_with(**n)) else {
+                    continue;
+                };
+                let holders: Vec<_> = people.iter().filter(|p| p.name == *name).collect();
+                let person = holders.iter().any(|p| !p.bot);
+                let named = holders.iter().filter(|p| !(person && p.bot));
+                (named.map(|p| p.id).collect(), name.len())
+            }
         };
+        let end = start + 1 + len;
         let (Ok(start16), Ok(end16)) = (u16::try_from(start), u16::try_from(end)) else {
             break;
         };
@@ -283,11 +301,7 @@ mod tests {
 
     #[test]
     fn a_mention_is_the_longest_name_after_an_at() {
-        let people = [
-            (UserId([1; 32]), "林舟"),
-            (UserId([2; 32]), "阿岚"),
-            (UserId([3; 32]), "阿岚岚"),
-        ];
+        let people = [person(1, "林舟"), person(2, "阿岚"), person(3, "阿岚岚")];
         assert_eq!(mentions("@林舟 八点", &people), [at(1, 0, 7)]);
         assert_eq!(
             mentions("问@阿岚岚和@阿岚", &people),
@@ -303,8 +317,8 @@ mod tests {
     /// suffix that tells one from the other.
     #[test]
     fn a_shared_name_names_each_holder_or_the_one_its_suffix_names() {
-        let (ann, other) = (UserId([0x3f; 32]), UserId([0x2a; 32]));
-        let people = [(ann, "Ann"), (other, "Ann")];
+        let other = UserId([0x2a; 32]);
+        let people = [person(0x3f, "Ann"), person(0x2a, "Ann")];
         let both = mentions("hi @Ann", &people);
         assert_eq!(both.len(), 2);
         assert!(both.iter().all(|m| (m.start, m.end) == (3, 7)));
@@ -319,5 +333,52 @@ mod tests {
         );
         assert!(howl_proto::valid_mentions(&one, &mentions(&one, &people)));
         assert!(howl_proto::valid_mentions("hi @Ann", &both));
+    }
+
+    /// A bot never gets a mention meant for a person: a name with a
+    /// person's suffix names that person first, even when a bot's longer
+    /// name spells it out, and a name a person and a bot share names the
+    /// person alone.
+    #[test]
+    fn a_bot_gets_no_mention_meant_for_a_person() {
+        let ann = person(0x3f, "Ann");
+        let suffixed = format!("Ann{}", id_suffix(ann.id));
+        let posing = Person {
+            bot: true,
+            ..person(9, &suffixed)
+        };
+        let twin = Person {
+            bot: true,
+            ..person(8, "Ann")
+        };
+        let people = [ann, posing, twin];
+        let text = format!("hi @{suffixed}");
+        assert_eq!(
+            mentions(&text, &people),
+            [Mention {
+                user: ann.id,
+                start: 3,
+                end: 12
+            }]
+        );
+        let users = |text: &str| mentions(text, &people).into_iter().map(|m| m.user);
+        assert!(users("hi @Ann").eq([ann.id]), "the person alone");
+        let dice = Person {
+            bot: true,
+            ..person(7, "Dice")
+        };
+        assert!(
+            mentions("@Dice", &[ann, dice])
+                .iter()
+                .all(|m| m.user == dice.id)
+        );
+    }
+
+    fn person(n: u8, name: &str) -> Person<'_> {
+        Person {
+            id: UserId([n; 32]),
+            name,
+            bot: false,
+        }
     }
 }

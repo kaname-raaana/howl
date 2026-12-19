@@ -13,9 +13,9 @@ use std::time::Duration;
 use howl_proto::probe;
 use howl_proto::{
     ChannelId, Chat, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair, Link,
-    LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_INVITES, MAX_MEMBERS, MAX_ONLINE,
-    MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PublicKey, Purpose, Sealer, ServerInfo,
-    ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup,
+    LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES, MAX_MEMBERS,
+    MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PublicKey, Purpose, Sealer,
+    ServerInfo, ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup,
     benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink, valid_mentions,
     valid_name, valid_say,
 };
@@ -406,7 +406,9 @@ impl Rules {
             }
             ServerMsg::Welcome { .. } | ServerMsg::Online(_) => false,
             ServerMsg::Server(info) => self.allow_info(info),
-            ServerMsg::Invite { addr, .. } => addr.as_deref().is_none_or(|a| host_of(a).is_some()),
+            ServerMsg::Invite { addr, .. } | ServerMsg::ExtensionLink { addr, .. } => {
+                addr.as_deref().is_none_or(|a| host_of(a).is_some())
+            }
             ServerMsg::Members(list) => {
                 unique_within(list, MAX_MEMBERS, |m| m.id)
                     && list.iter().all(|m| valid_name(&m.name))
@@ -418,6 +420,14 @@ impl Rules {
             // One share for each user online at most.
             ServerMsg::Shares(list) => unique_within(list, MAX_ONLINE, |s| s.user),
             ServerMsg::Invites(list) => unique_within(list, MAX_INVITES, |i| i.token),
+            // An extension the operator granted at the server has no
+            // version until its runner connects.
+            ServerMsg::Extensions(list) => {
+                unique_within(list, MAX_EXTENSIONS, |e| e.id)
+                    && (list.iter()).all(|e| {
+                        valid_name(&e.name) && (e.version.is_empty() || valid_name(&e.version))
+                    })
+            }
             ServerMsg::Renamed { name, .. } => valid_name(name),
             ServerMsg::Lane {
                 peer, candidates, ..

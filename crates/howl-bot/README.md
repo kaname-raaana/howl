@@ -1,0 +1,145 @@
+# howl-bot
+
+`howl-bot` runs a plugin as an extension of a Howl server.
+A plugin is a program in any language.
+It reads one JSON object per line on stdin and writes one JSON object per line on stdout.
+Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`.
+
+`examples/dice` is a complete plugin: it answers each message that mentions it with a roll of a die.
+
+## Run a plugin
+
+1. An admin makes an extension link in the server's settings and gives it to you.
+2. Register the plugin: `howl-bot run <plugin dir> --link -`, then paste the link and press Enter.
+   `--link -` reads the link from stdin, so it stays out of the shell history and the process list.
+   `--link 'howl://...'` also works, but other users of the machine can read the link in the process list until the runner ends.
+   The bot connects at once with no scopes, so it is not in the online list yet.
+3. An admin approves the scopes it asks for. The plugin gets `granted`.
+   The runner prints the key's fingerprint, such as `3f2a 9c01 77de 0b45`, and the extension's page shows the same one: the admin checks that they match.
+4. Later runs need no link: `howl-bot run <plugin dir>`.
+
+`--state <dir>` holds the extension's key, which is its identity, and its server.
+The default is `<plugin dir>/.howl-bot`. Keep it private: whoever has the key is the bot.
+On Unix the runner writes a new key with mode 0600, and refuses to start when the key's mode lets other users read or write it.
+On Windows it checks nothing: keep the state directory where only your account can read it.
+
+The plugin runs under the runner's OS account, so it can read every file that account can read.
+Run plugins that do not trust each other under separate OS accounts.
+A state directory must not be readable by plugins of other owners.
+The default state directory sits inside the plugin directory, which the plugin can read.
+
+`howl-bot dev <plugin dir>` runs the plugin on a server of its own, in memory on loopback, with every scope of the manifest granted.
+Each line you type is a chat message of a member named `dev`, and `@<name>` in it mentions the bot.
+Other users' messages print as `name: text`.
+
+`--trace` logs each line to the plugin as `-> <line>` and each line from it as `<- <line>`, on stderr.
+It works with `run` and `dev`.
+
+## plugin.json
+
+```json
+{"api": 1, "name": "骰子", "version": "0.1.0", "run": ["python3", "dice.py"],
+ "scopes": ["presence", "chat.mentions", "chat.write"], "gates": []}
+```
+
+- `api`: the plugin API version. This runner supports 1 and refuses to start any other.
+- `name`: the bot's name, at most 32 characters, on one line.
+  The server refuses a name that a member or another extension has, in any case or width, or that holds `#` and four hex digits, as people's suffixes do; the runner then exits.
+  A name changed after an admin approved the bot waits for an admin: until then the bot keeps the approved name.
+- `version`: the plugin's own version, as admins see it.
+- `run`: the program and its arguments. The runner starts it in the plugin directory.
+- `scopes`: what the plugin asks the server for. Admins grant some or all of them.
+- `gates`: must be empty in api 1.
+
+## Scopes
+
+| Scope | Lets the bot |
+|---|---|
+| `presence` | show in the online list, in a channel, and `move` |
+| `chat.mentions` | hear each chat message that mentions it |
+| `chat.read` | hear every chat message in every channel |
+| `chat.write` | `say` in any channel |
+
+Without a scope the bot still gets `hello`, `joined`, `left`, `moved`, `renamed` and `server`.
+An action without its scope gets `denied` with `why` `no_scope`.
+A bot never hears a message that a bot said, its own included.
+
+## Lines
+
+Rules for both directions:
+
+1. Each line is one JSON object in UTF-8, ended by `\n`, at most 64 KiB. `t` is its type.
+2. A user id is 64 hex digits. A channel id and a `seq` are numbers. Go by ids, never by names.
+3. Ignore a `t` and a field you do not know. Within api 1, later runners only add types and fields.
+
+### Events (runner to plugin)
+
+`hello` comes first, and again after each reconnect and each restart of the plugin.
+It holds the whole state: drop what you kept before it.
+`scopes` are the scopes granted now.
+
+```json
+{"t":"hello","api":1,"me":{"id":"9f2c…","name":"骰子"},"scopes":["presence","chat.mentions","chat.write"],"gates":[],"server":{"name":"自习室","channels":[{"id":1,"name":"Lobby"}]},"users":[{"id":"41ab…","name":"阿青","channel":1,"bot":false}]}
+```
+
+`chat`: a message the bot may hear. `mentions_me` is true when a mention names the bot. `start` and `end` count bytes of the UTF-8 text.
+
+```json
+{"t":"chat","channel":1,"seq":1766000000123,"at":1766000000123,"from":{"id":"41ab…","name":"阿青","bot":false},"text":"@骰子 来一个","mentions":[{"user":"9f2c…","start":0,"end":7}],"mentions_me":true}
+```
+
+The online list and the server:
+
+```json
+{"t":"joined","user":{"id":"41ab…","name":"阿青","channel":1,"bot":false}}
+{"t":"left","id":"41ab…"}
+{"t":"moved","id":"41ab…","channel":2}
+{"t":"renamed","id":"41ab…","name":"青"}
+{"t":"server","name":"自习室","channels":[{"id":1,"name":"Lobby"},{"id":2,"name":"Games"}]}
+```
+
+`granted`: an admin changed the scopes.
+
+```json
+{"t":"granted","scopes":["presence","chat.mentions"]}
+```
+
+`done` and `denied` answer an action that had a `re`. `seq` names the message a `say` stored.
+`why` is `no_scope`, `no_channel` or another reason in snake case.
+`invalid` means the runner did not send the action: the log says why.
+
+```json
+{"t":"done","re":1,"seq":1766000000124}
+{"t":"denied","re":2,"why":"no_scope"}
+```
+
+### Actions (plugin to runner)
+
+`say`: a chat message in `channel`. `re` and `mentions` are optional.
+The text is 1 to 2000 characters and holds a character other than white space. Its only control character is `\n`.
+Each mention spans `@` and a name in the text, in order, at most 8.
+
+```json
+{"t":"say","re":1,"channel":1,"text":"@阿青 🎲 4","mentions":[{"user":"41ab…","start":0,"end":7}]}
+```
+
+`move`: moves the bot to another channel. `re` is optional.
+
+```json
+{"t":"move","re":2,"channel":2}
+```
+
+A line that is not JSON, or an action of a known `t` that the server would refuse, is logged and skipped.
+
+## Failure rules
+
+1. **Crash.** When the plugin ends, the runner starts it again after 1 s, then 2 s, 4 s, and so on up to 60 s. A run that lasts 60 s resets the wait to 1 s. The bot stays online meanwhile. Events meanwhile are lost: the new run gets `hello`.
+2. **Hang.** The runner holds at most 256 lines that the plugin has not read. At the next line it kills the plugin and starts it again as after a crash.
+   A plugin that closes its stdin and keeps running is killed and started again the same way.
+3. **Flood.** The runner sends at most one action every 100 ms and one `move` every 2.5 s, within what the server reads. It drops no action: it reads the plugin's stdout only as fast as it sends, so a plugin that writes faster waits on its own stdout.
+4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered. Events from while the link was down are lost: the next `hello` holds the state.
+   The server keeps the `say` ids of the bot's last 256 messages while it runs, so a `say` sent again posts once. A server that restarted meanwhile may post it twice.
+   The server lets one key link at most 4 times a minute and refuses more with `TooOften`. The runner then waits and tries again.
+5. **Disabled.** An admin disabled the extension: the runner tries again every 60 s.
+6. **Removed or unknown key.** The runner exits with a non-zero status and says why. A removed extension registers again only with a new extension link.
+   The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the IP address the runner connects from, the server is too old for extensions, or the program in `run` does not exist.

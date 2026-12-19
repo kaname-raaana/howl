@@ -71,6 +71,15 @@ pub fn hex(bytes: &[u8]) -> String {
     HEXLOWER.encode(bytes)
 }
 
+/// The short form of `key` that people compare by eye, as an extension's
+/// runner prints it and its approval sheet shows it: its first 8 bytes in
+/// hex, in groups of four digits, such as `3f2a 9c01 77de 0b45`.
+pub fn fingerprint(key: &PublicKey) -> String {
+    let digits = hex(&key[..8]);
+    let groups: Vec<&str> = (0..4).map(|i| &digits[i * 4..i * 4 + 4]).collect();
+    groups.join(" ")
+}
+
 /// 64 hex digits, either case, and nothing else.
 pub fn parse_key(text: &str) -> Option<PublicKey> {
     parse_hex(text)
@@ -116,6 +125,13 @@ mod tests {
         let spaced = spaced.encoding().unwrap();
         assert_eq!(decode_exact(&spaced, "0a"), Some([10]));
         assert_eq!(decode_exact::<1>(&spaced, "0 a"), None);
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_first_eight_bytes_in_groups_of_four() {
+        let mut key = [0xff; 32];
+        key[..8].copy_from_slice(&[0x3f, 0x2a, 0x9c, 0x01, 0x77, 0xde, 0x0b, 0x45]);
+        assert_eq!(fingerprint(&key), "3f2a 9c01 77de 0b45");
     }
 
     #[test]

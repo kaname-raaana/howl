@@ -3,8 +3,8 @@
 //! call bar, chat, a picture, the avatar, one person's volume,
 //! watching a share and its volume, sharing the screen and the camera,
 //! switching servers, leaving, older messages, an admin's channels,
-//! moves and bans, a server joined by its address, one trusted again, and
-//! an admin's server menu and settings.
+//! moves and bans, a server joined by its address, one trusted again, an
+//! admin's server menu and settings, and the server's extensions and bots.
 //! Everything is found the way assistive technology finds it, and each
 //! flow names its id in `howl_ui::flows`.
 
@@ -13,6 +13,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use howl_client::harness::Extension;
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, Choice, Client, Cue, DeviceName, Media, ShareKind,
     host_of,
@@ -28,8 +29,8 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::{DialogAnswer, DragOptions, Headless};
 use support::video::FakeVideo;
 use support::{
-    Peer, Pipe, System, admin_server, crowded_server, join_by_address, open_server, server,
-    staffed_server, stoppable_server,
+    Peer, Pipe, System, admin_server, crowded_server, extension_server, join_by_address,
+    open_server, server, staffed_server, stoppable_server,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -1646,7 +1647,204 @@ fn flows(os: Os) -> Vec<&'static str> {
     app.answer_dialog(DialogAnswer::Press("移除服务器".into()))
         .unwrap();
     until(&mut app, "the row gone", |a| row(a).is_none());
+
+    covered.extend([
+        flows::ADD_EXTENSION,
+        flows::APPROVE_EXTENSION,
+        flows::BOT_MARK,
+    ]);
+    extensions(&mut app, os);
     covered
+}
+
+/// Whether the switch named `name` is on.
+fn switch(app: &Headless, name: &str) -> Option<Checked> {
+    nodes(app)
+        .into_iter()
+        .find(|n| n.role == Some(AccessibilityRole::Switch) && n.name == name)
+        .and_then(|n| n.checked)
+}
+
+/// Goes back past the `depth` pages pushed in a sheet and closes it, and
+/// waits for `root`, on its first page, to go.
+fn close_sheet(app: &mut Headless, depth: usize, root: &str) {
+    for _ in 0..depth {
+        app.back().unwrap();
+        app.settle();
+    }
+    app.back().unwrap();
+    app.wait_gone(root);
+}
+
+/// As the admin of a new server: 扩展 in its settings lists nothing yet,
+/// and 添加扩展 shows a link with what it is for and copies it. The
+/// program that registers with it waits for an admin, marked so; its page
+/// starts the switches at what it asks for, and 批准 lets it in, where the
+/// server marks it 机器人 after the people of its channel and on its
+/// messages. 停用 and 启用 follow, and 移除扩展 once confirmed. As a member
+/// of another server: the members page lists an extension apart from the
+/// members, and its page shows its permissions to read, with no buttons.
+fn extensions(app: &mut Headless, os: Os) {
+    let west = admin_server();
+    let key = Invite::parse(&west).unwrap().key;
+    add_server(app, &west);
+    let me = "role:button[林舟（你），管理员]";
+    until(app, "this user, its admin", |a| a.count(me) == 1);
+    server_menu(app, "服务器设置…");
+    app.wait_id("id:settings-extensions");
+    app.tap("id:settings-extensions");
+    until(app, "no extension yet", |a| {
+        a.screen().shows("没有扩展") && a.count("id:add-extension") == 1
+    });
+
+    app.tap("id:add-extension");
+    let note = strings::EXTENSION_LINK_NOTE.get();
+    until(app, "the link and what it is for", |a| {
+        a.count("id:extension-link") == 1 && a.screen().shows(note)
+    });
+    app.set_clipboard(None);
+    app.tap("role:button[复制]");
+    until(app, "the link copied", |a| {
+        (a.screen().clipboard().and_then(Invite::parse))
+            .is_some_and(|i| i.key == key && i.token.is_some())
+    });
+    let link = app.screen().clipboard().unwrap().to_owned();
+    assert!(app.screen().shows(&link), "{os:?}: the link copied shows");
+    let invite = Invite::parse(&link).unwrap();
+    let dice_key = howl_server::Keypair::generate();
+    let asks = howl_client::Scopes::PRESENCE | howl_client::Scopes::CHAT_WRITE;
+    let _first = Extension::open(
+        invite.addr.parse().unwrap(),
+        invite.key,
+        dice_key.clone(),
+        invite.token,
+        "Dice",
+        asks,
+    );
+    app.back().unwrap();
+    let waiting = "role:button[Dice，机器人，v1.0 · 待批准 · 在线]";
+    until(app, "Dice waits for an admin", |a| a.count(waiting) == 1);
+
+    app.tap(waiting);
+    until(app, "the switches at what Dice asks for", |a| {
+        switch(a, "出现在频道") == Some(Checked::True)
+            && switch(a, "发消息") == Some(Checked::True)
+            && named(a, "批准").is_some()
+            && named(a, "移除扩展").is_some()
+    });
+    assert!(
+        named(app, "停用").is_none(),
+        "{os:?}: nothing to disable yet"
+    );
+    // The key's fingerprint, as its runner prints it, and the whole key
+    // to copy.
+    let print = howl_client::fingerprint(dice_key.public());
+    assert!(app.screen().shows(&print), "{os:?}: {print}");
+    app.set_clipboard(None);
+    app.tap("role:button[复制完整密钥]");
+    let full = howl_client::hex(dice_key.public());
+    until(app, "the key copied", |a| {
+        a.screen().clipboard() == Some(full.as_str())
+    });
+
+    // A switch the admin turned stays so as the program asks anew.
+    app.tap("role:switch[发消息]");
+    until(app, "发消息 off", |a| {
+        switch(a, "发消息") == Some(Checked::False)
+    });
+    // The new link takes the old one's place.
+    let dice = Extension::open(
+        invite.addr.parse().unwrap(),
+        invite.key,
+        dice_key,
+        None,
+        "Dice",
+        asks | howl_client::Scopes::CHAT_READ,
+    );
+    until(app, "读取所有消息 asked for", |a| {
+        switch(a, "读取所有消息") == Some(Checked::True)
+    });
+    assert_eq!(switch(app, "发消息"), Some(Checked::False), "{os:?}");
+    app.tap("role:switch[发消息]");
+    until(app, "发消息 on", |a| {
+        switch(a, "发消息") == Some(Checked::True)
+    });
+    app.tap("role:button[批准]");
+    until(app, "Dice approved", |a| {
+        a.screen().shows("v1.0 · 已启用 · 在线")
+            && named(a, "停用").is_some()
+            && named(a, "批准").is_none()
+    });
+    close_sheet(app, 2, "id:settings-extensions");
+
+    let bot = "role:button[Dice，机器人]";
+    until(app, "Dice in the channel, marked", |a| {
+        a.count(bot) == 1 && a.count("text:机器人") == 1
+    });
+    assert!(
+        place(app, me).1 < place(app, bot).1,
+        "{os:?}: the bot after the people"
+    );
+    dice.say(support::id_of(0), "掷出 6 点");
+    open_chat(app);
+    until(app, "Dice's message, marked", |a| {
+        a.count("text:机器人") == 1
+            && nodes(a)
+                .iter()
+                .any(|n| n.name.starts_with("Dice 机器人 ") && n.name.ends_with("：掷出 6 点"))
+    });
+
+    to_channels(app);
+    server_menu(app, "服务器设置…");
+    app.wait_id("id:settings-extensions");
+    app.tap("id:settings-extensions");
+    app.wait_id("role:button[Dice，机器人，v1.0 · 已启用 · 在线]");
+    app.tap("role:button[Dice，机器人，v1.0 · 已启用 · 在线]");
+    app.wait_id("role:button[停用]");
+    app.tap("role:button[停用]");
+    until(app, "Dice disabled", |a| {
+        a.screen().shows("v1.0 · 已停用 · 离线") && named(a, "启用").is_some()
+    });
+    app.tap("role:button[启用]");
+    until(app, "Dice enabled, its program gone", |a| {
+        a.screen().shows("v1.0 · 已启用 · 离线") && named(a, "停用").is_some()
+    });
+    app.answer_dialogs_myself();
+    app.tap("role:button[移除扩展]");
+    until(app, "the question", |a| a.pending_dialog().is_some());
+    assert_eq!(
+        app.pending_dialog().unwrap().title.as_deref(),
+        Some("移除扩展“Dice”？"),
+        "{os:?}"
+    );
+    app.answer_dialog(DialogAnswer::Press("移除扩展".into()))
+        .unwrap();
+    until(app, "back on 扩展, none left", |a| {
+        a.screen().shows("没有扩展") && named(a, "停用").is_none()
+    });
+    close_sheet(app, 1, "id:settings-extensions");
+    drop(dice);
+
+    let east = extension_server("Echo");
+    add_server(app, &east);
+    until(app, "this user, a member", |a| {
+        a.count("role:button[林舟（你）]") == 1
+    });
+    server_menu(app, "成员");
+    let echo = "role:button[Echo，机器人，待批准 · 离线]";
+    until(app, "Echo apart from the members", |a| {
+        a.count(echo) == 1 && a.count("label:林舟（你），在线") == 1
+    });
+    app.tap(echo);
+    until(app, "Echo's permissions to read", |a| {
+        named(a, "出现在频道").is_some_and(|n| n.disabled)
+            && named(a, "读取提到它的消息").is_some_and(|n| n.disabled)
+    });
+    assert!(
+        named(app, "批准").is_none() && named(app, "移除扩展").is_none(),
+        "{os:?}: a member has no buttons"
+    );
+    close_sheet(app, 1, echo);
 }
 
 /// The selector of channel `name`'s row in the tree, which may say it

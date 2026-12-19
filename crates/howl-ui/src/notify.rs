@@ -119,6 +119,7 @@ impl Notifier {
                     *newest = last.id;
                     if on && looking.reads() != Some(*server) {
                         let name = scene::full_name(&last.name, last.suffix.as_deref(), false);
+                        let name = marked(name, last.bot);
                         notes.push(Note {
                             id: id_of(&place),
                             title: strings::call_place(&channel_name(s, &place), &s.label),
@@ -171,12 +172,17 @@ impl Notifier {
                 notes.push(Note {
                     id: id_of(&place),
                     title: strings::call_place(&channel_name(s, &place), &s.label),
-                    body: strings::said(&m.name, &m.text),
+                    body: strings::said(&marked(m.name.clone(), m.bot), &m.text),
                 });
             }
         }
         notes
     }
+}
+
+/// `name`, marked as a bot's if `bot`: a note shows no tag of its own.
+fn marked(name: String, bot: bool) -> String {
+    if bot { strings::bot_name(&name) } else { name }
 }
 
 /// `channel` on `server` is the conversation its chat shows, and this
@@ -534,6 +540,7 @@ mod tests {
             text: format!("@m1 {seq}"),
             read,
             live,
+            bot: false,
         };
         let with = |mentions: Vec<Mentioned>| {
             let mut s = server(A, "杭州");
@@ -555,6 +562,35 @@ mod tests {
         };
         assert_eq!(notes(&mut n, std::slice::from_ref(&new), AWAY), [note]);
         assert_eq!(notes(&mut n, &[new], AWAY), [], "the same again");
+    }
+
+    /// A bot's message and a bot's mention say it is a bot: a bot may
+    /// take any name no one holds, and the note shows no other mark.
+    #[test]
+    fn a_bots_message_and_mention_notify_with_its_mark() {
+        let mut n = Notifier::default();
+        let said = Message {
+            bot: true,
+            ..msg(1, 2, true, "4")
+        };
+        let note = &notes(&mut n, &[chat(A, vec![said])], AWAY)[0];
+        assert_eq!(note.body, "m2（机器人）：4");
+        let mention = Mentioned {
+            channel: ChannelId(1),
+            seq: 9,
+            author: UserId([2; 32]),
+            name: "m2".into(),
+            color: howl_client::Color::default(),
+            at_ms: 9,
+            text: "@m1 4".into(),
+            read: false,
+            live: true,
+            bot: true,
+        };
+        let mut s = server(A, "杭州");
+        s.room.as_mut().unwrap().mentions = vec![mention];
+        let note = &notes(&mut n, &[Update::Servers(vec![s])], AWAY)[0];
+        assert_eq!(note.body, "m2（机器人）：@m1 4");
     }
 
     #[test]
@@ -598,8 +634,8 @@ mod tests {
         assert_eq!(n.notes(&servers, true, &[more], AWAY)[0].body, "m2：二");
     }
 
-    /// 请勿打扰 shows no message, nor a mention, on this device; the
-    /// messages that came meanwhile never show later.
+    /// 请勿打扰 shows no message, nor a mention, on this device, a bot's
+    /// included; the messages that came meanwhile never show later.
     #[test]
     fn do_not_disturb_shows_no_message_and_no_mention() {
         let mut n = Notifier::default();
@@ -619,18 +655,28 @@ mod tests {
             text: "@m1".into(),
             read: false,
             live: true,
+            bot: false,
+        };
+        let bots = Mentioned {
+            seq: 5,
+            bot: true,
+            ..mention.clone()
         };
         let mut mentioned = server(A, "杭州");
-        mentioned.room.as_mut().unwrap().mentions = vec![mention];
+        mentioned.room.as_mut().unwrap().mentions = vec![bots, mention];
+        let said = Message {
+            bot: true,
+            ..msg(2, 2, true, "骰子")
+        };
         let blocks = [
             busy(howl_client::Availability::Busy),
-            chat(A, vec![msg(1, 2, true, "一")]),
+            chat(A, vec![msg(1, 2, true, "一"), said.clone()]),
             Update::Servers(vec![mentioned]),
         ];
         assert_eq!(notes(&mut n, &blocks, AWAY), []);
         let blocks = [
             busy(howl_client::Availability::Away),
-            chat(A, vec![msg(1, 2, true, "一"), msg(2, 2, true, "二")]),
+            chat(A, vec![msg(1, 2, true, "一"), said, msg(3, 2, true, "二")]),
         ];
         assert_eq!(
             notes(&mut n, &blocks, AWAY)[0].body,

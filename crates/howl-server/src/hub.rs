@@ -4,11 +4,11 @@
 
 use howl_proto::{
     Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
-    ClientMsg, CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash,
-    KEPT_MENTIONS, LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST,
-    PUT_REFILL, Picture, Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd,
-    ShareRefusal, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV,
-    now_ms,
+    ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
+    ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS, KEPT_SAYS, LaneId,
+    MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture,
+    Posted, Purpose, RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal,
+    Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::index::Index;
-use crate::members::Book;
-use crate::pace::Bucket;
+use crate::members::{Book, Decision};
+use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
 use crate::store::{MentionRead, Put, Writes};
@@ -73,6 +73,8 @@ pub enum ToHub {
     /// close reason fits.
     Stop,
     Join(Login),
+    /// An extension's link logs in.
+    Extension(ExtLogin),
     /// The link numbered `conn` ended.
     Leave {
         conn: u64,
@@ -128,6 +130,8 @@ pub enum Ask {
 /// bounds.
 pub enum Act {
     Msg(ClientMsg),
+    /// From an extension's link, which never sends a `ClientMsg`.
+    Ext(ExtAct),
     /// Where the session's media sockets may be reached, as the link
     /// checked them.
     Candidates(Vec<Candidate>),
@@ -151,11 +155,43 @@ pub struct Login {
     pub saved: oneshot::Sender<()>,
 }
 
+/// The login of an extension's link, as `Open::Extension` gives it.
+pub struct ExtLogin {
+    pub id: UserId,
+    pub name: String,
+    pub avatar: Option<Hash>,
+    pub link: Option<Token>,
+    pub wants: Wants,
+    pub ip: IpAddr,
+    pub conn: u64,
+    pub rev: u16,
+    pub out: Outbox<ExtEvent>,
+    /// As `Login::saved`: a registration is on the disk before the
+    /// extension hears it is in.
+    pub saved: oneshot::Sender<()>,
+}
+
 /// What the hub holds to reach one link. `close` goes past the queue, so a
 /// link learns at once that it is dropped, even when its queue is full.
-pub struct Outbox {
-    pub tx: mpsc::Sender<ServerMsg>,
+pub struct Outbox<M = ServerMsg> {
+    pub tx: mpsc::Sender<M>,
     pub close: oneshot::Sender<CloseReason>,
+}
+
+/// A member's session hears every message sent to it; an extension hears
+/// what its scopes let through, as its own events.
+enum Out {
+    Session(Outbox),
+    Extension(Outbox<ExtEvent>),
+}
+
+impl Out {
+    fn close(self, reason: CloseReason) {
+        let _ = match self {
+            Out::Session(o) => o.close.send(reason),
+            Out::Extension(o) => o.close.send(reason),
+        };
+    }
 }
 
 struct Session {
@@ -168,7 +204,11 @@ struct Session {
     rev: u16,
     /// Where the link comes from.
     ip: IpAddr,
-    out: Outbox,
+    out: Out,
+    /// Everyone was told it is online: set with its `Joined`, cleared with
+    /// its `Left`. Its `Left` goes by this, not by its scopes now, which
+    /// may have changed before it ends.
+    shown: bool,
     place: Place,
     /// As the client last told it; a new session starts `Online` with no
     /// note, and the client sends its own.
@@ -255,6 +295,12 @@ struct Hub {
     online: HashMap<UserId, Session>,
     /// By user, while online or while what they spent still counts.
     budgets: HashMap<UserId, Budget>,
+    /// The links each extension's key opened lately, kept while it is
+    /// registered.
+    ext_logins: HashMap<UserId, Window>,
+    /// The say_id and seq of each extension's last `KEPT_SAYS` messages,
+    /// oldest first, so one sent again is stored once.
+    ext_said: HashMap<UserId, VecDeque<(SayId, u64)>>,
     voice: mpsc::UnboundedSender<ToVoice>,
     writes: Writes,
     book: Book,
@@ -303,6 +349,7 @@ pub async fn run(
             msg = rx.recv() => match msg {
                 None | Some(ToHub::Stop) => return,
                 Some(ToHub::Join(login)) => hub.park(login),
+                Some(ToHub::Extension(login)) => hub.join_extension(login),
                 Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
                 Some(ToHub::Act { id, conn, act }) => hub.act(id, conn, act),
                 Some(ToHub::Blobs { id, grant }) => hub.grant(id, grant),
@@ -350,6 +397,8 @@ impl Hub {
             reads,
             online: HashMap::new(),
             budgets: HashMap::new(),
+            ext_logins: HashMap::new(),
+            ext_said: HashMap::new(),
             voice,
             writes,
             book,
@@ -468,11 +517,7 @@ impl Hub {
         let mut place = Place::new(self.book.info.channels[0].id, self.book.is_silenced(id));
         place.state.off = off;
         let _ = self.voice.send(ToVoice::Add(voice.clone(), ip, place));
-        let mut users: Vec<_> = self
-            .online
-            .iter()
-            .map(|(id, s)| self.user(*id, s))
-            .collect();
+        let mut users = self.shown_users();
         let color = self.book.members[&id].color;
         let me = User {
             id,
@@ -484,6 +529,7 @@ impl Hub {
             admin: self.book.is_admin(id),
             color,
             silenced: place.silenced,
+            bot: false,
             availability: Availability::Online,
             note: None,
         };
@@ -510,7 +556,8 @@ impl Hub {
             conn,
             rev,
             ip,
-            out,
+            out: Out::Session(out),
+            shown: true,
             place,
             availability: Availability::Online,
             note: None,
@@ -559,6 +606,7 @@ impl Hub {
         };
         let (place, rev) = (s.place, s.rev);
         let msg = match act {
+            Act::Ext(act) => return self.ext_act(id, act),
             Act::Candidates(candidates) => {
                 s.candidates.clone_from(&candidates);
                 let news = (self.shares.lanes_of(id).into_iter())
@@ -652,8 +700,7 @@ impl Hub {
                 {
                     return self.send(To::User(id), ServerMsg::NotSaid(say_id));
                 }
-                // A mention of someone no longer a member marks nothing.
-                mentions.retain(|m| self.book.members.contains_key(&m.user));
+                self.keep_known(&mut mentions);
                 let chat = Chat {
                     seq: self.next_seq,
                     from: id,
@@ -665,6 +712,7 @@ impl Hub {
                     mentions,
                     image,
                     file,
+                    bot: false,
                 };
                 if !self.say(channel, chat) {
                     return self.send(To::User(id), ServerMsg::SayBusy(say_id));
@@ -877,7 +925,7 @@ impl Hub {
             ClientMsg::PlaceChannel { channel, before } => self.place_channel(by, channel, before),
             ClientMsg::MoveUser { id, channel } => (self.admin(by)).and_then(|()| {
                 self.book.info.channel(channel).ok_or(Denied::NoChannel)?;
-                self.online.get(&id).ok_or(Denied::NotOnline)?;
+                self.shown(id).then_some(()).ok_or(Denied::NotOnline)?;
                 self.relocate(id, channel, Some(by));
                 Ok(())
             }),
@@ -886,9 +934,58 @@ impl Hub {
                 if id == by {
                     return Err(Denied::Yourself);
                 }
-                self.online.get(&id).ok_or(Denied::NotOnline)?;
+                self.shown(id).then_some(()).ok_or(Denied::NotOnline)?;
                 self.end(id, Ending::Closed(CloseReason::Kicked));
                 Ok(())
+            }),
+            ClientMsg::Extensions => {
+                return self.send(To::User(by), self.extensions());
+            }
+            ClientMsg::ExtensionLink => {
+                if self.online.get(&by).is_some_and(|s| s.held.len() >= HELD) {
+                    return self.end(by, Ending::Closed(CloseReason::TooSlow));
+                }
+                // As an invite's: the token goes once the disk keeps it.
+                let (kept, answer) = match self.book.extension_link(Some(by), now) {
+                    Ok((token, expires)) => {
+                        let msg = ServerMsg::ExtensionLink {
+                            token,
+                            expires,
+                            addr: self.address.clone(),
+                        };
+                        (self.keep_book(), msg)
+                    }
+                    Err(denied) => (0, ServerMsg::Denied(denied)),
+                };
+                return self.hold(by, kept, Held::Answer(Box::new(answer)));
+            }
+            ClientMsg::SetExtension {
+                id,
+                scopes,
+                enabled,
+                wants,
+                name,
+            } => {
+                let before = self.scopes(id);
+                let d = Decision {
+                    scopes,
+                    enabled,
+                    wants,
+                    name: &name,
+                };
+                (self.book.set_extension(by, id, d, now)).map(|changed| {
+                    if changed {
+                        self.renamed_extension(id);
+                        self.regranted(id, before);
+                        self.send(To::All, self.extensions());
+                    }
+                })
+            }
+            ClientMsg::RemoveExtension(id) => (self.book.remove_extension(by, id)).map(|()| {
+                self.ext_logins.remove(&id);
+                self.ext_said.remove(&id);
+                self.end(id, Ending::Closed(CloseReason::Removed));
+                self.send(To::All, self.extensions());
             }),
             _ => Ok(()),
         };
@@ -1017,7 +1114,7 @@ impl Hub {
         }
         let to = channels[if at == 0 { 1 } else { 0 }].id;
         let inside: Vec<_> = (self.online.iter())
-            .filter(|(_, s)| s.place.channel == channel)
+            .filter(|(id, s)| s.place.channel == channel && self.shown(**id))
             .map(|(id, _)| *id)
             .collect();
         for id in inside {
@@ -1117,7 +1214,10 @@ impl Hub {
     /// Lets a blob link of the session in, while it has fewer than
     /// `BLOB_LINKS`.
     fn grant(&mut self, id: UserId, grant: oneshot::Sender<Option<Grant>>) {
-        let session = self.online.get(&id);
+        let session = self
+            .online
+            .get(&id)
+            .filter(|s| matches!(s.out, Out::Session(_)));
         let open = session.filter(|s| s.blobs.receiver_count() < BLOB_LINKS);
         let _ = grant.send(open.map(|s| Grant {
             conn: s.conn,
@@ -1285,7 +1385,10 @@ impl Hub {
         }
         recent.push_back(chat.clone());
         // Its author has read it, and those it mentions have it to read.
-        self.mark(chat.from, channel, chat.seq);
+        // An extension keeps no reads.
+        if !chat.bot {
+            self.mark(chat.from, channel, chat.seq);
+        }
         let posted = Posted { channel, chat };
         for parked in &mut self.parked {
             let user = parked.login.id;
@@ -1339,19 +1442,27 @@ impl Hub {
     fn end(&mut self, id: UserId, why: Ending) {
         let mut ending = vec![(id, why)];
         while let Some((id, why)) = ending.pop() {
+            let shown = self.shown(id);
             let Some(s) = self.online.remove(&id) else {
                 continue;
             };
+            let bot = matches!(s.out, Out::Extension(_));
             let _ = self.voice.send(ToVoice::Remove(s.voice));
             if let Ending::Closed(reason) = why {
-                let _ = s.out.close.send(reason);
+                s.out.close(reason);
             }
             self.book.saw(id, now_ms());
             // Its avatar and the blobs it stored last are pinned no longer.
             self.pins_dropped = true;
-            let news = self.shares.leave(id, why.share_end(), Instant::now());
+            let mut news = self.shares.leave(id, why.share_end(), Instant::now());
             self.unrelay(&news);
-            for (to, msg) in [(To::All, ServerMsg::Left(id))].into_iter().chain(news) {
+            if shown {
+                news.insert(0, (To::All, ServerMsg::Left(id)));
+            }
+            if bot {
+                news.push((To::All, self.extensions()));
+            }
+            for (to, msg) in news {
                 let slow = self.post(to, msg).into_iter();
                 ending.extend(slow.map(|id| (id, Ending::Closed(CloseReason::TooSlow))));
             }
@@ -1407,12 +1518,329 @@ impl Hub {
     /// Queues `msg` for each session in `to`, and returns those whose queue
     /// is full.
     fn post(&self, to: To, msg: ServerMsg) -> Vec<UserId> {
+        let queued = |id: UserId, out: &Out| match out {
+            Out::Session(o) => o.tx.try_send(msg.clone()).is_ok(),
+            Out::Extension(o) => {
+                event(&msg, id, self.scopes(id)).is_none_or(|e| o.tx.try_send(e).is_ok())
+            }
+        };
         (self.online.iter())
             .filter(|(id, _)| to.has(**id))
-            .filter(|(_, s)| s.out.tx.try_send(msg.clone()).is_err())
+            .filter(|(id, s)| !queued(**id, &s.out))
             .map(|(id, _)| *id)
             .collect()
     }
+
+    /// Sends the extension `id` an event of its own, and ends its link when
+    /// its queue is full.
+    fn tell(&mut self, id: UserId, event: ExtEvent) {
+        let full = match self.online.get(&id).map(|s| &s.out) {
+            Some(Out::Extension(o)) => o.tx.try_send(event).is_err(),
+            _ => false,
+        };
+        if full {
+            self.end(id, Ending::Closed(CloseReason::TooSlow));
+        }
+    }
+
+    /// What the link of `id` may see and do: an extension's grant within
+    /// what its link wants; nothing for anyone else.
+    fn scopes(&self, id: UserId) -> Scopes {
+        self.book
+            .extensions
+            .get(&id)
+            .map_or(Scopes::NONE, |e| e.scopes())
+    }
+
+    /// Whether `id` is online in the list everyone sees: a member's
+    /// session, or an extension with `PRESENCE`.
+    fn shown(&self, id: UserId) -> bool {
+        self.online.get(&id).is_some_and(|s| s.shown)
+    }
+
+    /// Every user `shown` online.
+    fn shown_users(&self) -> Vec<User> {
+        (self.online.iter())
+            .filter(|(id, _)| self.shown(**id))
+            .map(|(id, s)| self.user(*id, s))
+            .collect()
+    }
+
+    /// The extension list, as every member sees it.
+    fn extensions(&self) -> ServerMsg {
+        let online = |id| self.online.contains_key(&id);
+        ServerMsg::Extensions(self.book.list_extensions(online))
+    }
+
+    /// Keeps the mentions of members and extensions: one of anyone else,
+    /// as a member removed since, marks nothing.
+    fn keep_known(&self, mentions: &mut Vec<howl_proto::Mention>) {
+        let book = &self.book;
+        mentions.retain(|m| {
+            book.members.contains_key(&m.user) || book.extensions.contains_key(&m.user)
+        });
+    }
+
+    /// Lets in an extension's link: it hears the server and who is online,
+    /// and shows in the list itself while it has `PRESENCE`.
+    fn join_extension(&mut self, login: ExtLogin) {
+        let ExtLogin {
+            id,
+            name,
+            avatar,
+            link,
+            wants,
+            ip,
+            conn,
+            rev,
+            out,
+            saved,
+        } = login;
+        // As a session's: a link that ended before the hub took it changes
+        // nothing.
+        let first = WELCOME_PARTS.min(out.tx.max_capacity());
+        let Ok(first) = out.tx.try_reserve_many(first) else {
+            return;
+        };
+        let at = Instant::now();
+        let logins = (self.ext_logins.entry(id))
+            .or_insert_with(|| Window::new(EXTENSION_LOGINS, EXTENSION_LOGIN_WINDOW));
+        if logins.wait(1, at).is_some() {
+            let _ = out.close.send(CloseReason::TooOften);
+            return;
+        }
+        let online_full = !self.online.contains_key(&id) && self.online.len() >= MAX_ONLINE;
+        let avatar = avatar.filter(|h| self.index.fits(*h, Purpose::Avatar));
+        let (now, book) = (now_ms(), &mut self.book);
+        if let Err(reason) =
+            book.admit_extension(id, ip, &name, avatar, link, &wants, now, online_full)
+        {
+            let _ = out.close.send(reason);
+            let book = &self.book;
+            self.ext_logins
+                .retain(|id, _| book.extensions.contains_key(id));
+            return;
+        }
+        self.ext_logins.get_mut(&id).unwrap().spend(1, at);
+        let kept = self.keep_book();
+        self.end(id, Ending::Closed(CloseReason::Replaced));
+        if let Some(hash) = avatar {
+            self.touch(hash);
+        }
+        // The name an admin approved, whatever the link brought.
+        let name = self.book.extensions[&id].name.clone();
+        // An id no voice session holds, which the relay never learns: an
+        // extension sends and hears no voice.
+        let voice = VoiceId(self.new_id());
+        let place = Place::new(self.book.info.channels[0].id, false);
+        let scopes = self.scopes(id);
+        let mut users = self.shown_users();
+        let color = Color::of(&id.0);
+        let me = User {
+            id,
+            name: name.clone(),
+            voice,
+            channel: place.channel,
+            state: place.state,
+            avatar,
+            admin: false,
+            color,
+            silenced: false,
+            bot: true,
+            availability: Availability::Online,
+            note: None,
+        };
+        let present = scopes.contains(Scopes::PRESENCE);
+        if present {
+            users.push(me.clone());
+        }
+        let info = self.book.info.clone();
+        let welcome = ExtEvent::welcome(id, scopes, info, users, rev);
+        for (permit, event) in first.zip(welcome) {
+            permit.send(event);
+        }
+        let session = Session {
+            name,
+            color,
+            avatar,
+            voice,
+            conn,
+            rev,
+            ip,
+            out: Out::Extension(out),
+            shown: present,
+            place,
+            availability: Availability::Online,
+            note: None,
+            candidates: Vec::new(),
+            blobs: watch::Sender::new(()),
+            stored: VecDeque::new(),
+            held: VecDeque::new(),
+        };
+        self.online.insert(id, session);
+        self.hold(id, kept, Held::Welcome(saved));
+        if present {
+            self.send(To::AllBut(id), ServerMsg::Joined(me));
+        }
+        self.send(To::All, self.extensions());
+    }
+
+    /// The link of the extension `id`, if any, takes the name the book
+    /// holds now, and everyone shown it hears of it.
+    fn renamed_extension(&mut self, id: UserId) {
+        let Some(e) = self.book.extensions.get(&id) else {
+            return;
+        };
+        let Some(s) = self.online.get_mut(&id) else {
+            return;
+        };
+        if s.name == e.name {
+            return;
+        }
+        s.name.clone_from(&e.name);
+        if s.shown {
+            let name = s.name.clone();
+            self.send(To::All, ServerMsg::Renamed { id, name });
+        }
+    }
+
+    /// The extension `id`'s grant changed from `before`: its link ends if
+    /// it is disabled, or hears its new scopes, and shows in the list or
+    /// leaves it as `PRESENCE` came or went.
+    fn regranted(&mut self, id: UserId, before: Scopes) {
+        if !self.online.contains_key(&id) {
+            return;
+        }
+        let Some(e) = self.book.extensions.get(&id) else {
+            return;
+        };
+        if !e.enabled {
+            // Everyone who was shown it hears it leave.
+            return self.end(id, Ending::Closed(CloseReason::Disabled));
+        }
+        let now = e.scopes();
+        if now != before {
+            self.tell(id, ExtEvent::Granted(now));
+        }
+        let first = self.book.info.channels[0].id;
+        // The tell may have ended its link.
+        let Some(s) = self.online.get_mut(&id) else {
+            return;
+        };
+        let present = now.contains(Scopes::PRESENCE);
+        if s.shown == present {
+            return;
+        }
+        s.shown = present;
+        if present {
+            s.place.channel = first;
+            let me = self.user(id, &self.online[&id]);
+            self.send(To::All, ServerMsg::Joined(me));
+        } else {
+            self.send(To::All, ServerMsg::Left(id));
+        }
+    }
+
+    /// An extension asks: each action needs its scope, and gets its `Done`
+    /// or `Denied` after the news it makes.
+    fn ext_act(&mut self, id: UserId, act: ExtAct) {
+        let scopes = self.scopes(id);
+        let deny = |re, why| ExtEvent::Denied { re, why };
+        let channel_of = |c| self.book.info.channel(c).is_some();
+        let answer = match act {
+            ExtAct::Ping => return self.send(To::User(id), ServerMsg::Pong),
+            ExtAct::Say { re, .. } if !scopes.contains(Scopes::CHAT_WRITE) => {
+                deny(re, Denied::NoScope)
+            }
+            ExtAct::Say { re, channel, .. } if !channel_of(channel) => deny(re, Denied::NoChannel),
+            ExtAct::Say {
+                re,
+                channel,
+                say_id,
+                text,
+                mut mentions,
+            } => {
+                let said = self.ext_said.get(&id).into_iter().flatten();
+                let taken = said.rev().find(|(s, _)| *s == say_id);
+                let seq = match taken {
+                    Some((_, seq)) => Some(*seq),
+                    None => {
+                        self.keep_known(&mut mentions);
+                        let s = &self.online[&id];
+                        let chat = Chat {
+                            seq: self.next_seq,
+                            from: id,
+                            say_id,
+                            name: s.name.clone(),
+                            color: s.color,
+                            at: now_ms(),
+                            text,
+                            mentions,
+                            image: None,
+                            file: None,
+                            bot: true,
+                        };
+                        let seq = chat.seq;
+                        // The say may have ended this very link.
+                        let said = self.say(channel, chat);
+                        if said {
+                            self.next_seq += 1;
+                            let kept = self.ext_said.entry(id).or_default();
+                            if kept.len() == KEPT_SAYS {
+                                kept.pop_front();
+                            }
+                            kept.push_back((say_id, seq));
+                        }
+                        said.then_some(seq)
+                    }
+                };
+                ExtEvent::Done { re, seq }
+            }
+            ExtAct::Move { re, .. } if !scopes.contains(Scopes::PRESENCE) => {
+                deny(re, Denied::NoScope)
+            }
+            ExtAct::Move { re, channel } if !channel_of(channel) => deny(re, Denied::NoChannel),
+            ExtAct::Move { re, channel } => {
+                self.relocate(id, channel, None);
+                ExtEvent::Done { re, seq: None }
+            }
+        };
+        self.tell(id, answer);
+    }
+}
+
+/// What an extension with `scopes` hears of `msg`, as `me`: the online
+/// list and the server as every user does, and the chat its scopes let
+/// through, but never a message an extension said, so no two answer each
+/// other forever.
+fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
+    Some(match msg {
+        ServerMsg::Joined(user) => ExtEvent::Joined(user.clone()),
+        ServerMsg::Left(id) => ExtEvent::Left(*id),
+        ServerMsg::Moved { id, channel, .. } => ExtEvent::Moved {
+            id: *id,
+            channel: *channel,
+        },
+        ServerMsg::Renamed { id, name } => ExtEvent::Renamed {
+            id: *id,
+            name: name.clone(),
+        },
+        ServerMsg::Server(info) => ExtEvent::Server(info.clone()),
+        ServerMsg::Pong => ExtEvent::Pong,
+        ServerMsg::Chat { channel, chat } if !chat.bot => {
+            let mentioned = chat.mentions.iter().any(|m| m.user == me);
+            let heard = scopes.contains(Scopes::CHAT_READ)
+                || (mentioned && scopes.contains(Scopes::CHAT_MENTIONS));
+            if !heard {
+                return None;
+            }
+            ExtEvent::Chat {
+                channel: *channel,
+                chat: chat.clone(),
+            }
+        }
+        _ => return None,
+    })
 }
 
 impl Hub {
@@ -1427,6 +1855,7 @@ impl Hub {
             admin: self.book.is_admin(id),
             color: session.color,
             silenced: self.book.is_silenced(id),
+            bot: matches!(session.out, Out::Extension(_)),
             availability: session.availability,
             note: session.note.clone(),
         }
@@ -1437,7 +1866,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, SayId, ShareId, ShareKind, VoiceQuality, VoiceState};
+    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality, VoiceState};
 
     use super::*;
     use crate::index::Meta;
@@ -1822,7 +2251,7 @@ mod tests {
 
     /// Fills the queue of `link` with answers.
     fn fill(hub: &mut Hub, link: &Link, conn: u64) {
-        while hub.online[&link.id].out.tx.capacity() > 0 {
+        while matches!(&hub.online[&link.id].out, Out::Session(o) if o.tx.capacity() > 0) {
             hub.act(link.id, conn, Act::Msg(ClientMsg::Ping));
         }
     }
@@ -2427,6 +2856,7 @@ mod tests {
                     mentions: Vec::new(),
                     image: None,
                     file: None,
+                    bot: false,
                 },
             ));
         }

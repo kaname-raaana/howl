@@ -2,7 +2,8 @@
 //! this user joins or leaves a channel, someone comes into it or leaves
 //! it, this user mutes or turns the sound off and back, and the link
 //! drops and comes back. Leaving voice is leaving the channel's call, and
-//! coming back is joining it, for this user and for others. Push to talk has none. A call on any server
+//! coming back is joining it, for this user and for others. Push to talk
+//! has none, and neither has a bot that comes or goes. A call on any server
 //! online counts, as its voice plays. The rule reads the servers as the
 //! apps show them, held through a drop included, so a drop the apps
 //! never show plays nothing, and one shows as its hold ends.
@@ -17,7 +18,7 @@ use crate::scene::{self, Phase};
 /// One server's call, as far as a cue tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
-    /// Online in the voice of a channel, with the others in it.
+    /// Online in the voice of a channel, with the other people in it.
     In {
         channel: ChannelId,
         others: HashSet<UserId>,
@@ -33,7 +34,7 @@ impl Call {
                 let room = server.room.as_ref()?;
                 let me = scene::me(room).filter(|m| m.in_voice)?;
                 let others = (room.members.iter())
-                    .filter(|m| m.channel == me.channel && m.id != me.id && m.in_voice)
+                    .filter(|m| m.channel == me.channel && m.id != me.id && m.in_voice && !m.bot)
                     .map(|m| m.id)
                     .collect();
                 let channel = me.channel;
@@ -269,6 +270,35 @@ mod tests {
                 None,
                 Some(Cue::Leave),
                 Some(Cue::Join),
+                Some(Cue::Leave)
+            ]
+        );
+    }
+
+    /// A bot that comes into this user's channel or leaves it plays
+    /// nothing; a person beside it still does.
+    #[test]
+    fn a_bot_coming_or_going_plays_nothing() {
+        let here = |others: &[(u8, u32)], bots: &[u8]| {
+            let mut s = server(A, Status::Online, 1, others);
+            let room = s.room.as_mut().unwrap();
+            room.members
+                .extend(bots.iter().map(|&n| fixture::bot(n, 1)));
+            vec![s]
+        };
+        assert_eq!(
+            heard(vec![
+                here(&[], &[]),
+                here(&[], &[5]),
+                here(&[(2, 1)], &[5]),
+                here(&[(2, 1)], &[]),
+                here(&[], &[6]),
+            ]),
+            [
+                Some(Cue::Join),
+                None,
+                Some(Cue::Join),
+                None,
                 Some(Cue::Leave)
             ]
         );

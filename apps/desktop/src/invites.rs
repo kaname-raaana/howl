@@ -10,9 +10,8 @@ use nsh_core::desktop::WindowKind;
 use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
-use crate::controls::{Button, button, empty_note, separator};
+use crate::controls::{Button, button, empty_note, group, separator};
 use crate::parts::Typeset;
-use crate::server_settings::group;
 use crate::state::State;
 
 pub fn dialog(state: State) -> impl IntoElement {

@@ -31,6 +31,7 @@ pub use howl_client::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::drafts::{Answer, Drafts, Place, Sending};
+use crate::extensions::{ExtensionButton, ExtensionLinkAsk, ExtensionSheet, Scopes};
 pub use crate::grace::Held;
 use crate::images::Target;
 use crate::invite::Named;
@@ -386,6 +387,9 @@ impl Core {
         /// Requests the server's bans (admins only; `Update::Bans` carries
         /// them).
         pub fn list_bans(server: ServerKey) => Action::ListBans(server);
+        /// Asks for the server's extensions, which every member sees; the
+        /// core keeps asking at each new session.
+        pub fn list_extensions(server: ServerKey) => Action::ListExtensions(server);
         /// Lifts one ban (admins only); `Update::Bans` carries the bans after.
         pub fn unban(server: ServerKey, target: BanTarget) => Action::Admin { server, change: AdminChange::Unban(target) };
         /// Whether anyone with the address joins as a member without an invite
@@ -640,6 +644,36 @@ impl Core {
     /// user confirmed what `PersonAction::confirm` asks.
     pub fn person_action(&self, server: ServerKey, user: UserId, action: PersonAction) {
         self.run(vec![plan::person_action(server, user, action)]);
+    }
+
+    /// 添加扩展 (admins only): asks the server for a link that lets one
+    /// extension register. The window keeps what this returns, and hands
+    /// each update to `ExtensionLinkAsk::answer`.
+    pub fn add_extension(&self, server: ServerKey) -> ExtensionLinkAsk {
+        let (action, asked) = plan::add_extension(server);
+        self.run(vec![action]);
+        asked
+    }
+
+    /// `button` of `sheet` on `server` (admins only), with `chosen` the
+    /// scopes switched on, once the user confirmed what
+    /// `ExtensionButton::confirm` asks.
+    pub fn extension_button(
+        &self,
+        server: ServerKey,
+        sheet: &ExtensionSheet,
+        button: ExtensionButton,
+        chosen: Scopes,
+    ) {
+        self.run(vec![plan::extension_button(server, sheet, button, chosen)]);
+    }
+
+    /// A switch of `sheet` on `server` turned, which leaves `chosen` on:
+    /// it goes to the server only while `ExtensionSheet::at_once`.
+    pub fn extension_switched(&self, server: ServerKey, sheet: &ExtensionSheet, chosen: Scopes) {
+        self.run(Vec::from_iter(plan::extension_switched(
+            server, sheet, chosen,
+        )));
     }
 
     fn pick_cb(
@@ -1055,6 +1089,34 @@ mod plan {
         Ok(admin(server, AdminChange::ServerName(checked_name(name)?)))
     }
 
+    pub fn add_extension(server: ServerKey) -> (Action, ExtensionLinkAsk) {
+        let request = REQUESTS.fetch_add(1, Ordering::Relaxed);
+        let action = Action::CreateExtensionLink { server, request };
+        (action, ExtensionLinkAsk::new(server, request))
+    }
+
+    pub fn extension_button(
+        server: ServerKey,
+        sheet: &ExtensionSheet,
+        button: ExtensionButton,
+        chosen: Scopes,
+    ) -> Action {
+        let change = match sheet.asks(button, chosen) {
+            Some((scopes, enabled)) => sheet.decision(scopes, enabled),
+            None => AdminChange::RemoveExtension(sheet.id()),
+        };
+        admin(server, change)
+    }
+
+    pub fn extension_switched(
+        server: ServerKey,
+        sheet: &ExtensionSheet,
+        chosen: Scopes,
+    ) -> Option<Action> {
+        let (scopes, enabled) = sheet.switched(chosen)?;
+        Some(admin(server, sheet.decision(scopes, enabled)))
+    }
+
     pub fn admin(server: ServerKey, change: AdminChange) -> Action {
         Action::Admin { server, change }
     }
@@ -1138,6 +1200,67 @@ mod tests {
             ..fixture::room(vec![fixture::member(1, 1)])
         });
         fixture::server(key, status, room)
+    }
+
+    /// A button of an extension's sheet asks the server for the grant
+    /// it names, on what the sheet showed it ask for, and a switch goes at
+    /// once only on an approved extension with nothing new to decide.
+    #[test]
+    fn an_extension_sheet_asks_for_the_grant_it_shows() {
+        use crate::extensions::{ExtensionButton, ExtensionInfo, Scopes, extension_sheet};
+        let id = UserId([5; 32]);
+        let wants = Scopes::PRESENCE | Scopes::CHAT_WRITE;
+        let info = |grant, by: Option<UserId>, enabled| ExtensionInfo {
+            id,
+            name: "Dice".into(),
+            avatar: None,
+            version: "1.0".into(),
+            wants,
+            grant,
+            decided: by.map_or(Scopes::NONE, |_| wants),
+            enabled,
+            online: false,
+            by,
+            at: 0,
+            new_name: None,
+        };
+        let mut admin = server(A, Status::Online, true);
+        admin.room.as_mut().unwrap().members[0].admin = true;
+        let sheet = |e: ExtensionInfo| extension_sheet(&admin, &[e], id).unwrap();
+        let set = |scopes, enabled| Action::Admin {
+            server: A,
+            change: AdminChange::SetExtension {
+                id,
+                scopes,
+                enabled,
+                wants,
+                name: "Dice".into(),
+            },
+        };
+        let pending = sheet(info(Scopes::NONE, None, true));
+        let chosen = Scopes::PRESENCE;
+        let press = |s, b| plan::extension_button(A, s, b, chosen);
+        assert_eq!(press(&pending, ExtensionButton::Approve), set(chosen, true));
+        assert_eq!(plan::extension_switched(A, &pending, chosen), None);
+        let remove = AdminChange::RemoveExtension(id);
+        assert_eq!(
+            press(&pending, ExtensionButton::Remove),
+            plan::admin(A, remove)
+        );
+
+        let by = Some(UserId([2; 32]));
+        let active = sheet(info(Scopes::PRESENCE | Scopes::CHAT_WRITE, by, true));
+        let all = Scopes::PRESENCE | Scopes::CHAT_WRITE;
+        assert_eq!(press(&active, ExtensionButton::Disable), set(all, false));
+        assert_eq!(
+            plan::extension_switched(A, &active, Scopes::CHAT_WRITE),
+            Some(set(Scopes::CHAT_WRITE, true))
+        );
+        let off = sheet(info(Scopes::PRESENCE, by, false));
+        assert_eq!(
+            press(&off, ExtensionButton::Enable),
+            set(Scopes::PRESENCE, true)
+        );
     }
 
     /// A pressed note takes the call to its server, and moves this user

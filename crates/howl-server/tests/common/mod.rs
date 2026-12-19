@@ -11,9 +11,9 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use howl_proto::{
-    BlobReply, BlobReq, ChannelRead, Chat, ClientMsg, CloseReason, Hash, Hello, Keypair, Link,
-    MAX_DATAGRAM, Open, Opener, PART, Posted, PublicKey, Sealer, ServerInfo, ServerMsg, ShareInfo,
-    Token, User, UserId, VoiceId, VoiceSetup, parse_downlink, uplink,
+    BlobReply, BlobReq, ChannelRead, Chat, ClientMsg, CloseReason, ExtAct, ExtEvent, Hash, Hello,
+    Keypair, Link, MAX_DATAGRAM, Open, Opener, PART, Posted, PublicKey, Scopes, Sealer, ServerInfo,
+    ServerMsg, ShareInfo, Token, User, UserId, VoiceId, VoiceSetup, Wants, parse_downlink, uplink,
 };
 use howl_server::Server;
 use howl_server::testing::run_or_exit;
@@ -40,7 +40,11 @@ pub async fn wait_for(db: &Path, sql: &str) {
         if n > 0 {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        // The writer is a thread of its own, so this waits on the wall
+        // clock: a paused clock that `held` keeps from advancing would never
+        // end a `tokio::time::sleep`.
+        let pause = || std::thread::sleep(Duration::from_millis(10));
+        tokio::task::spawn_blocking(pause).await.unwrap();
     }
     panic!("the database never answered {sql}");
 }
@@ -526,4 +530,131 @@ pub async fn get(link: &mut Link<TcpStream>, hash: Hash) -> Option<Vec<u8>> {
         bytes.extend(part);
     }
     Some(bytes)
+}
+
+/// An extension's link the server let in.
+pub struct Bot {
+    pub id: UserId,
+    pub link: Link<TcpStream>,
+    /// Its scopes as the link began.
+    pub grant: Scopes,
+    /// Every user shown online as the link began, the bot too while it has
+    /// `PRESENCE`.
+    pub users: Vec<User>,
+    pub server: ServerInfo,
+}
+
+impl Bot {
+    /// The link of `me`, named `name`, that wants `scopes`, or why the
+    /// server closed it.
+    pub async fn connect(
+        server: SocketAddr,
+        key: &PublicKey,
+        me: &Keypair,
+        name: &str,
+        link: Option<Token>,
+        scopes: Scopes,
+    ) -> Result<Self, CloseReason> {
+        let mut conn = handshake(server, key, me).await;
+        let wants = Wants {
+            api: 1,
+            version: "0.1.0".into(),
+            scopes,
+        };
+        let open = Open::Extension {
+            name: name.into(),
+            avatar: None,
+            link,
+            wants,
+        };
+        conn.send(&open).await.unwrap();
+        let (grant, info, mut users, more) = match conn.recv().await.unwrap() {
+            ExtEvent::Welcome {
+                me: id,
+                grant,
+                server,
+                users,
+                more,
+            } => {
+                assert_eq!(id, self::id(me));
+                (grant, server, users, more)
+            }
+            ExtEvent::Closed(reason) => return Err(reason),
+            other => panic!("{other:?}"),
+        };
+        for _ in 0..more {
+            let ExtEvent::Online(more) = conn.recv().await.unwrap() else {
+                panic!("no Online")
+            };
+            users.extend(more);
+        }
+        Ok(Self {
+            id: id(me),
+            link: conn,
+            grant,
+            users,
+            server: info,
+        })
+    }
+
+    pub async fn act(&mut self, act: ExtAct) {
+        self.link.send(&act).await.unwrap();
+    }
+
+    pub async fn next(&mut self) -> ExtEvent {
+        self.link.recv().await.unwrap()
+    }
+
+    /// The next event that is not news of the online list.
+    pub async fn answer(&mut self) -> ExtEvent {
+        loop {
+            match self.next().await {
+                ExtEvent::Joined(_) | ExtEvent::Left(_) | ExtEvent::Moved { .. } => {}
+                event => return event,
+            }
+        }
+    }
+
+    /// Reads until the server closes the link, and says why.
+    pub async fn closed(&mut self) -> CloseReason {
+        loop {
+            if let ExtEvent::Closed(reason) = self.next().await {
+                return reason;
+            }
+        }
+    }
+}
+
+impl Session {
+    /// An extension link, which this session must be an admin's to get.
+    pub async fn extension_link(&mut self) -> Token {
+        self.send(ClientMsg::ExtensionLink).await;
+        loop {
+            if let ServerMsg::ExtensionLink { token, .. } = self.next().await {
+                return token;
+            }
+        }
+    }
+
+    /// Grants the extension `id` `scopes` as an admin, and reads up to the
+    /// news that the list shows it.
+    pub async fn grant(&mut self, id: UserId, scopes: Scopes) {
+        let set = ClientMsg::SetExtension {
+            id,
+            scopes,
+            enabled: true,
+            wants: Scopes::ALL,
+            name: String::new(),
+        };
+        self.send(set).await;
+        loop {
+            if let ServerMsg::Extensions(list) = self.next().await
+                && list
+                    .iter()
+                    .any(|e| e.id == id && e.by == Some(self.id) && e.grant == e.wants & scopes)
+            {
+                return;
+            }
+        }
+    }
 }

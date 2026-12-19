@@ -736,6 +736,51 @@ words! {
     UPDATE_ERR_INSTALL: "安装更新失败，请前往发布页手动下载",
         "Couldn't install the update. Download it from the release page.";
 
+    // Extensions: programs an admin lets in, which show as bots.
+    /// After a bot's name, in the lists and the chat.
+    BOT: "机器人", "Bot";
+    /// The server settings page of extensions, and the members page's
+    /// group of them.
+    EXTENSIONS: "扩展", "Extensions";
+    NO_EXTENSIONS: "没有扩展", "No extensions";
+    /// Makes a link that lets one extension register.
+    ADD_EXTENSION: "添加扩展", "Add extension";
+    EXTENSION_LINK: "扩展链接", "Extension link";
+    /// Under the link 添加扩展 made.
+    EXTENSION_LINK_NOTE: "在运行扩展的设备上使用。链接仅可使用一次，1 天内有效。",
+        "Use it where the extension runs. The link works once and expires in 1 day.";
+    // Where an extension stands.
+    /// No admin approved it yet.
+    PENDING_APPROVAL: "待批准", "Pending approval";
+    /// Its program asks for more than an admin granted; it runs on the
+    /// grant.
+    WANTS_NEW_SCOPES: "请求新权限", "Requests new permissions";
+    /// Its program brings a name an admin has not approved.
+    WANTS_NEW_NAME: "请求改名", "Requests a new name";
+    EXTENSION_ACTIVE: "已启用", "Active";
+    EXTENSION_DISABLED: "已停用", "Disabled";
+    // What an extension may do, as an admin grants it.
+    PERMISSIONS: "权限", "Permissions";
+    SCOPE_PRESENCE: "出现在频道", "Appear in channels";
+    SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
+    SCOPE_CHAT_READ: "读取所有消息", "Read all messages";
+    SCOPE_CHAT_WRITE: "发消息", "Send messages";
+    /// On a permission asked for since an admin last approved.
+    NEW_REQUEST: "新请求", "New request";
+    /// Before the name an extension's program asks for, which an admin
+    /// approves with its permissions.
+    NEW_NAME: "新名称", "New name";
+    /// Before the short form of an extension's key, which its runner
+    /// prints, so an admin can tell two programs apart.
+    KEY_FINGERPRINT: "密钥指纹", "Key fingerprint";
+    COPY_KEY: "复制完整密钥", "Copy full key";
+    APPROVE: "批准", "Approve";
+    /// Keeps the extension's permissions and refuses its connection.
+    DISABLE: "停用", "Disable";
+    ENABLE: "启用", "Enable";
+    REMOVE_EXTENSION: "移除扩展", "Remove extension";
+    CONFIRM_REMOVE_EXTENSION_DESC: "它的权限将被删除。再次添加需要新的扩展链接。",
+        "Its permissions are deleted. To add it again, you need a new extension link.";
     // The network panel: the voice link of the call's server.
     NETWORK: "网络", "Network";
     /// The dock's signal button, which opens the network panel.
@@ -862,6 +907,8 @@ macro_rules! formatters {
 formatters! {
     /// A message: who said it, then what.
     said(who: &str => "Ann", what: &str => "hi") => "{who}：{what}", "{who}: {what}";
+    /// A bot's name where no tag can follow it, as in a notification.
+    bot_name(name: &str => "Dice") => "{name}（机器人）", "{name} (Bot)";
     /// The server needs a newer build than this one.
     refused_client_too_old(need: impl std::fmt::Display => "0.3.0") => "需要 Howl {need} 或更新", "Needs Howl {need} or later";
     /// The server is older than any build this one talks to.
@@ -914,6 +961,7 @@ formatters! {
     confirm_ban_title(name: &str => "Ann") => "封禁 {name}？", "Ban {name}?";
     confirm_delete_channel_title(channel: &str => "Lobby") => "删除频道“{channel}”？", "Delete channel “{channel}”?";
     confirm_trust_again_title(server: &str => "Hangzhou") => "重新信任“{server}”？", "Trust “{server}” again?";
+    confirm_remove_extension_title(name: &str => "Dice") => "移除扩展“{name}”？", "Remove extension “{name}”?";
     /// An offline member's status: when they were last online.
     last_seen(when: &str => "14:05") => "最后在线：{when}", "Last seen: {when}";
     /// Why a file went nowhere: it is over `max`, as `file_size` gives the

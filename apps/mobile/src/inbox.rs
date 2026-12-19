@@ -10,7 +10,7 @@ use howl_ui::theme::{PHONE, SPACE_2, SPACE_3, SPACE_12, colors, weight};
 use howl_ui::{images, strings};
 use nsh_core::prelude::*;
 
-use crate::look::{avatar, dot, icon, label, reach};
+use crate::look::{avatar, bot_tag, dot, icon, label, reach};
 use crate::state::State;
 
 pub fn page(state: State) -> impl IntoElement {
@@ -108,6 +108,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
         state.live.servers.with(|all| e.face(all))
     };
     let name = move || e().map(|e| e.name).unwrap_or_default();
+    let bot = move || e().is_some_and(|e| e.bot);
     let does = move || e().map(|e| e.does()).unwrap_or_default();
     let time = move || {
         e().map(|e| howl_ui::scene::clock(e.at_ms))
@@ -175,6 +176,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
                                 .truncate()
                                 .flex_shrink(1.0),
                         )
+                        .child(when(bot, bot_tag))
                         .child(label(move || does().get(), l.name).flex_1())
                         .child(
                             label(time, l.caption)

@@ -91,10 +91,12 @@ pub fn choose(state: State, id: &str) {
         }
         Choice::Settings => {
             core(|c| c.list_members(server.key));
+            core(|c| c.list_extensions(server.key));
             state.sheet.set(Some(Sheet::ServerSettings(server.key)));
         }
         Choice::Members => {
             core(|c| c.list_members(server.key));
+            core(|c| c.list_extensions(server.key));
             state.sheet.set(Some(Sheet::Members(server.key)));
         }
         Choice::Disconnect => state.disconnect(server.key),

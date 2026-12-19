@@ -20,6 +20,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::WRITE_TIMEOUT;
 use crate::blobs::{self, Shared};
+use crate::extension;
 use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
 use crate::pace::Window;
 use crate::store::PageRead;
@@ -62,6 +63,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     bounds: Bounds,
     shared: Arc<Shared>,
     bans: watch::Receiver<HashSet<BanTarget>>,
+    paces: extension::Paces,
     mut handshake: Option<crate::HandshakePermit>,
 ) -> Ending {
     let login = async {
@@ -82,6 +84,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let (name, avatar, invite, off) = match first {
         // A blobs link reads no `ServerMsg`.
         Ok(Open::Blobs) if banned => return Ending::Lost,
+        Ok(Open::Extension { .. }) if banned => {
+            return extension::closed(&mut link, CloseReason::Banned).await;
+        }
         // After the client's first message, as a close before it may reach
         // the client as a reset that drops the reason unread.
         _ if banned => return send_closed(&mut link, CloseReason::Banned).await,
@@ -94,6 +99,21 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         Ok(Open::Blobs) => {
             blobs::serve(link, UserId(peer), hub, shared, handshake).await;
             return Ending::Lost;
+        }
+        Ok(Open::Extension {
+            name,
+            avatar,
+            link: token,
+            wants,
+        }) => {
+            let opened = extension::Opened {
+                name,
+                avatar,
+                link: token,
+                wants,
+            };
+            let at = (UserId(peer), ip, conn);
+            return extension::serve(link, at, opened, hub, paces, handshake).await;
         }
         // Such as a request before the `Open`.
         Err(LinkError::Decode(_) | LinkError::Unknown(_)) => {
@@ -340,6 +360,10 @@ fn is_manage(msg: &ClientMsg) -> bool {
             | ClientMsg::MoveUser { .. }
             | ClientMsg::Silence { .. }
             | ClientMsg::Kick(_)
+            | ClientMsg::Extensions
+            | ClientMsg::ExtensionLink
+            | ClientMsg::SetExtension { .. }
+            | ClientMsg::RemoveExtension(_)
     )
 }
 
@@ -570,6 +594,7 @@ mod tests {
             },
             shared,
             bans,
+            extension::Paces::default(),
             None,
         ));
         let link = howl_proto::connect(client, &Keypair::generate(), key.public())
@@ -792,6 +817,7 @@ mod tests {
             admin: false,
             color: Default::default(),
             silenced: false,
+            bot: false,
         };
         let me = UserId([2; 32]);
         budgets.heard(

@@ -10,6 +10,7 @@ mod channel;
 mod chat;
 mod corner;
 mod dock;
+mod extensions;
 mod file;
 mod float;
 mod gesture;

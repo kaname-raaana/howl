@@ -43,6 +43,9 @@ pub struct Entry {
     pub channel: String,
     pub who: UserId,
     pub name: String,
+    /// A bot said it, as the server marked it: the 机器人 tag follows the
+    /// name.
+    pub bot: bool,
     /// As the server gave it, for a face once they are gone.
     pub color: Color,
     /// By the server's clock: when the message came, or the share began.
@@ -150,7 +153,11 @@ impl Entry {
     pub fn spoken(&self, servers: &[Server]) -> String {
         let place = self.place(servers);
         let time = clock(self.at_ms);
-        let did = strings::did(&self.name, self.does().get());
+        let name = match self.bot {
+            true => strings::bot_name(&self.name),
+            false => self.name.clone(),
+        };
+        let did = strings::did(&name, self.does().get());
         let mut parts = vec![did, place, time];
         if let What::Mention(text) = &self.what {
             parts.push(text.clone());
@@ -284,6 +291,7 @@ impl Inbox {
                     channel: channel(m.channel).unwrap_or_default(),
                     who: m.author,
                     name: m.name.clone(),
+                    bot: m.bot,
                     color: m.color,
                     at_ms: m.at_ms,
                     read: m.read,
@@ -301,6 +309,7 @@ impl Inbox {
                     channel: channel(st.channel).unwrap_or_default(),
                     who: st.sharer,
                     name: st.name.clone(),
+                    bot: false,
                     color: st.color,
                     at_ms: st.at_ms,
                     read: st.read,
@@ -497,6 +506,30 @@ mod tests {
         );
     }
 
+    /// A bot's mention is marked as the bot's, and read out so.
+    #[test]
+    fn a_bots_mention_keeps_its_mark() {
+        let said = Mentioned {
+            channel: ChannelId(1),
+            seq: 3,
+            author: UserId([2; 32]),
+            name: "m2".into(),
+            color: Color::default(),
+            at_ms: 3,
+            text: "@m1 4".into(),
+            read: false,
+            live: true,
+            bot: true,
+        };
+        let mut s = online(vec![member(1, 1)]);
+        s.room.as_mut().unwrap().mentions = vec![said];
+        let mut inbox = Inbox::default();
+        listed(&mut inbox, s.clone());
+        let e = &inbox.entries()[0];
+        assert!(e.bot);
+        assert!(e.spoken(&[s]).contains("m2（机器人）"), "{}", e.spoken(&[]));
+    }
+
     /// The core's mentions, in any channel, are the page's, as it reads
     /// them; an entry keeps its id, and one marked read marks its channel.
     #[test]
@@ -511,6 +544,7 @@ mod tests {
             text: format!("@m1 {seq}"),
             read,
             live: true,
+            bot: false,
         };
         let with = |mentions| {
             let mut s = online(vec![member(1, 1), member(2, 2)]);
@@ -586,6 +620,7 @@ mod tests {
             channel: "大厅".into(),
             who: UserId([2; 32]),
             name: "老许".into(),
+            bot: false,
             color: Color::default(),
             at_ms: 0,
             read: true,

@@ -6,6 +6,8 @@ mod call;
 mod chat;
 #[path = "suite/client.rs"]
 mod client;
+#[path = "suite/extensions.rs"]
+mod extensions;
 #[path = "suite/files.rs"]
 mod files;
 #[path = "suite/identity.rs"]

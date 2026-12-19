@@ -25,8 +25,8 @@ use crate::controls::{Button, button};
 use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, admin_badge, avatar, face_of, icon, icon_picture, live_badge, mark_slot, name_line,
-    tip, unread_dot, you_tag,
+    Typeset, admin_badge, avatar, bot_badge, face_of, icon, icon_picture, live_badge, mark_slot,
+    name_line, tip, unread_dot, you_tag,
 };
 use crate::rail;
 use crate::state::State;
@@ -582,17 +582,17 @@ fn out_of_voice(state: State) -> impl IntoElement {
 /// One person under their channel (28 high, one tree step in, on the
 /// guide line under the channel's icon): the avatar with the speaking
 /// ring, the name, which a speaker shows strong in the accent, 你 after
-/// this user's, then the 直播 tag and the mic or sound mark. A press or a right click
-/// opens their popover beside the row; this user's own row opens nothing.
-/// On a server that knows a status, the avatar shows its dot, and the
-/// hover the status and its text. A drag takes them to another channel,
-/// as `drag` allows.
+/// this user's, 机器人 after a bot's, then the 直播 tag and the mic or
+/// sound mark. A press or a right click opens their popover beside the
+/// row; this user's own row opens nothing. On a server that knows a
+/// status, the avatar shows its dot, and the hover the status and its
+/// text. A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     let status = move || {
         let room = state.live.room();
-        room.is_some_and(|r| r.presence)
-            .then(|| scene::status_line(&m.get()))
+        room.filter(|r| r.presence)
+            .and_then(|_| scene::status_line(&m.get()))
     };
     let mark = move || state.mark(&m.get());
     let speaking = move || mark() == Mark::Speaking;
@@ -603,11 +603,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
             .get()
             .is_some_and(|(u, _)| u == m.with(|m| m.id))
     };
-    let label = move || {
-        let m = m.get();
-        let name = scene::full_name(&m.name, m.suffix.as_deref(), mine());
-        scene::spoken_member(&name, m.admin, mark())
-    };
+    let label = move || scene::spoken_person(&m.get(), mine(), mark());
     let ink = move || {
         if speaking() {
             colors().accent_text
@@ -730,7 +726,8 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                             weight,
                         ))
                         .child(when(mine, you_tag))
-                        .child(when(move || m.get().admin, admin_badge)),
+                        .child(when(move || m.get().admin, admin_badge))
+                        .child(when(move || m.get().bot, bot_badge)),
                 )
                 .child(when(
                     move || m.get().sharing.is_some(),

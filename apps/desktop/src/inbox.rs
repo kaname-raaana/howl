@@ -15,7 +15,7 @@ use howl_ui::{images, strings};
 use nsh_core::prelude::*;
 
 use crate::look::{self, floating};
-use crate::parts::{Typeset, avatar, face, fluent, icon};
+use crate::parts::{Typeset, avatar, bot_badge, face, fluent, icon};
 use crate::state::State;
 
 pub fn popover(state: State) -> View {
@@ -162,6 +162,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
         face(state.live.servers.with(|all| e.face(all)))
     };
     let name = move || e().map(|e| e.name).unwrap_or_default();
+    let bot = move || e().is_some_and(|e| e.bot);
     let does = move || e().map(|e| e.does()).unwrap_or_default();
     let time = move || e().map(|e| scene::clock(e.at_ms)).unwrap_or_default();
     view()
@@ -195,6 +196,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
                         .accessibility_elements_hidden(true)
                         .gap(px(theme::SPACE_3))
                         .child(text(name).font(theme::FONT_BODY_STRONG).one_line())
+                        .child(when(bot, bot_badge))
                         .child(text(move || does().get()).font(theme::FONT_BODY).flex_1())
                         .child(
                             text(time)

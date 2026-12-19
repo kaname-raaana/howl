@@ -140,6 +140,29 @@ pub const MAX_CANDIDATES: usize = 8;
 /// checks it does.
 pub const MAX_BANS: usize = 256;
 
+/// The first revision with extensions: `Open::Extension`, the bot mark on
+/// `User` and `Chat`, and the requests that manage extensions. A client
+/// hides them from an older server.
+pub const EXTENSIONS_REV: u16 = 3;
+/// The extensions a server keeps. They do not count toward `MAX_MEMBERS`;
+/// one online counts toward `MAX_ONLINE`. The whole list fits in one
+/// `Extensions`; a test checks it does.
+pub const MAX_EXTENSIONS: usize = 16;
+/// How long an extension link stays open. It lets one extension register
+/// and is then used up.
+pub const EXTENSION_LINK_TIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// A server lets one extension's key link at most `EXTENSION_LOGINS` times
+/// in any `EXTENSION_LOGIN_WINDOW`, and closes a link beyond that with
+/// `TooOften`. Each link that comes or goes tells every member, and the
+/// pace of reads stays with the key, not the link.
+pub const EXTENSION_LOGINS: usize = 4;
+pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
+/// A server remembers the `say_id` of each extension's last `KEPT_SAYS`
+/// messages while it runs, apart from the chat. A `Say` sent again with
+/// one of them, as on a new link after the last one dropped its answer,
+/// gets the first message's `Done` and stores nothing.
+pub const KEPT_SAYS: usize = 256;
+
 // A held request holds the link's later Pings, so the client can hear no
 // Pong for a window and a ping interval, and must not time out.
 const _: () = {
@@ -296,6 +319,10 @@ pub struct User {
     /// An admin muted the user: the server relays none of their voice,
     /// whatever their own state, until an admin lifts it.
     pub silenced: bool,
+    /// An extension's link, not a member's session: the server says so,
+    /// and no client decides it.
+    #[wire(since = 3)]
+    pub bot: bool,
     #[wire(since = 3)]
     pub availability: Availability,
     /// A line the user wrote of what they do; `valid_name` holds.
@@ -580,6 +607,10 @@ pub struct Chat {
     pub mentions: Vec<Mention>,
     pub image: Option<Picture>,
     pub file: Option<ChatFile>,
+    /// An extension said it, as `User::bot`. It stays with the message
+    /// after the extension is gone.
+    #[wire(since = 3)]
+    pub bot: bool,
 }
 
 /// `@` and a member's name in a chat message's text, as the sender's
@@ -612,6 +643,100 @@ pub struct ChannelRead {
     /// The seq of the newest message the user has read there, as a `Read`
     /// or a message of theirs there told; 0 for none.
     pub read: u64,
+}
+
+/// What an extension may see and do, as a bit set. A server keeps only the
+/// bits it knows, so a later runner's new scopes never reach its checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Wire)]
+pub struct Scopes(pub u32);
+
+impl Scopes {
+    pub const NONE: Self = Self(0);
+    /// It shows in the online list, in a channel, and may move.
+    pub const PRESENCE: Self = Self(1);
+    /// It hears each chat message whose mentions name it.
+    pub const CHAT_MENTIONS: Self = Self(1 << 1);
+    /// It hears every chat message in every channel.
+    pub const CHAT_READ: Self = Self(1 << 2);
+    /// It may say chat messages in any channel.
+    pub const CHAT_WRITE: Self = Self(1 << 3);
+    /// Every scope this build knows.
+    pub const ALL: Self = Self(0b1111);
+
+    /// Without the bits this build does not know.
+    pub fn known(self) -> Self {
+        self & Self::ALL
+    }
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitAnd for Scopes {
+    type Output = Self;
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+impl std::ops::BitOr for Scopes {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// The scopes in `self` that are not in `other`.
+impl std::ops::Sub for Scopes {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+/// What an extension's program asks for each time it connects. The server
+/// grants at most `scopes`; `api` and `version` say which program it is.
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct Wants {
+    /// The plugin API the runner speaks to the program.
+    pub api: u16,
+    /// The program's own version; `valid_name` must hold.
+    pub version: String,
+    pub scopes: Scopes,
+}
+
+/// An extension as `Extensions` lists it to any member.
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct ExtensionInfo {
+    pub id: UserId,
+    /// The name it registered with, or the one an admin last approved. It
+    /// shows by this name and says by it.
+    pub name: String,
+    pub avatar: Option<Hash>,
+    pub version: String,
+    /// What its last link asked for.
+    pub wants: Scopes,
+    /// What admins granted it, within `decided`. Its link gets
+    /// `grant & wants`.
+    pub grant: Scopes,
+    /// What its link asked for when an admin last set the grant. An
+    /// extension an admin approved asks for new scopes while `wants` holds
+    /// one beyond `decided`; a scope the admin left out of the grant was
+    /// decided on, and asks for nothing.
+    pub decided: Scopes,
+    /// A disabled extension keeps its grant, and the server refuses its
+    /// links.
+    pub enabled: bool,
+    pub online: bool,
+    /// The admin who last set the grant; `None` until one does.
+    pub by: Option<UserId>,
+    /// When the grant was last set, or the extension registered, in
+    /// milliseconds since the Unix epoch.
+    pub at: u64,
+    /// The name its last link brought, when not `name`: it waits for an
+    /// admin's decision.
+    pub new_name: Option<String>,
 }
 
 /// A chat message and the channel it is in.
@@ -653,6 +778,18 @@ pub enum Open {
     /// it only while the same user has a session, and ends it with the
     /// session.
     Blobs,
+    /// An extension's link, which `ExtEvent` and `ExtAct` carry. Its key
+    /// is the extension's identity, which is never a member's. An unknown
+    /// key registers with a `link` still open; `valid_name` must hold for
+    /// `name`, or the server closes the link with `BadName`. The avatar
+    /// counts as a session's does.
+    #[wire(since = 3)]
+    Extension {
+        name: String,
+        avatar: Option<Hash>,
+        link: Option<Token>,
+        wants: Wants,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -846,6 +983,32 @@ pub enum ClientMsg {
     /// to close the link. A link that ends without it may come back, so
     /// the server keeps the user's share for them a while.
     Bye,
+    /// Asks for every extension, which any member may see; the answer is
+    /// `Extensions`.
+    #[wire(since = 3)]
+    Extensions,
+    /// Asks for a link that registers one extension, open for
+    /// `EXTENSION_LINK_TIME`; the answer is `ExtensionLink`. Admins only.
+    #[wire(since = 3)]
+    ExtensionLink,
+    /// Grants an extension `scopes` within what it asks for, and enables or
+    /// disables it. Admins only; the news is `Extensions`.
+    #[wire(since = 3)]
+    SetExtension {
+        id: UserId,
+        scopes: Scopes,
+        enabled: bool,
+        /// What the admin saw it ask for: its `wants`, which become
+        /// `decided` within what it asks for now.
+        wants: Scopes,
+        /// The name the admin saw it ask for: its `new_name`, or its
+        /// `name`. It takes that name if it still asks for it.
+        name: String,
+    },
+    /// Removes an extension and its grant: its key registers again only
+    /// with a new link. Admins only; the news is `Extensions`.
+    #[wire(since = 3)]
+    RemoveExtension(UserId),
     /// Tells everyone whether to reach this user. `note`, if any, must
     /// hold `valid_name`, or the server closes the link with `BadMessage`.
     /// It spends the renames' budget.
@@ -1027,6 +1190,19 @@ pub enum ServerMsg {
     /// message names stay pinned; the sender retries without re-uploading
     /// them, or marks the message failed. It holds the `Say`'s `say_id`.
     SayBusy(SayId),
+    /// The answer to `Extensions`, and to everyone whenever an extension
+    /// registers, changes, comes, goes or is removed; in no set order.
+    #[wire(since = 3)]
+    Extensions(Vec<ExtensionInfo>),
+    /// The answer to `ExtensionLink`. `expires` is in milliseconds since
+    /// the Unix epoch; `addr` is the server's public `--address` when
+    /// configured, as `Invite` gives it.
+    #[wire(since = 3)]
+    ExtensionLink {
+        token: Token,
+        expires: u64,
+        addr: Option<String>,
+    },
     /// To everyone, the user included, as a `SetAvailability` changed it.
     #[wire(since = 3)]
     Availability {
@@ -1045,7 +1221,7 @@ impl Chat {
     }
 }
 
-fn fits_at(msg: &ServerMsg, rev: u16) -> bool {
+fn fits_at<T: Wire>(msg: &T, rev: u16) -> bool {
     wire::to_vec(msg, rev).is_ok_and(|bytes| bytes.len() <= MAX_MESSAGE)
 }
 
@@ -1089,6 +1265,9 @@ impl ServerMsg {
         let users = |users: &[User]| users.iter().map(user).collect();
         let off = |users: &[User]| users.iter().any(|u| u.state.off);
         Some(match self {
+            ServerMsg::Extensions(_) | ServerMsg::ExtensionLink { .. } if rev < EXTENSIONS_REV => {
+                return None;
+            }
             ServerMsg::Availability { .. } if rev < 3 => return None,
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
@@ -1214,30 +1393,15 @@ impl ServerMsg {
         voice: VoiceSetup,
         rev: u16,
     ) -> Vec<ServerMsg> {
-        let size = |m: &ServerMsg| wire::to_vec(m, rev).map_or(usize::MAX, |b| b.len());
-        // What a list's length and `more` may add to the empty messages.
-        const SLACK: usize = 5 + 3;
         let empty = ServerMsg::Welcome {
             users: Vec::new(),
             server: server.clone(),
             voice: voice.clone(),
             more: 0,
         };
-        let mut room = MAX_MESSAGE.saturating_sub(size(&empty) + SLACK);
-        let online_room = MAX_MESSAGE - size(&ServerMsg::Online(Vec::new())) - SLACK;
-        let mut lists = vec![Vec::new()];
-        for user in users {
-            let need = wire::to_vec(&user, rev).map_or(usize::MAX, |b| b.len());
-            let last = lists.last().unwrap();
-            // The Welcome may hold no user; an `Online` holds one at least.
-            if need > room && (lists.len() == 1 || !last.is_empty()) {
-                lists.push(Vec::new());
-                room = online_room;
-            }
-            room = room.saturating_sub(need);
-            lists.last_mut().unwrap().push(user);
-        }
-        let mut lists = lists.into_iter();
+        let online = ServerMsg::Online(Vec::new());
+        let mut lists =
+            split_users(users, [&empty, &online].map(|m| size_at(m, rev)), rev).into_iter();
         let mut out = vec![ServerMsg::Welcome {
             users: lists.next().unwrap(),
             server,
@@ -1247,6 +1411,33 @@ impl ServerMsg {
         out.extend(lists.map(ServerMsg::Online));
         out
     }
+}
+
+fn size_at<T: Wire>(msg: &T, rev: u16) -> usize {
+    wire::to_vec(msg, rev).map_or(usize::MAX, |b| b.len())
+}
+
+/// `users` in order, in lists for a first message whose empty form takes
+/// `empty[0]` bytes at `rev` and the `Online` messages after it, whose
+/// empty form takes `empty[1]`: each holds as many as fit one message.
+/// The first may hold none; each later one holds one at least.
+pub(crate) fn split_users(users: Vec<User>, empty: [usize; 2], rev: u16) -> Vec<Vec<User>> {
+    // What a list's length and `more` may add to the empty messages.
+    const SLACK: usize = 5 + 3;
+    let mut room = MAX_MESSAGE.saturating_sub(empty[0] + SLACK);
+    let online_room = MAX_MESSAGE.saturating_sub(empty[1] + SLACK);
+    let mut lists = vec![Vec::new()];
+    for user in users {
+        let need = size_at(&user, rev);
+        let last = lists.last().unwrap();
+        if need > room && (lists.len() == 1 || !last.is_empty()) {
+            lists.push(Vec::new());
+            room = online_room;
+        }
+        room = room.saturating_sub(need);
+        lists.last_mut().unwrap().push(user);
+    }
+    lists
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
@@ -1342,6 +1533,9 @@ pub enum Denied {
     ChannelTaken,
     /// The user is not online.
     NotOnline,
+    /// The extension's grant lacks the scope the action needs.
+    #[wire(since = 3)]
+    NoScope,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Wire)]
@@ -1366,6 +1560,13 @@ pub enum CloseReason {
     Banned,
     /// An admin ended the session; the user is still a member.
     Kicked,
+    /// An admin disabled the extension; it keeps its grant.
+    #[wire(since = 3)]
+    Disabled,
+    /// The extension's key linked more than `EXTENSION_LOGINS` times in
+    /// one `EXTENSION_LOGIN_WINDOW`; it may try again later.
+    #[wire(since = 3)]
+    TooOften,
 }
 
 /// A name shows as one line of text. Some character in it is a visible
@@ -1623,6 +1824,7 @@ mod tests {
                 name: "a".repeat(crate::blob::MAX_FILE_NAME),
                 size: size as u32,
             }),
+            bot: true,
         }
     }
 
@@ -1821,6 +2023,7 @@ mod tests {
             admin: true,
             color: Color(Color::COUNT - 1),
             silenced: true,
+            bot: true,
             availability: Availability::Busy,
             note: Some(longest.clone()),
         };
@@ -1844,6 +2047,33 @@ mod tests {
         };
         let users: Vec<User> = (0..MAX_ONLINE as u32).map(user).collect();
         for channels in [1, MAX_CHANNELS, MAX_KEPT_CHANNELS] {
+            let msgs = crate::ExtEvent::welcome(
+                UserId([0xff; 32]),
+                Scopes(u32::MAX),
+                server(channels),
+                users.clone(),
+                WIRE_REV,
+            );
+            assert!(
+                msgs.iter().all(|m| fits_at(m, WIRE_REV)),
+                "{channels} channels"
+            );
+            assert!(msgs.len() <= WELCOME_PARTS);
+            let crate::ExtEvent::Welcome {
+                users: first, more, ..
+            } = &msgs[0]
+            else {
+                panic!("no Welcome first")
+            };
+            assert_eq!(usize::from(*more), msgs.len() - 1);
+            let mut all = first.clone();
+            for msg in &msgs[1..] {
+                let crate::ExtEvent::Online(more) = msg else {
+                    panic!("{msg:?}")
+                };
+                all.extend(more.iter().cloned());
+            }
+            assert_eq!(all, users, "{channels} channels, to an extension");
             for rev in MIN_PEER_REV..=WIRE_REV {
                 let msgs = ServerMsg::welcome(users.clone(), server(channels), voice.clone(), rev);
                 assert!(msgs.iter().all(|m| fits_at(m, rev)), "{channels} channels");
@@ -1925,6 +2155,52 @@ mod tests {
         };
         let members = ServerMsg::Members(vec![member; MAX_MEMBERS]);
         assert!(fits(&members));
+    }
+
+    #[test]
+    fn a_full_extension_list_fits_one_message() {
+        let longest = "\u{1F600}".repeat(MAX_NAME_CHARS);
+        let extension = ExtensionInfo {
+            id: UserId([0xff; 32]),
+            name: longest.clone(),
+            avatar: Some(Hash([0xff; 32])),
+            version: longest,
+            wants: Scopes(u32::MAX),
+            grant: Scopes(u32::MAX),
+            decided: Scopes(u32::MAX),
+            enabled: true,
+            online: true,
+            by: Some(UserId([0xff; 32])),
+            at: u64::MAX,
+            new_name: Some("\u{1F600}".repeat(MAX_NAME_CHARS)),
+        };
+        let list = ServerMsg::Extensions(vec![extension; MAX_EXTENSIONS]);
+        assert!(fits_at(&list, EXTENSIONS_REV));
+    }
+
+    /// A revision-2 session never hears of extensions: the messages would
+    /// not encode for it, and it would drop its link.
+    #[test]
+    fn an_older_session_reads_no_extension_messages() {
+        let link = ServerMsg::ExtensionLink {
+            token: Token([1; 16]),
+            expires: 1,
+            addr: None,
+        };
+        for msg in [ServerMsg::Extensions(Vec::new()), link] {
+            assert!(msg.readable_at(EXTENSIONS_REV - 1).is_none());
+            assert!(msg.readable_at(EXTENSIONS_REV).is_some());
+        }
+    }
+
+    #[test]
+    fn scopes_keep_only_the_bits_this_build_knows() {
+        let all = Scopes::PRESENCE | Scopes::CHAT_MENTIONS | Scopes::CHAT_READ | Scopes::CHAT_WRITE;
+        assert_eq!(all, Scopes::ALL);
+        assert_eq!(Scopes(u32::MAX).known(), Scopes::ALL);
+        assert!(Scopes::ALL.contains(Scopes::CHAT_READ));
+        assert!(!Scopes::PRESENCE.contains(Scopes::ALL));
+        assert!(Scopes::PRESENCE.contains(Scopes::NONE));
     }
 
     #[test]
