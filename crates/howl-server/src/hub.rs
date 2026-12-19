@@ -2047,6 +2047,34 @@ mod tests {
         assert_eq!(hub.online[&first.id].place.state, VoiceState::default());
     }
 
+    /// A chat reaches no one, its author included, before the disk keeps
+    /// it: a crash in between would lose a message others saw, and the
+    /// restart would give its seq to another. This hub's disk keeps nothing.
+    #[test]
+    fn a_chat_reaches_no_one_before_the_disk_keeps_it() {
+        let (mut hub, _voice) = hub();
+        let mut reader = join(&mut hub, [1; 32], 1, 64);
+        let mut author = join(&mut hub, [2; 32], 2, 64);
+        reader.received();
+        author.received();
+        let say = Act::Msg(ClientMsg::Say {
+            channel: None,
+            say_id: SayId::generate(),
+            text: "unsaved".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+        });
+        hub.act(author.id, 2, say);
+        hub.settle();
+        let heard = |got: Vec<ServerMsg>| got.iter().any(|m| matches!(m, ServerMsg::Chat { .. }));
+        assert!(!heard(reader.received()), "a reader heard an unsaved chat");
+        assert!(
+            !heard(author.received()),
+            "the author heard an unsaved chat"
+        );
+    }
+
     #[test]
     fn the_relay_learns_every_voice_session_and_forgets_dropped_ones() {
         let (mut hub, mut voice) = hub();
