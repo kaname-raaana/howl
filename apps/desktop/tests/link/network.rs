@@ -112,15 +112,21 @@ fn the_signal_says_the_link_and_opens_its_panel() {
         signal(a).is_some_and(|n| n.name == "网络详情，正在重连")
     });
 
-    // Back on a slow path: poor, and the panel says 较差 and the drop.
+    // Back on a slow path: one slow ping is no poor link, the second in
+    // a row is, and the panel says 较差 and the drop.
     path.delay(Duration::from_millis(250));
     path.mend();
-    until(&mut app, "a poor link", |a| {
+    until(&mut app, "a slow ping", |a| {
         latency(a).is_some_and(|ms| ms > 150)
     });
     app.press("id:signal").unwrap();
     app.wait_id("id:network");
-    assert!(shows(&app, "id:network-grade >> text:较差"));
+    assert!(shows(&app, "id:network-grade >> text:良好"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !shows(&app, "id:network-grade >> text:较差") {
+        assert!(std::time::Instant::now() < deadline, "no second slow ping");
+        app.wait(Duration::from_millis(50)).unwrap();
+    }
     assert!(named(&app, "重连，1次").is_some());
 }
 

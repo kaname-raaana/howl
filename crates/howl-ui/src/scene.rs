@@ -832,9 +832,10 @@ pub fn poor_latency(ms: u32) -> bool {
     ms > GOOD_LATENCY_MS
 }
 
-/// Whether a link is too poor for good voice: its round trip too slow,
-/// or its loss, where known, too high. The dock's signal and the panel's
-/// grade follow it; the chart inks each half by its own line.
+/// Whether a ping finds the link too poor for good voice: its round trip
+/// too slow, or its loss, where known, too high. The dock's signal and the
+/// panel's grade follow it, at two pings in a row; the chart inks each
+/// half by its own line.
 pub fn poor(rtt_ms: u32, loss: Option<Loss>) -> bool {
     poor_latency(rtt_ms) || loss.is_some_and(Loss::poor)
 }
@@ -869,8 +870,8 @@ impl Loss {
 pub enum Signal {
     /// Online, before the first latency sample.
     Measuring,
-    /// The last ping's round trip, graded with the loss since the ping
-    /// before by `poor`.
+    /// The last ping's round trip: poor once two pings in a row were
+    /// poor by `poor`, each with the loss since the ping before.
     Good(u32),
     Poor(u32),
     /// The first connection is on its way.
@@ -887,19 +888,28 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()) {
-                Some(&LinkMark::Pong {
-                    rtt_ms, due, lost, ..
-                }) => {
-                    let (ms, loss) = (rtt_ms.into(), Loss::of(lost.into(), due.into()));
-                    if poor(ms, loss) {
-                        Signal::Poor(ms)
-                    } else {
-                        Signal::Good(ms)
+            Status::Online => {
+                // Each ping's round trip and whether it was poor. One poor
+                // ping is no poor link: the grade turns poor at the second
+                // in a row, and good at the first good one. A ping after
+                // a drop stands alone.
+                let graded = |m: &LinkMark| match *m {
+                    LinkMark::Pong {
+                        rtt_ms, due, lost, ..
+                    } => {
+                        let ms = rtt_ms.into();
+                        Some((ms, poor(ms, Loss::of(lost.into(), due.into()))))
                     }
+                    LinkMark::Dropped { .. } => None,
+                };
+                let link = server.room.as_ref().map_or(&[][..], |r| &r.link[..]);
+                let mut back = link.iter().rev().map(graded);
+                match (back.next().flatten(), back.next().flatten()) {
+                    (Some((ms, true)), Some((_, true))) => Signal::Poor(ms),
+                    (Some((ms, _)), _) => Signal::Good(ms),
+                    (None, _) => Signal::Measuring,
                 }
-                _ => Signal::Measuring,
-            },
+            }
             Status::Connecting { attempt: 0 } => Signal::Connecting,
             Status::Connecting { .. } | Status::Retrying { .. } => Signal::Reconnecting,
             Status::Refused(why) => Signal::Refused(*why),
@@ -2003,8 +2013,6 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "延迟 32 ms");
         pinged(&mut s, Some(150));
         assert_eq!(Signal::of(&s), Signal::Good(150));
-        pinged(&mut s, Some(151));
-        assert_eq!(Signal::of(&s), Signal::Poor(151));
         pinged(&mut s, None);
         assert_eq!(
             Signal::of(&s),
@@ -2012,7 +2020,8 @@ mod tests {
             "back before its first ping"
         );
         // Loss over 5 % since the ping before is poor too, with the
-        // latency for the label; a few datagrams tell no loss.
+        // latency for the label; a few datagrams tell no loss. Each case
+        // is two pings in a row.
         let heard = |s: &mut Server, due: u32, lost: u32| {
             let mark = howl_client::LinkMark::Pong {
                 at_ms: 1,
@@ -2020,7 +2029,7 @@ mod tests {
                 due,
                 lost,
             };
-            s.room.as_mut().unwrap().link = [mark].into();
+            s.room.as_mut().unwrap().link = [mark, mark].into();
         };
         heard(&mut s, 500, 116);
         assert_eq!(Signal::of(&s), Signal::Poor(33));
@@ -2053,6 +2062,41 @@ mod tests {
         let bars = [Signal::Measuring, Signal::Good(5), Signal::Poor(300)].map(Signal::bars);
         assert_eq!(bars, [3, 3, 2]);
         assert_eq!(Signal::Reconnecting.bars(), 0);
+    }
+
+    /// One poor ping is no poor link: the grade turns poor at the second
+    /// poor ping in a row and good again at the first good one. A ping
+    /// after a drop stands alone, as the first does.
+    #[test]
+    fn the_link_turns_poor_at_two_poor_pings_in_a_row() {
+        use howl_client::LinkMark;
+        let mut s = server(Status::Online, Some(room(1, vec![member(1, 1)])));
+        let pong = |rtt_ms| LinkMark::Pong {
+            at_ms: 1,
+            rtt_ms,
+            due: 0,
+            lost: 0,
+        };
+        let (poor, good, drop) = (pong(200), pong(30), LinkMark::Dropped { at_ms: 1 });
+        let cases = [
+            (vec![poor], Signal::Good(200), "the first alone"),
+            (
+                vec![poor, good, poor],
+                Signal::Good(200),
+                "poor, good, poor",
+            ),
+            (vec![poor, poor], Signal::Poor(200), "poor, poor"),
+            (vec![poor, poor, good], Signal::Good(30), "poor, poor, good"),
+            (
+                vec![poor, drop, poor],
+                Signal::Good(200),
+                "the first after a drop",
+            ),
+        ];
+        for (marks, signal, case) in cases {
+            s.room.as_mut().unwrap().link = marks.into();
+            assert_eq!(Signal::of(&s), signal, "{case}");
+        }
     }
 
     #[test]
