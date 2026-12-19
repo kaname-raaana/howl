@@ -1265,6 +1265,7 @@ version = "0.1.4"
 dependencies = [
  "block2",
  "howl-client",
+ "howl-proto",
  "howl-server",
  "howl-ui",
  "image",

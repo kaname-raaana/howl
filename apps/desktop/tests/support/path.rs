@@ -19,8 +19,9 @@ struct Bends {
     delay_ms: AtomicU64,
     /// One in this many datagrams to the app is lost; none at 0.
     lose_one_in: AtomicU64,
-    /// The server's datagrams to the app so far, and of them the lost,
-    /// the cut ones included.
+    /// The server's voice datagrams to the app so far, and of them the
+    /// lost, the cut ones included. Probe answers pass uncounted: the
+    /// client counts only voice.
     passed: AtomicU64,
     lost: AtomicU64,
     cut: AtomicBool,
@@ -98,7 +99,8 @@ impl Path {
         self.bends.cut.store(false, Ordering::SeqCst);
     }
 
-    /// The server's datagrams to the app so far, and of them the lost.
+    /// The server's voice datagrams to the app so far, and of them the
+    /// lost.
     pub fn counts(&self) -> (u64, u64) {
         let b = &self.bends;
         (
@@ -167,13 +169,20 @@ async fn datagrams(app_side: UdpSocket, server: SocketAddr, bends: Arc<Bends>) {
     }
 }
 
-/// The server's datagrams to the app's socket `to`, less those lost.
+/// The server's datagrams to the app's socket `to`, less the voice lost
+/// and all while cut.
 async fn back(up: Arc<UdpSocket>, app_side: Arc<UdpSocket>, to: SocketAddr, bends: Arc<Bends>) {
     let mut buf = vec![0; 2048];
     loop {
         let Ok(n) = up.recv(&mut buf).await else {
             continue;
         };
+        if howl_proto::probe::parse_answer(&buf[..n]).is_some() {
+            if !bends.cut.load(Ordering::SeqCst) {
+                let _ = app_side.send_to(&buf[..n], to).await;
+            }
+            continue;
+        }
         let passed = bends.passed.fetch_add(1, Ordering::SeqCst) + 1;
         let one_in = bends.lose_one_in.load(Ordering::SeqCst);
         if (one_in > 0 && passed.is_multiple_of(one_in)) || bends.cut.load(Ordering::SeqCst) {
