@@ -8,7 +8,8 @@
 //! AppKit runs one app per process, so each flow runs in a process of its
 //! own: the first launch, a call, the settings window's pages, the
 //! network, an admin dragging a person onto another channel with the
-//! mouse, then voice and status (`HOWL_APPKIT_FLOW` runs one).
+//! mouse, voice and status, then the server's extensions
+//! (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat, watch, on-top (the share's own window, 总在最前
 //! pressed), live (我的直播 open), notice, audio, inbox, away
@@ -19,7 +20,12 @@
 //! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots), status-menu (the
 //! dock's menu, with the screen whole), status-tooltip (a status text on
 //! hover), voice-off (离开语音) and voice-off-view (another channel's chat
-//! out of voice). The
+//! out of voice). The extensions flow saves ext-bot (Dice's 机器人 tag in
+//! the tree and the chat), then the server settings: ext-list (扩展, Echo
+//! waiting over Dice approved), ext-page (Echo's page, waiting),
+//! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
+//! ext-members (成员's extensions), then ext-remove (移除扩展's
+//! question). The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (two more poor
@@ -44,7 +50,15 @@ fn main() -> std::process::ExitCode {
         return macos::run(&flow);
     }
     let mut failed = false;
-    for flow in ["first", "call", "settings", "network", "drag", "presence"] {
+    for flow in [
+        "first",
+        "call",
+        "settings",
+        "network",
+        "drag",
+        "presence",
+        "extensions",
+    ] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
             .status()
@@ -73,11 +87,14 @@ mod macos {
     use nsh_platform_macos::objc2::{MainThreadMarker, Message};
     use nsh_platform_macos::objc2_app_kit::NSObjectNSAccessibility;
     use nsh_platform_macos::objc2_app_kit::{
-        NSAccessibility, NSAccessibilityElement, NSApplication, NSCell, NSEvent,
+        NSAccessibility, NSAccessibilityElement, NSApplication, NSButton, NSCell, NSEvent,
         NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow,
     };
     use nsh_platform_macos::objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
+
+    use howl_client::Scopes;
+    use howl_client::harness::Extension;
 
     use crate::support::path::Path;
     use crate::support::video::FakeVideo;
@@ -142,10 +159,9 @@ mod macos {
             .find(|w| w.isVisible() && w.title().to_string() == title)
     }
 
-    /// Every element under the window and its popovers, in the order
-    /// AppKit lists them; objects that are no element are walked through,
-    /// as VoiceOver does.
-    fn tree() -> Vec<Element> {
+    /// Every element under `windows`, in the order AppKit lists them;
+    /// objects that are no element are walked through, as VoiceOver does.
+    fn elements(windows: Vec<Retained<NSWindow>>) -> Vec<Element> {
         fn visit<T: NSAccessibility + Message>(e: &T, depth: usize, out: &mut Vec<Element>) {
             let element = e.isAccessibilityElement();
             if element {
@@ -178,14 +194,18 @@ mod macos {
                 }
             }
         }
-        let mtm = MainThreadMarker::new().expect("main thread");
         let mut out = Vec::new();
         // The app mounts before AppKit shows the window: until then the
         // tree is empty, and `until` waits.
-        for w in panes(mtm) {
+        for w in windows {
             visit(&*w.contentView().expect("content"), 0, &mut out);
         }
         out
+    }
+
+    /// The elements of the main window and its popovers.
+    fn tree() -> Vec<Element> {
+        elements(panes(MainThreadMarker::new().expect("main thread")))
     }
 
     /// The first view under `view` whose identifier or label is `id`.
@@ -244,6 +264,12 @@ mod macos {
         let Some(view) = find(&root, id) else {
             return false;
         };
+        click_on(w, &view);
+        true
+    }
+
+    /// Clicks the middle of `view`, in window `w`, as [`click`] does.
+    fn click_on(w: &NSWindow, view: &NSView) {
         let f = view.convertRect_toView(view.bounds(), None);
         let at = NSPoint::new(
             f.origin.x + f.size.width / 2.0,
@@ -264,7 +290,6 @@ mod macos {
             .expect("a mouse event");
             w.sendEvent(&event);
         }
-        true
     }
 
     /// The watched share's own window, once AppKit shows it.
@@ -394,14 +419,24 @@ mod macos {
 
     /// Reads the tree until `done` holds, for up to ten seconds.
     async fn until(what: &str, done: impl Fn(&[Element]) -> bool) -> Vec<Element> {
+        until_in(tree, what, done).await
+    }
+
+    /// Reads the tree `read` gives until `done` holds, for up to ten
+    /// seconds.
+    async fn until_in(
+        read: fn() -> Vec<Element>,
+        what: &str,
+        done: impl Fn(&[Element]) -> bool,
+    ) -> Vec<Element> {
         for _ in 0..100 {
-            let t = on_main(tree).await;
+            let t = on_main(read).await;
             if done(&t) {
                 return t;
             }
             timer(Duration::from_millis(100)).await;
         }
-        let t = on_main(tree).await;
+        let t = on_main(read).await;
         panic!("{what} never happened; the tree:\n{}", dump(&t));
     }
 
@@ -1153,6 +1188,317 @@ mod macos {
         std::process::exit(0);
     }
 
+    /// The server's extensions as an admin sees them: Dice's 机器人 tag
+    /// in the tree and on its message, then the server settings, opened
+    /// from the server's menu as a mouse and keyboard do, with 扩展 and an
+    /// extension's page in each of its states, and 成员's extensions.
+    #[component]
+    fn Extensions() -> impl IntoElement {
+        spawn(extensions_check());
+        app()
+    }
+
+    async fn extensions_check() {
+        until("Dice in the tree", |t| {
+            has(t, "AXButton", "离开语音") && t.iter().any(|e| e.label == "Dice，机器人")
+        })
+        .await;
+        // The first launch's guide dims the window: it goes first.
+        if on_main(|| press("跳过引导")).await {
+            until("the guide gone", |t| !has(t, "AXButton", "跳过引导")).await;
+        }
+        assert!(
+            on_main(|| press("chat-toggle")).await,
+            "AXPress on 显示聊天"
+        );
+        until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
+        dice(|d| d.say(crate::support::id_of(0), "掷出 4"));
+        until("Dice's message with its tag", |t| {
+            t.iter()
+                .any(|e| e.label.starts_with("Dice 机器人 ") && e.label.ends_with("：掷出 4"))
+        })
+        .await;
+        shot("ext-bot").await;
+
+        open_server_settings().await;
+        press_setting("扩展").await;
+        let rows = |t: &[Element]| {
+            let at = |p: &str| t.iter().position(|e| e.label.starts_with(p));
+            (
+                at("Echo，机器人，v1.0 · 待批准 · 在线"),
+                at("Dice，机器人，v1.0 · "),
+            )
+        };
+        until_in(settings_tree, "Dice and Echo on 扩展", |t| {
+            matches!(rows(t), (Some(_), Some(_)))
+        })
+        .await;
+        // 批准 on Dice's page: Dice then runs on the grant an admin set.
+        press_setting("Dice，机器人，").await;
+        until_in(settings_tree, "Dice's page", |t| has(t, "AXButton", "批准")).await;
+        press_setting("批准").await;
+        until_in(settings_tree, "Dice approved", |t| {
+            has(t, "AXButton", "停用") && head(t).contains("已启用")
+        })
+        .await;
+        press_setting("返回").await;
+        // The one waiting for an admin first.
+        until_in(settings_tree, "Echo waiting over Dice approved", |t| {
+            let dice = t
+                .iter()
+                .position(|e| e.label == "Dice，机器人，v1.0 · 已启用 · 在线");
+            matches!((rows(t).0, dice), (Some(e), Some(d)) if e < d)
+        })
+        .await;
+        settings_shot("ext-list").await;
+
+        // Echo's page: a switch for each scope it asks for, at what it
+        // asks, and 批准.
+        press_setting("Echo，机器人，").await;
+        until_in(settings_tree, "Echo's page", |t| {
+            has(t, "AXButton", "批准")
+                && has(t, "AXButton", "移除扩展")
+                && ["出现在频道", "读取提到它的消息", "发消息"]
+                    .iter()
+                    .all(|s| t.iter().any(|e| e.label == *s && e.value == "1"))
+        })
+        .await;
+        settings_shot("ext-page").await;
+        press_setting("返回").await;
+
+        press_setting("Dice，机器人，").await;
+        until_in(settings_tree, "Dice's page, active", |t| {
+            has(t, "AXButton", "停用") && has(t, "AXButton", "移除扩展")
+        })
+        .await;
+        settings_shot("ext-page-active").await;
+        press_setting("停用").await;
+        until_in(settings_tree, "Dice disabled", |t| {
+            has(t, "AXButton", "启用") && head(t).contains("已停用 · 离线")
+        })
+        .await;
+        settings_shot("ext-page-disabled").await;
+        press_setting("启用").await;
+        until_in(settings_tree, "Dice enabled", |t| {
+            has(t, "AXButton", "停用") && head(t).contains("已启用 · 离线")
+        })
+        .await;
+        // Its program comes back and asks to read every message too.
+        reopen_dice(Scopes(DICE_ASKS.0 | Scopes::CHAT_READ.0));
+        until_in(settings_tree, "Dice asks for more", |t| {
+            head(t).contains("请求新权限 · 在线") && t.iter().any(|e| e.label == "读取所有消息")
+        })
+        .await;
+        settings_shot("ext-wants-more").await;
+        press_setting("返回").await;
+
+        // 成员: the members, then the extensions apart.
+        press_setting("成员").await;
+        until_in(settings_tree, "the extensions on 成员", |t| {
+            let at = |p: &str| t.iter().position(|e| e.label.starts_with(p));
+            matches!(
+                (at("林舟（你）"), at("Echo，机器人，"), at("Dice，机器人，")),
+                (Some(me), Some(_), Some(d)) if me < d
+            )
+        })
+        .await;
+        settings_shot("ext-members").await;
+
+        // 移除扩展 on Echo's page, opened from 成员, asks first; then 成员
+        // lists Dice alone.
+        press_setting("Echo，机器人，").await;
+        until_in(settings_tree, "Echo's page", |t| {
+            head(t).starts_with("Echo，")
+        })
+        .await;
+        press_setting("移除扩展").await;
+        for _ in 0..100 {
+            if on_main(|| sheet_button("移除扩展").is_some()).await {
+                break;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        settings_shot("ext-remove").await;
+        // The alert's own button answers no AXPress: a click, as a mouse.
+        let clicked = on_main(|| sheet_button("移除扩展").map(|(w, b)| click_on(&w, &b)));
+        assert!(
+            clicked.await.is_some(),
+            "a click on the question's 移除扩展"
+        );
+        until_in(settings_tree, "Echo removed", |t| {
+            !t.iter().any(|e| e.label.starts_with("Echo，"))
+                && t.iter().any(|e| e.label.starts_with("Dice，机器人，"))
+        })
+        .await;
+        println!("ok");
+        std::process::exit(0);
+    }
+
+    /// What Dice's program asks for as the flow starts.
+    const DICE_ASKS: Scopes = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_WRITE.0);
+
+    /// Dice's program, its key and its server.
+    struct Dice {
+        addr: std::net::SocketAddr,
+        server: howl_client::ServerKey,
+        me: howl_server::Keypair,
+        link: Option<Extension>,
+    }
+
+    static DICE: Mutex<Option<Dice>> = Mutex::new(None);
+
+    fn dice(f: impl FnOnce(&Extension)) {
+        let held = DICE.lock().unwrap();
+        f(held.as_ref().and_then(|d| d.link.as_ref()).expect("Dice"));
+    }
+
+    /// Opens Dice's link again, its program asking for `scopes`.
+    fn reopen_dice(scopes: Scopes) {
+        let mut held = DICE.lock().unwrap();
+        let d = held.as_mut().expect("Dice");
+        let me = d.me.clone();
+        d.link = Some(Extension::open(d.addr, d.server, me, None, "Dice", scopes));
+    }
+
+    fn server_settings(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+        titled(mtm, howl_ui::strings::SERVER_SETTINGS_TITLE.get())
+    }
+
+    fn settings_tree() -> Vec<Element> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        elements(server_settings(mtm).into_iter().collect())
+    }
+
+    async fn settings_shot(state: &str) {
+        shot_of(server_settings, state).await;
+    }
+
+    /// What the open extension page's head says.
+    fn head(t: &[Element]) -> String {
+        (t.iter().find(|e| e.id == "extension-head"))
+            .map(|e| e.label.clone())
+            .unwrap_or_default()
+    }
+
+    /// The first view under `view` whose label starts with `label`.
+    fn find_starting(view: &NSView, label: &str) -> Option<Retained<NSView>> {
+        let starts = view
+            .accessibilityLabel()
+            .is_some_and(|l| l.to_string().starts_with(label));
+        if starts {
+            return Some(view.retain());
+        }
+        view.subviews()
+            .iter()
+            .find_map(|c| find_starting(&c, label))
+    }
+
+    /// Presses, through `AXPress`, the first view in the server settings
+    /// whose label starts with `label`, once it shows.
+    async fn press_setting(label: &'static str) {
+        let pressed = || {
+            on_main(move || {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                let w = server_settings(mtm)?;
+                let view = find_starting(&*w.contentView()?, label)?;
+                Some(view.accessibilityPerformPress())
+            })
+        };
+        for _ in 0..100 {
+            if let Some(done) = pressed().await {
+                assert!(done, "AXPress on {label}");
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("{label} never showed in the server settings");
+    }
+
+    /// Opens 服务器设置… from the server's menu: a click on the server's
+    /// name opens it, then the keyboard picks the third item, under
+    /// 复制管理员邀请链接 and 邀请链接…, as an admin's menu lists them.
+    async fn open_server_settings() {
+        on_main(|| {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            NSApplication::sharedApplication(mtm).activate();
+        })
+        .await;
+        assert!(on_main(|| click("server")).await, "a click on the server");
+        for _ in 0..100 {
+            if menu_shown() {
+                break;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        assert!(menu_shown(), "the server's menu");
+        // ↓ three times, then Return.
+        for code in [125, 125, 125, 36] {
+            key_press(code);
+        }
+        for _ in 0..100 {
+            if on_main(|| server_settings(MainThreadMarker::new().unwrap()).is_some()).await {
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("the server settings never showed");
+    }
+
+    /// The button titled `title` on a sheet over one of the app's
+    /// windows, with the sheet.
+    fn sheet_button(title: &str) -> Option<(Retained<NSWindow>, Retained<NSButton>)> {
+        fn under(view: &NSView, title: &str) -> Option<Retained<NSButton>> {
+            if let Some(b) = view.downcast_ref::<NSButton>()
+                && b.title().to_string() == title
+            {
+                return Some(b.retain());
+            }
+            view.subviews().iter().find_map(|c| under(&c, title))
+        }
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let sheet = windows.iter().find_map(|w| w.attachedSheet())?;
+        let button = under(&*sheet.contentView()?, title)?;
+        Some((sheet, button))
+    }
+
+    /// Whether a menu of this process shows: a window at
+    /// `kCGPopUpMenuWindowLevel`, as the window server lists it. The
+    /// window server, not AppKit, answers, as an open menu holds the main
+    /// thread.
+    fn menu_shown() -> bool {
+        const SCRIPT: &str = r"
+import ctypes, sys
+cg = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+cf = ctypes.cdll.LoadLibrary('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+P = ctypes.c_void_p
+cg.CGWindowListCopyWindowInfo.restype = P
+cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+for f, r, a in [
+    ('CFArrayGetCount', ctypes.c_long, [P]),
+    ('CFArrayGetValueAtIndex', P, [P, ctypes.c_long]),
+    ('CFStringCreateWithCString', P, [P, ctypes.c_char_p, ctypes.c_uint32]),
+    ('CFDictionaryGetValue', P, [P, P]),
+    ('CFNumberGetValue', ctypes.c_bool, [P, ctypes.c_int, P]),
+]:
+    g = getattr(cf, f)
+    g.restype, g.argtypes = r, a
+key = lambda s: cf.CFStringCreateWithCString(None, s, 0x08000100)
+PID, LAYER = key(b'kCGWindowOwnerPID'), key(b'kCGWindowLayer')
+def number(d, k):
+    v = ctypes.c_int64()
+    cf.CFNumberGetValue(cf.CFDictionaryGetValue(d, k), 4, ctypes.byref(v))
+    return v.value
+listed = cg.CGWindowListCopyWindowInfo(1, 0)
+shown = (cf.CFArrayGetValueAtIndex(listed, i) for i in range(cf.CFArrayGetCount(listed)))
+sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101 for d in shown) else 1)
+";
+        std::process::Command::new("python3")
+            .args(["-I", "-c", SCRIPT, &std::process::id().to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
     /// Posts a key's press and release, as a keyboard does, through
     /// Python's ctypes, as `hover` does.
     fn key_press(code: u16) {
@@ -1273,6 +1619,31 @@ mod macos {
                 check_updates: false,
             });
             return run_app(AppSource::Rust(Root::of::<First>()), options);
+        }
+        if flow == "extensions" {
+            // Dice, which the server's operator granted a place in a
+            // channel and messages, waits in 大厅; Echo, registered with
+            // a link, waits for an admin. This user is the admin.
+            let me = howl_server::Keypair::generate();
+            let granted = (*me.public(), "Dice", DICE_ASKS);
+            let (addr, server, admin, _, links) =
+                crate::support::members_only_server_linking(0, Some(granted), 1);
+            let echo = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
+            let link = links.into_iter().next();
+            let keys = howl_server::Keypair::generate();
+            std::mem::forget(Extension::open(addr, server, keys, link, "Echo", echo));
+            *DICE.lock().unwrap() = Some(Dice {
+                addr,
+                server,
+                me,
+                link: None,
+            });
+            reopen_dice(DICE_ASKS);
+            let mut config = crate::support::config(dir, addr, server, Some(admin));
+            config.media = Some(Box::new(crate::support::drive::Silent::default()));
+            config.video = Some(Arc::new(FakeVideo::default()));
+            configure(config);
+            return run_app(AppSource::Rust(Root::of::<Extensions>()), options);
         }
         if flow == "drag" {
             // This user is the admin; Bob, a member, waits in 大厅.
