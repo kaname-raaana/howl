@@ -337,9 +337,9 @@ struct Hub {
 struct Unsaved {
     channel: ChannelId,
     chat: Chat,
-    /// For an extension's: the `re` of the newest `Say` of it, which hears
-    /// its `Done`.
-    re: Option<u32>,
+    /// For an extension's: the link and `re` of the newest `Say` of it,
+    /// which hears its answer.
+    re: Option<(u64, u32)>,
 }
 
 struct Parked {
@@ -382,8 +382,7 @@ pub async fn run(
             found = async { (&mut hub.parked.front_mut().unwrap().found).await },
                 if !hub.parked.is_empty() =>
             {
-                let parked = hub.parked.pop_front().unwrap();
-                hub.unpark(parked, found.unwrap_or_default());
+                hub.unpark(found.unwrap_or_default());
             }
         }
         hub.settle();
@@ -466,10 +465,14 @@ impl Hub {
         });
     }
 
-    /// Lets in a login the disk has `found` the mentions of, oldest first,
-    /// as of when it was parked.
-    fn unpark(&mut self, parked: Parked, found: Vec<Posted>) {
-        let Parked { login, said, .. } = parked;
+    /// Lets in the first login parked, whose mentions the disk has
+    /// `found`, oldest first, as of when it was parked.
+    fn unpark(&mut self, found: Vec<Posted>) {
+        // The disk answers once `saved` covers what it found. So the login
+        // hears of no message the hub has not posted, and those posted now
+        // reach it as `said`.
+        self.release();
+        let Parked { login, said, .. } = self.parked.pop_front().unwrap();
         let id = login.id;
         let unread =
             |p: &Posted| self.book.info.channel(p.channel).is_some() && !self.reads.has_read(id, p);
@@ -481,6 +484,9 @@ impl Hub {
             return self.park(login);
         }
         mentions.extend(said.into_iter().filter(unread));
+        // One posted before the disk read is in both.
+        mentions.sort_by_key(|p| p.chat.seq);
+        mentions.dedup_by_key(|p| p.chat.seq);
         mentions.drain(..mentions.len().saturating_sub(KEPT_MENTIONS));
         self.join(login, mentions);
     }
@@ -625,7 +631,7 @@ impl Hub {
         };
         let (place, rev) = (s.place, s.rev);
         let msg = match act {
-            Act::Ext(act) => return self.ext_act(id, act),
+            Act::Ext(act) => return self.ext_act(id, conn, act),
             Act::Candidates(candidates) => {
                 s.candidates.clone_from(&candidates);
                 let news = (self.shares.lanes_of(id).into_iter())
@@ -1364,7 +1370,10 @@ impl Hub {
     fn hold(&mut self, id: UserId, kept: u64, held: Held) {
         if let Some(s) = self.online.get_mut(&id) {
             s.held.push_back((kept, held));
-            self.release();
+            // Of this session alone: a caller may not have told everyone
+            // of it yet.
+            let book = self.saved.borrow().book;
+            self.give_held(id, book);
         }
     }
 
@@ -1379,7 +1388,9 @@ impl Hub {
                 // As for a `Say` refused while the disk is behind: the
                 // author may say it again, under a new seq.
                 match re {
-                    Some(re) => self.tell(chat.from, ExtEvent::Done { re, seq: None }),
+                    Some((conn, re)) => {
+                        self.answer(chat.from, conn, ExtEvent::Done { re, seq: None });
+                    }
                     None => self.send(To::User(chat.from), ServerMsg::SayBusy(chat.say_id)),
                 }
             }
@@ -1387,18 +1398,28 @@ impl Hub {
         while let Some(unsaved) = self.unsaved.pop_front_if(|u| u.chat.seq <= saved.chat) {
             self.publish(unsaved);
         }
+        let ids: Vec<UserId> = self.online.keys().copied().collect();
+        for id in ids {
+            self.give_held(id, saved.book);
+        }
+    }
+
+    /// Gives the session of `id`, in order, what it holds for a book the
+    /// disk holds once it reaches `book`.
+    fn give_held(&mut self, id: UserId, book: u64) {
+        let Some(s) = self.online.get_mut(&id) else {
+            return;
+        };
         let mut answers = Vec::new();
-        for (id, s) in &mut self.online {
-            while let Some((_, held)) = s.held.pop_front_if(|(kept, _)| *kept <= saved.book) {
-                match held {
-                    Held::Welcome(saved) => {
-                        let _ = saved.send(());
-                    }
-                    Held::Answer(msg) => answers.push((*id, *msg)),
+        while let Some((_, held)) = s.held.pop_front_if(|(kept, _)| *kept <= book) {
+            match held {
+                Held::Welcome(saved) => {
+                    let _ = saved.send(());
                 }
+                Held::Answer(msg) => answers.push(*msg),
             }
         }
-        for (id, msg) in answers {
+        for msg in answers {
             self.send(To::User(id), msg);
         }
     }
@@ -1414,7 +1435,7 @@ impl Hub {
 
     /// Queues `chat`, which takes the next seq, for the disk, unless
     /// `WRITES` wait already. It reaches everyone once the disk keeps it.
-    fn say(&mut self, channel: ChannelId, chat: Chat, re: Option<u32>) -> bool {
+    fn say(&mut self, channel: ChannelId, chat: Chat, re: Option<(u64, u32)>) -> bool {
         if self.unsaved.len() >= WRITES {
             eprintln!("a chat message was not saved: the database is behind");
             return false;
@@ -1438,9 +1459,9 @@ impl Hub {
         // channel the server lacks.
         if self.book.info.channel(channel).is_none() {
             return match re {
-                Some(re) => {
+                Some((conn, re)) => {
                     let why = Denied::NoChannel;
-                    self.tell(chat.from, ExtEvent::Denied { re, why });
+                    self.answer(chat.from, conn, ExtEvent::Denied { re, why });
                 }
                 None => self.send(To::User(chat.from), ServerMsg::NotSaid(chat.say_id)),
             };
@@ -1468,7 +1489,7 @@ impl Hub {
         let Posted { channel, chat } = posted;
         let (from, say_id, seq) = (chat.from, chat.say_id, chat.seq);
         self.send(To::All, ServerMsg::Chat { channel, chat });
-        let Some(re) = re else {
+        let Some((conn, re)) = re else {
             return;
         };
         // An extension removed meanwhile keeps none.
@@ -1479,7 +1500,7 @@ impl Hub {
             }
             kept.push_back((say_id, seq));
         }
-        self.tell(from, ExtEvent::Done { re, seq: Some(seq) });
+        self.answer(from, conn, ExtEvent::Done { re, seq: Some(seq) });
     }
 
     /// Each channel, in order, with the seq of its newest message that a
@@ -1607,6 +1628,14 @@ impl Hub {
             .filter(|(id, s)| !queued(**id, &s.out))
             .map(|(id, _)| *id)
             .collect()
+    }
+
+    /// Answers the request of the extension `id` that came on the link
+    /// `conn`: a newer link may use the same `re` for another request.
+    fn answer(&mut self, id: UserId, conn: u64, event: ExtEvent) {
+        if self.online.get(&id).is_some_and(|s| s.conn == conn) {
+            self.tell(id, event);
+        }
     }
 
     /// Sends the extension `id` an event of its own, and ends its link when
@@ -1821,7 +1850,7 @@ impl Hub {
 
     /// An extension asks: each action needs its scope, and gets its `Done`
     /// or `Denied` after the news it makes.
-    fn ext_act(&mut self, id: UserId, act: ExtAct) {
+    fn ext_act(&mut self, id: UserId, conn: u64, act: ExtAct) {
         let scopes = self.scopes(id);
         let deny = |re, why| ExtEvent::Denied { re, why };
         let channel_of = |c| self.book.info.channel(c).is_some();
@@ -1845,9 +1874,9 @@ impl Hub {
                         seq: Some(*seq),
                     }
                 } else if let Some(unsaved) = self.unsaved_of(id, say_id) {
-                    // Sent again on a new link, whose `re` the old one's
-                    // may clash with: the newest hears.
-                    unsaved.re = Some(re);
+                    // Sent again, maybe on a new link: the newest ask
+                    // hears.
+                    unsaved.re = Some((conn, re));
                     return;
                 } else {
                     self.keep_known(&mut mentions);
@@ -1865,7 +1894,7 @@ impl Hub {
                         file: None,
                         bot: true,
                     };
-                    if self.say(channel, chat, Some(re)) {
+                    if self.say(channel, chat, Some((conn, re))) {
                         return;
                     }
                     ExtEvent::Done { re, seq: None }
@@ -2191,8 +2220,7 @@ mod tests {
             file: None,
         });
         hub.act(ann.id, 1, at_bob);
-        let parked = hub.parked.pop_front().unwrap();
-        hub.unpark(parked, Vec::new());
+        hub.unpark(Vec::new());
         let got = link.received();
         let unread = got.iter().find_map(|m| match m {
             ServerMsg::Unread { mentions, .. } => Some(mentions),
@@ -2207,6 +2235,134 @@ mod tests {
             panic!("{got:?}")
         };
         assert!(chat.mentions.iter().any(|m| m.user == bob));
+    }
+
+    /// A `Say` that mentions `user`, whose name is u2.
+    fn at_u2(user: UserId) -> Act {
+        Act::Msg(ClientMsg::Say {
+            channel: None,
+            say_id: SayId::generate(),
+            text: "@u2 hi".into(),
+            mentions: vec![Mention {
+                user,
+                start: 0,
+                end: 3,
+            }],
+            image: None,
+            file: None,
+        })
+    }
+
+    /// The mentions of the `Unread` messages in `got`, the chat of its
+    /// `History`, and the newest seq its `Unread` gives each channel.
+    fn told(got: &[ServerMsg]) -> (Vec<Posted>, Vec<Chat>, Vec<(ChannelId, u64)>) {
+        let (mut mentions, mut history, mut lasts) = (Vec::new(), Vec::new(), Vec::new());
+        for msg in got {
+            match msg {
+                ServerMsg::Unread {
+                    channels,
+                    mentions: m,
+                } => {
+                    mentions.extend(m.iter().cloned());
+                    lasts = channels.iter().map(|c| (c.channel, c.last)).collect();
+                }
+                ServerMsg::History { chats, .. } => history.extend(chats.iter().cloned()),
+                _ => {}
+            }
+        }
+        (mentions, history, lasts)
+    }
+
+    /// The disk found a mention for a parked login once the mention
+    /// landed, and the hub hears of the read before it hears the chat
+    /// landed. The login comes in with the message in its `History` and
+    /// its `Unread`, and hears no copy of it later.
+    #[test]
+    fn a_login_hears_of_a_landed_mention_the_disk_found_in_its_history_and_unread() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let bob = join(&mut hub, [2; 32], 2, 64).id;
+        hub.leave(2, Ending::Lost);
+        let (again, mut link) = login([2; 32], 3, 64, None);
+        hub.park(again);
+        hub.act(ann.id, 1, at_u2(bob));
+        // What the disk finds: the hub knows it as the message that waits.
+        let (channel, chat) = (hub.unsaved[0].channel, hub.unsaved[0].chat.clone());
+        let posted = Posted { channel, chat };
+        hub.writes.land();
+        hub.unpark(vec![posted.clone()]);
+        let (mentions, history, lasts) = told(&link.received());
+        assert_eq!(
+            history,
+            std::slice::from_ref(&posted.chat),
+            "the History lacks it"
+        );
+        assert_eq!(mentions, std::slice::from_ref(&posted));
+        assert!(lasts.contains(&(channel, posted.chat.seq)));
+        hub.release();
+        assert!(link.received().is_empty(), "heard it again");
+    }
+
+    /// The hub posts a mention while its login is parked, and the disk
+    /// found it too, as the newest of a full read: the login hears of it
+    /// once, and of every older mention the disk found.
+    #[test]
+    fn a_mention_posted_while_its_login_waits_for_the_disk_counts_once() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let bob = join(&mut hub, [2; 32], 2, 64).id;
+        hub.leave(2, Ending::Lost);
+        let (again, mut link) = login([2; 32], 3, 64, None);
+        hub.park(again);
+        let newest = KEPT_MENTIONS as u64;
+        hub.next_seq = newest;
+        hub.act(ann.id, 1, at_u2(bob));
+        land(&mut hub);
+        let got = ann.received();
+        let [(channel, chat)] = chats(&got)[..] else {
+            panic!("{got:?}")
+        };
+        let found = (1..=newest)
+            .map(|seq| Posted {
+                channel,
+                chat: Chat {
+                    seq,
+                    ..chat.clone()
+                },
+            })
+            .collect();
+        hub.unpark(found);
+        let (mentions, _, _) = told(&link.received());
+        let seqs: Vec<u64> = mentions.iter().map(|p| p.chat.seq).collect();
+        assert_eq!(seqs, (1..=newest).collect::<Vec<_>>());
+    }
+
+    /// A user who comes in while chat the disk kept waits for the hub is
+    /// heard to join before that chat goes out: one whose queue the chat
+    /// then fills is heard to leave after it joined.
+    #[test]
+    fn a_join_tells_everyone_of_the_user_before_chat_that_waits_for_the_hub() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        ann.received();
+        hub.act(ann.id, 1, say_to(None, SayId::generate()));
+        // The disk keeps it; the hub has not heard yet.
+        hub.writes.land();
+        // Its Welcome, History, Unread, Shares and Admins fill a queue of
+        // five.
+        let mut bob = join(&mut hub, [2; 32], 2, 5);
+        let got = ann.received();
+        assert!(
+            matches!(&got[..], [ServerMsg::Joined(u)] if u.id == bob.id),
+            "{got:?}"
+        );
+        hub.release();
+        let got = ann.received();
+        assert!(
+            matches!(&got[..], [ServerMsg::Chat { .. }, ServerMsg::Left(id)] if *id == bob.id),
+            "{got:?}"
+        );
+        assert_eq!(bob.closed.try_recv(), Ok(CloseReason::TooSlow));
     }
 
     /// A `Say` sent again while the first copy waits for the disk makes no
@@ -2334,6 +2490,28 @@ mod tests {
         assert_eq!(dones(&mut bot), [(3, Some(chat.seq))]);
         land(&mut hub);
         assert!(ann.received().is_empty());
+    }
+
+    /// The answer to a `Say` from an extension's link that ended goes to
+    /// no newer link, which may use the same `re` for another request.
+    #[test]
+    fn an_extension_hears_no_answer_meant_for_its_old_link() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let bot_id = UserId([9; 32]);
+        let _old = join_bot(&mut hub, [9; 32], 9);
+        hub.act(bot_id, 9, bot_say(1, SayId::generate(), "old"));
+        hub.leave(9, Ending::Lost);
+        let mut new = join_bot(&mut hub, [9; 32], 10);
+        hub.act(bot_id, 10, bot_say(1, SayId::generate(), "new"));
+        ann.received();
+        land(&mut hub);
+        let got = ann.received();
+        let [(_, old), (_, said)] = chats(&got)[..] else {
+            panic!("{got:?}")
+        };
+        assert_eq!((old.text.as_str(), said.text.as_str()), ("old", "new"));
+        assert_eq!(dones(&mut new), [(1, Some(said.seq))]);
     }
 
     /// Waits until the disk is done with the chat message `seq`, and lets
@@ -3214,8 +3392,7 @@ mod tests {
             channel: *channel,
             chat: chat.clone(),
         };
-        let parked = hub.parked.pop_front().unwrap();
-        hub.unpark(parked, Vec::new());
+        hub.unpark(Vec::new());
         let told: Vec<_> = (link.received().into_iter())
             .flat_map(|m| match m {
                 ServerMsg::Unread { mentions, .. } => mentions,
@@ -3237,8 +3414,7 @@ mod tests {
             })
             .collect();
         hub.reads.mark(bob, said.channel, 1);
-        let parked = hub.parked.pop_front().unwrap();
-        hub.unpark(parked, found);
+        hub.unpark(found);
         assert_eq!(hub.parked.len(), 1, "read again");
         assert!(link.received().is_empty());
     }
