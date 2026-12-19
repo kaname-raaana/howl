@@ -1,7 +1,9 @@
 //! The settings window: its pages on the left, 通用, 语音, 通知, 外观 and 身份,
 //! and the page shown, under its title, on the right.
 
-use howl_ui::core::{Hotkey, LEVEL_FLOOR, Server, ServerKey, Threshold, VERSION};
+use howl_ui::core::{
+    Hotkey, LEVEL_FLOOR, STATUS_TEXT_CHARS, Server, ServerKey, Threshold, VERSION,
+};
 use howl_ui::feeds::Feed;
 use howl_ui::images::Target;
 use howl_ui::language::{self, Language, Word};
@@ -67,7 +69,7 @@ impl State {
     }
 
     pub fn open_profile(&self, usual: Page) {
-        // Only the first guided entry overrides the remembered tab or the avatar shortcut.
+        // Only the first guided entry overrides the remembered tab or the page asked for.
         let tour = self.guide.settings() && !self.settings_open.get_untracked();
         self.open_settings_at(if tour { Page::Voice } else { usual });
     }
@@ -985,8 +987,9 @@ fn theme_card(a: Appearance) -> impl IntoElement {
         )
 }
 
-/// 身份: this user's picture and name on every server, then the name on
-/// each server where it differs.
+/// 身份: this user's picture and name on every server, and the status
+/// text where a server knows it, then the name on each server where it
+/// differs.
 fn identity(state: State) -> impl IntoElement {
     let global = move || state.live.global_name();
     let set = move || {
@@ -1021,6 +1024,14 @@ fn identity(state: State) -> impl IntoElement {
             )
             .map(state.guide.anchor(GuideTarget::Identity)),
         )
+        .child(when(
+            move || state.live.shows_status(),
+            move || {
+                view()
+                    .child(separator())
+                    .child(setting_row(strings::STATUS_TEXT, status_field(state)))
+            },
+        ))
         .child(dynamic(move || {
             let line = state.live.bad_image_line()?;
             Some(note_row(bad_image(line)))
@@ -1188,6 +1199,31 @@ fn override_row(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     )
 }
 
+/// 状态文字, as a name applies; empty clears it. 设置状态文字… focuses it
+/// once the page shows.
+fn status_field(state: State) -> impl IntoElement {
+    let at = element_ref();
+    effect(move || {
+        if state.note_asked.get() {
+            state.note_asked.set(false);
+            task::owned(async move {
+                next_frame().await;
+                at.focus();
+            });
+        }
+    });
+    let note = move || {
+        let settings = state.live.settings.get();
+        settings.and_then(|s| s.note).unwrap_or_default()
+    };
+    name_field(strings::STATUS_TEXT, note, strings::STATUS_TEXT, |note| {
+        let _ = core(|c| c.set_note(&note));
+    })
+    .max_length(STATUS_TEXT_CHARS)
+    .element_ref(&at)
+    .test_id("status-text")
+}
+
 /// A name that applies when the field loses the focus or on Enter, so a
 /// half-typed name never reaches the core.
 fn name_field(
@@ -1195,7 +1231,7 @@ fn name_field(
     value: impl Fn() -> String + Copy + 'static,
     label: impl IntoReactive<SharedString>,
     apply: impl Fn(String) + Copy + 'static,
-) -> impl IntoElement {
+) -> Input {
     let draft = signal(None::<String>);
     let commit = move || {
         if let Some(d) = draft.get_untracked() {

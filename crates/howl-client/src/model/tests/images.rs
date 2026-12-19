@@ -19,6 +19,7 @@ fn images_are_made_one_at_a_time_and_a_later_change_wins() {
         sent.extend(t.blob(A, link, BlobEvent::Stored(blob)));
     }
     let say = |image| ClientMsg::Say {
+        channel: Some(LOBBY),
         say_id: ANY,
         text: "".into(),
         mentions: Vec::new(),
@@ -187,8 +188,9 @@ fn an_attachment_answers_with_what_went_or_why_not() {
         attach(&mut t, "a", vec![]),
         Answer::Now(Err(NotSent::EmptyFile))
     );
-    let elsewhere = t.m.attach(A, SIDE, "a".into(), Source::Bytes(vec![1]));
-    assert_eq!(elsewhere, Answer::Now(Err(NotSent::NotHere)));
+    let gone =
+        t.m.attach(A, ChannelId(9), "a".into(), Source::Bytes(vec![1]));
+    assert_eq!(gone, Answer::Now(Err(NotSent::NotHere)), "no such channel");
     let out = t.ask();
     let large = t.made(&out, Err(ImageError::TooLarge)).0;
     assert_eq!(

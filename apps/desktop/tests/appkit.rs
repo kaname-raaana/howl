@@ -6,16 +6,20 @@
 //! glass included: the screen must be unlocked, and the terminal allowed
 //! to record it. `HOWL_APPEARANCE=light|dark|warm` picks the appearance.
 //! AppKit runs one app per process, so each flow runs in a process of its
-//! own: the first launch, a call, the settings window's pages, then an
-//! admin dragging a person onto another channel with the mouse.
+//! own: the first launch, a call, the settings window's pages, the
+//! network, an admin dragging a person onto another channel with the
+//! mouse, then voice and status (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat, watch, on-top (the share's own window, 总在最前
 //! pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
 //! server never joined in view), retry, lobby, settings-<page>,
-//! settings-identity-export (身份文件's export form), drag (Bob
-//! held over 游戏开黑) and dropped. The
+//! settings-identity-export (身份文件's export form), drag (Bob held over
+//! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots), status-menu (the
+//! dock's menu, with the screen whole), status-tooltip (a status text on
+//! hover), voice-off (离开语音) and voice-off-view (another channel's chat
+//! out of voice). The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
 //! signal), then 网络 over the dock as net-10m, net-tip (two more poor
@@ -40,7 +44,7 @@ fn main() -> std::process::ExitCode {
         return macos::run(&flow);
     }
     let mut failed = false;
-    for flow in ["first", "call", "settings", "network", "drag"] {
+    for flow in ["first", "call", "settings", "network", "drag", "presence"] {
         let ok = std::process::Command::new(std::env::current_exe().unwrap())
             .env("HOWL_APPKIT_FLOW", flow)
             .status()
@@ -405,6 +409,11 @@ mod macos {
         t.iter().any(|e| e.role == role && e.label == label)
     }
 
+    /// A heading says its text as its value, as AppKit's do.
+    fn has_heading(t: &[Element], text: &str) -> bool {
+        t.iter().any(|e| e.role == "AXHeading" && e.value == text)
+    }
+
     async fn check() {
         let shown = until("the room", |t| {
             ["大厅", "游戏开黑", "自习室", "闲聊"]
@@ -611,7 +620,7 @@ mod macos {
             "AXPress on the voice line"
         );
         until("杭州's call again", |t| {
-            has(t, "AXButton", "离开") && t.iter().any(|e| e.label.starts_with("阿岚"))
+            has(t, "AXButton", "离开语音") && t.iter().any(|e| e.label.starts_with("阿岚"))
         })
         .await;
         shot("back").await;
@@ -727,7 +736,7 @@ mod macos {
     #[component]
     fn Settings() -> impl IntoElement {
         spawn(async {
-            until("the room", |t| has(t, "AXButton", "离开")).await;
+            until("the room", |t| has(t, "AXButton", "离开语音")).await;
             assert!(on_main(|| press("settings")).await, "AXPress on 设置");
             let shown = |label: &'static str| {
                 let mtm = MainThreadMarker::new().unwrap();
@@ -849,7 +858,7 @@ mod macos {
     }
 
     async fn net_check() {
-        until("the call", |t| has(t, "AXButton", "离开")).await;
+        until("the call", |t| has(t, "AXButton", "离开语音")).await;
         for (ms, lose) in [
             (28, 0),
             (34, 40),
@@ -1058,6 +1067,111 @@ mod macos {
         app()
     }
 
+    /// Voice apart from being online, and the status: the peers' dots and
+    /// text, this user's own, 离开语音 and 加入语音.
+    #[component]
+    fn Presence() -> impl IntoElement {
+        spawn(voice_and_status());
+        app()
+    }
+
+    async fn voice_and_status() {
+        let value_of = |t: &[Element], label: &str| {
+            (t.iter())
+                .find(|e| e.label == label && !e.value.is_empty())
+                .map(|e| e.value.clone())
+        };
+        until("the room with the peers' status", |t| {
+            has(t, "AXButton", "离开语音")
+                && value_of(t, "Bob，已闭麦").as_deref() == Some("暂离")
+                && value_of(t, "Kai").as_deref() == Some("请勿打扰 · 开会")
+        })
+        .await;
+        // The core lives on the app's thread, where this task runs, not on
+        // the platform's main thread.
+        let set = howl_ui::live::core(|c| c.set_availability(howl_ui::core::Availability::Busy));
+        assert!(set.is_some(), "the core");
+        until("this user busy", |t| {
+            value_of(t, "林舟（你）").as_deref() == Some("请勿打扰")
+                && t.iter()
+                    .any(|e| e.id == "dock-avatar" && e.value == "请勿打扰")
+        })
+        .await;
+        shot("status").await;
+        if std::env::var("HOWL_SHOTS").is_ok() {
+            on_main(|| {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                NSApplication::sharedApplication(mtm).activate();
+            })
+            .await;
+            // The menu holds the main thread while it shows: another
+            // thread saves the screen whole, then Esc closes it.
+            let dir = std::env::var("HOWL_SHOTS").unwrap();
+            let name = std::env::var("HOWL_APPEARANCE").unwrap_or_else(|_| "system".into());
+            let path = format!("{dir}/{name}-status-menu.png");
+            let closer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                let saved = std::process::Command::new("screencapture")
+                    .args(["-x", &path])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                key_press(53);
+                saved
+            });
+            assert!(on_main(|| click("dock-avatar")).await, "a click on 状态");
+            assert!(closer.join().unwrap(), "the screen saved");
+            let at = on_main(|| screen_frame("Kai")).await.expect("Kai's row");
+            hover(at).await;
+            timer(Duration::from_millis(1200)).await;
+            shot("status-tooltip").await;
+        }
+
+        // 离开语音 keeps the link: the bar goes, this user shows under
+        // 不在语音, and 加入语音 waits in the column's header.
+        assert!(on_main(|| press("leave")).await, "AXPress on 离开语音");
+        until("out of voice", |t| {
+            has(t, "AXButton", "加入语音")
+                && has_heading(t, "不在语音")
+                && !t.iter().any(|e| e.id == "call")
+        })
+        .await;
+        shot("voice-off").await;
+        assert!(on_main(|| press("游戏开黑")).await, "AXPress on 游戏开黑");
+        until("游戏开黑's chat", |t| {
+            t.iter().any(|e| e.label == "Kai") && has(t, "AXCheckBox", "隐藏聊天")
+        })
+        .await;
+        shot("voice-off-view").await;
+        assert!(on_main(|| press("join-voice")).await, "AXPress on 加入语音");
+        until("游戏开黑's voice", |t| {
+            has(t, "AXButton", "离开语音")
+                && t.iter()
+                    .any(|e| e.id == "voice-line" && e.label == "已连接，游戏开黑 / 杭州")
+        })
+        .await;
+        println!("ok");
+        std::process::exit(0);
+    }
+
+    /// Posts a key's press and release, as a keyboard does, through
+    /// Python's ctypes, as `hover` does.
+    fn key_press(code: u16) {
+        let script = format!(
+            "import ctypes\n\
+             q=ctypes.cdll.LoadLibrary('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')\n\
+             q.CGEventCreateKeyboardEvent.restype=ctypes.c_void_p\n\
+             q.CGEventCreateKeyboardEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint16,ctypes.c_bool]\n\
+             q.CGEventPost.argtypes=[ctypes.c_uint32,ctypes.c_void_p]\n\
+             for down in (True,False):\n\
+             \x20q.CGEventPost(0,q.CGEventCreateKeyboardEvent(None,{code},down))\n"
+        );
+        let posted = std::process::Command::new("python3")
+            .args(["-I", "-c", &script])
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(posted, "the key posted");
+    }
+
     #[component]
     fn Probe() -> impl IntoElement {
         spawn(check());
@@ -1240,10 +1354,20 @@ mod macos {
             at_login: || false,
             check_updates: false,
         });
-        let root = if flow == "settings" {
-            Root::of::<Settings>()
-        } else {
-            Root::of::<Probe>()
+        if flow == "presence" {
+            use howl_client::{Action, Availability};
+            peers[1]
+                .client
+                .act(Action::SetAvailability(Availability::Away));
+            peers[4]
+                .client
+                .act(Action::SetAvailability(Availability::Busy));
+            peers[4].client.act(Action::SetNote(Some("开会".into())));
+        }
+        let root = match flow {
+            "settings" => Root::of::<Settings>(),
+            "presence" => Root::of::<Presence>(),
+            _ => Root::of::<Probe>(),
         };
         run_app(AppSource::Rust(root), options)
     }

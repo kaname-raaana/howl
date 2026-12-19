@@ -291,7 +291,7 @@ fn window_of(state: State, what: Memo<Option<Shows>>) -> View {
                 // fraction while the text lives, up to 4 MiB in all.
                 motion::change(view(), move || who.get()).child(dynamic(move || {
                     who.with(|_| ());
-                    untracked(|| avatar(face, l.float_avatar, speaks))
+                    untracked(|| avatar(face, l.float_avatar, speaks, || None))
                 }))
             }),
         )

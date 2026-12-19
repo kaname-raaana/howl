@@ -1,8 +1,8 @@
 //! The icon in the macOS menu bar or the Windows tray: its menu says where
 //! the call is, mutes and turns the sound off as the call bar does,
-//! leaves, opens the window and settings, and quits. In a call the icon is
-//! a microphone, a template that follows the bar, and red as a bitmap
-//! while muted or with the sound off. Out of one, macOS shows Howl's
+//! disconnects, opens the window and settings, and quits. In a call the
+//! icon is a microphone, a template that follows the bar, and red as a
+//! bitmap while muted or with the sound off. Out of one, macOS shows Howl's
 //! template and Windows the app's own icon. On macOS a click opens the
 //! menu; on Windows it opens the window. Drives `flows::TRAY_MENU`.
 
@@ -46,7 +46,7 @@ fn the_icon_menu_mutes_turns_the_sound_off_opens_and_leaves() {
                 ("大厅 · 杭州", false),
                 ("闭麦", true),
                 ("关闭声音", true),
-                ("离开", true),
+                ("断开连接", true),
                 ("", false),
                 ("打开 Howl", true),
                 ("设置…", true),
@@ -88,17 +88,21 @@ fn the_icon_menu_mutes_turns_the_sound_off_opens_and_leaves() {
 
         app.press_window_close("main").unwrap();
         until(&mut app, "the window closed", |a| {
-            named(a, "离开").is_none()
+            named(a, "离开语音").is_none()
         });
         icon.choose(&mut app, "打开 Howl");
-        until(&mut app, "the window again", |a| named(a, "离开").is_some());
+        until(&mut app, "the window again", |a| {
+            named(a, "离开语音").is_some()
+        });
         if os == Os::Windows {
             app.press_window_close("main").unwrap();
             until(&mut app, "the window closed", |a| {
-                named(a, "离开").is_none()
+                named(a, "离开语音").is_none()
             });
             icon.click(&mut app);
-            until(&mut app, "a click opens it", |a| named(a, "离开").is_some());
+            until(&mut app, "a click opens it", |a| {
+                named(a, "离开语音").is_some()
+            });
         }
 
         icon.choose(&mut app, "设置…");
@@ -110,11 +114,11 @@ fn the_icon_menu_mutes_turns_the_sound_off_opens_and_leaves() {
         icon.choose(&mut app, "设置…");
         until_step(&mut app, "settings in front", |a| focused(a, "settings"));
 
-        icon.choose(&mut app, "离开");
+        icon.choose(&mut app, "断开连接");
         until(&mut app, "out of the call", |_| {
             peer.sees_muted("林舟").is_none() && icon.labels()[0] == "未在通话"
         });
-        assert!(!icon.labels().contains(&"离开".to_owned()), "{os:?}");
+        assert!(!icon.labels().contains(&"断开连接".to_owned()), "{os:?}");
         let out = icon.source();
         match os {
             Os::MacOs => assert!(out.is_some() && out != plain && icon.bitmap().is_none()),

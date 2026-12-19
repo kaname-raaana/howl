@@ -30,7 +30,7 @@ fn a_message_the_server_never_confirmed_can_be_sent_again_or_dropped() {
         Some(crate::support::invite(addr)),
     ));
     open_chat(&mut app);
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
 
     let fail = |app: &mut nsh_testing::Headless, text: &str| {
         pipe.hold();

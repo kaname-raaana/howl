@@ -1,7 +1,7 @@
 //! What every part of the window reads: the core's latest state, what
 //! only the window decides, and the window's frame.
 
-use howl_ui::core::{Core, Member, Server, ServerKey, ShareId, UserId, now_ms};
+use howl_ui::core::{ChannelId, Core, Member, Server, ServerKey, ShareId, UserId, now_ms};
 use howl_ui::drafts::Place;
 use howl_ui::images;
 use howl_ui::inbox::NoteTarget;
@@ -87,6 +87,8 @@ pub struct State {
     /// The preview of this user's share shows big on the stage, not in
     /// their card.
     pub preview_big: Signal<bool>,
+    /// 设置状态文字… asked for the status text's field: 身份 focuses it.
+    pub note_asked: Signal<bool>,
     pub updater: Updater,
     /// A person dragged onto a channel.
     pub mover: Mover,
@@ -202,6 +204,7 @@ impl State {
             my_live: signal(None),
             stats: signal(false),
             preview_big: signal(false),
+            note_asked: signal(false),
             picture_source: signal(None),
             updater: Updater::new(dir),
             mover: Mover::new(live),
@@ -260,6 +263,18 @@ impl State {
     pub fn call_here(&self) -> bool {
         let call = self.live.call().map(|s| s.key);
         call.is_some() && call == self.live.server().map(|s| s.key)
+    }
+
+    /// The call as the window shows it. Out of voice there is none: the
+    /// column's 加入语音 brings it back.
+    pub fn voice_call(&self) -> Option<Server> {
+        self.live.call().map(|s| self.live.shown(s))
+    }
+
+    /// The stage's 加入 takes the call to the server in view, where this
+    /// user is in voice. Out of voice the column holds 加入语音 instead.
+    pub fn joins_here(&self) -> bool {
+        !self.call_here() && self.live.room().is_some_and(|r| scene::in_voice(&r))
     }
 
     /// Shows the call's server, as a press on the dock's voice line does.
@@ -396,10 +411,26 @@ impl State {
         Place::of(&self.live.server()?)
     }
 
+    /// The channel the stage shows, as `scene::stage_channel` tells.
+    pub fn stage_channel(&self) -> Option<ChannelId> {
+        scene::stage_channel(&self.live.room()?)
+    }
+
+    /// The name of `stage_channel`.
     pub fn channel_name(&self) -> String {
-        self.live
-            .room()
-            .and_then(|r| scene::my_channel(&r).map(str::to_owned))
+        self.name_of(self.stage_channel())
+    }
+
+    /// The name of the channel whose chat shows, where a message goes.
+    pub fn chat_channel_name(&self) -> String {
+        let viewed = self.live.room().and_then(|r| scene::viewed(&r));
+        self.name_of(viewed)
+    }
+
+    fn name_of(&self, channel: Option<ChannelId>) -> String {
+        let room = self.live.room();
+        (room.zip(channel))
+            .and_then(|(r, c)| r.channel(c).map(|c| c.name.clone()))
             .unwrap_or_default()
     }
 

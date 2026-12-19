@@ -18,6 +18,7 @@ fn a_mention_goes_by_id_and_marks_the_message_that_names_this_user() {
         [Out::Send(
             A,
             ClientMsg::Say {
+                channel: Some(LOBBY),
                 say_id: ANY,
                 text: "@user 2 hi".into(),
                 mentions: vec![bob],
@@ -213,6 +214,81 @@ fn the_chat_shows_and_pages_any_channel_wherever_this_user_is() {
     assert_eq!(t.chat(A).unwrap().channel, LOBBY);
 }
 
+/// A channel opened whose messages the login told of, with none held,
+/// asks for its newest page by itself, as no `History` brings it: on its
+/// first open, and after a reconnect cut what it held. Once a link, so an
+/// empty answer is not asked for again.
+#[test]
+fn a_channel_opened_with_its_messages_missing_asks_for_its_newest_page() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    let page = |before| ClientMsg::Page {
+        channel: SIDE,
+        before,
+    };
+    let asked = |out: &[Out]| (out.iter()).any(|o| *o == Out::Send(A, page(u64::MAX)));
+    t.msg(A, link, unread([0, 9], [0, 3], Vec::new()));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert!(asked(&out), "{out:?}");
+    assert_eq!(t.chat(A).unwrap().older, Older::Loading);
+    let chats: Vec<_> = (7..=9).map(|seq| chat(bob, seq, "side")).collect();
+    let answer = |chats| ServerMsg::Page {
+        channel: SIDE,
+        before: u64::MAX,
+        chats,
+        start: false,
+    };
+    t.msg(A, link, answer(chats.clone()));
+    assert_eq!(t.chat(A).unwrap().messages.len(), 3);
+
+    // The link drops; Side got news meanwhile, so the catch-up cuts it.
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, ServerMsg::Shares(Vec::new()));
+    let out = t.msg(A, link, unread([0, 12], [0, 9], Vec::new()));
+    assert!(asked(&out), "{out:?}");
+    let out = t.msg(A, link, answer(Vec::new()));
+    assert!(!asked(&out), "{out:?}");
+    assert!(!asked(&t.act(Action::ViewChat {
+        server: A,
+        channel: None
+    })));
+    assert!(!asked(&t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE)
+    })));
+}
+
+/// The channel whose chat shows goes: the chat and the send target go
+/// back to this user's channel together, and the apps hear of it, so the
+/// composer never sends to a channel other than the one shown.
+#[test]
+fn the_chat_shown_goes_with_its_channel_and_the_send_target_with_it() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    t.m.updates();
+    let mut gone = two_channels();
+    gone.channels.pop();
+    t.msg(A, link, ServerMsg::Server(gone));
+    let chats: Vec<_> = (t.m.updates().into_iter())
+        .filter_map(|u| match u {
+            Update::Chat { server: A, chat } => Some(chat.map(|c| c.channel)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chats.last(), Some(&Some(LOBBY)), "{chats:?}");
+    assert_eq!(t.room(A).viewing, None);
+}
+
 /// Each message has its own `SayId`, and the server's copy names it, so
 /// an echo finds its line whatever the order the echoes come in.
 #[test]
@@ -222,6 +298,7 @@ fn an_own_message_shows_at_once_and_turns_into_the_servers_copy() {
     let (kept, out) = t.say("one");
     let first = echo(&out, 5);
     let say = ClientMsg::Say {
+        channel: Some(LOBBY),
         say_id: ANY,
         text: "one".into(),
         mentions: Vec::new(),
@@ -631,16 +708,18 @@ fn what_came_while_the_link_was_down_is_news() {
 }
 
 /// A failed message goes again in its channel and takes the server's copy.
+/// A server before wire revision 3 puts it where it holds the user, so
+/// there it goes only while the user is in its channel.
 #[test]
 fn a_failed_message_is_resent_in_its_channel_only() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     t.say("again");
     let id = t.chat(A).unwrap().messages[0].id;
     assert_eq!(t.resend(id), [], "offline");
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
-    t.welcome(A, link, &["Lobby", "Side"]);
+    t.welcome_at(A, link, &["Lobby", "Side"], 2);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
@@ -660,6 +739,7 @@ fn a_failed_message_is_resent_in_its_channel_only() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "again".into(),
             mentions: Vec::new(),
@@ -754,13 +834,14 @@ fn trimming_keeps_a_message_still_sending() {
     assert_eq!((said.len(), &said[499]), (500, &s("mine", Delivery::Sent)));
 }
 
-/// A message goes only to the channel it names, and only once the server
-/// has the user there: while a move is on its way, the server would put
-/// it in the channel the user is leaving or the one not yet entered.
+/// On a server before wire revision 3, a message goes only to the channel
+/// it names, and only once the server has the user there: while a move is
+/// on its way, the server would put it in the channel the user is leaving
+/// or the one not yet entered.
 #[test]
 fn a_message_said_while_a_move_is_on_its_way_is_refused() {
     let mut t = T::new();
-    let link = t.online(A, vec![]);
+    let link = t.online_at(A, vec![], 2);
     t.act(Action::Join {
         server: A,
         channel: ChannelId(2),
@@ -862,6 +943,7 @@ fn a_failed_message_stays_until_the_user_resends_or_discards_it() {
     assert!(masked(out).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "keep".into(),
             mentions: Vec::new(),
@@ -1063,6 +1145,7 @@ fn a_message_the_server_lost_a_blob_of_goes_again_once() {
     assert!(masked(t.say("still online").1).contains(&Out::Send(
         A,
         ClientMsg::Say {
+            channel: Some(LOBBY),
             say_id: ANY,
             text: "still online".into(),
             mentions: Vec::new(),

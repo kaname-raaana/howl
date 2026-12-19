@@ -72,6 +72,6 @@ pub fn in_room(os: Os, dir: &Path, fake: &Fake) -> Driver {
         ..super::config(dir.to_owned(), addr, key, Some(invite(addr)))
     };
     let mut app = start_on(os, config);
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app
 }

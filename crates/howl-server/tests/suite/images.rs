@@ -40,6 +40,7 @@ async fn log_in(
         name: "u".into(),
         avatar,
         invite,
+        off: false,
     };
     Session::log_in(addr, &key, me, &open).await.unwrap()
 }
@@ -206,6 +207,7 @@ async fn a_picture_reaches_the_channel_and_stays_in_its_history() {
     let mut b = log_in(server, &bob, None, invites.pop()).await;
     let image = picture(server, &ann, 1).await;
     a.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: String::new(),
         mentions: Vec::new(),
@@ -225,6 +227,7 @@ async fn a_picture_reaches_the_channel_and_stays_in_its_history() {
     assert_eq!(c.history, [chat]);
     // Text alone may not be empty.
     a.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: String::new(),
         mentions: Vec::new(),
@@ -283,6 +286,7 @@ async fn a_picture_that_does_not_fit_is_not_said() {
     for bad in [full_as_thumb, wrong_sides, unknown, not_jpeg, too_wide] {
         let say_id = SayId::generate();
         a.send(ClientMsg::Say {
+            channel: None,
             say_id,
             text: "look".into(),
             mentions: Vec::new(),
@@ -322,6 +326,7 @@ async fn a_file_reaches_the_channel_and_anyone_fetches_it() {
     let bytes: Vec<u8> = (0..MAX_FILE).map(|i| (i % 251) as u8).collect();
     let sent = file(server, &ann, "日志 2026.zip", &bytes).await;
     a.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: String::new(),
         mentions: Vec::new(),
@@ -367,6 +372,7 @@ async fn a_file_that_does_not_fit_is_not_said() {
     for bad in [unknown, other_size] {
         let say_id = SayId::generate();
         a.send(ClientMsg::Say {
+            channel: None,
             say_id,
             text: String::new(),
             mentions: Vec::new(),
@@ -382,6 +388,7 @@ async fn a_file_that_does_not_fit_is_not_said() {
         let mut watcher = log_in(server, &bob, None, invites.pop()).await;
         let mut a = log_in(server, &ann, None, None).await;
         a.send(ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: String::new(),
             mentions: Vec::new(),
@@ -573,6 +580,7 @@ async fn a_picture_said_outlasts_a_blob_stored_before_it_was_said() {
     let blobs: Vec<_> = (1..=3).map(|n| jpeg(400, 300, 100_000, n)).collect();
     assert_eq!(put(&mut up, &blobs[0]).await, BlobReply::Stored);
     a.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: String::new(),
         mentions: Vec::new(),
@@ -667,6 +675,7 @@ async fn a_picture_just_stored_outlasts_an_eviction_until_named() {
         "it went instead"
     );
     a.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: "look".into(),
         mentions: Vec::new(),

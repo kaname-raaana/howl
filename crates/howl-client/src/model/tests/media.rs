@@ -46,6 +46,7 @@ fn the_media_follows_sound_and_the_server_hears_the_state() {
     let me = |deafened| ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted: deafened,
             deafened,
         },
@@ -259,6 +260,7 @@ fn speech_ends_when_the_mic_closes_or_the_link_goes() {
         ServerMsg::State {
             id: ME,
             state: VoiceState {
+                off: false,
                 muted: true,
                 deafened: false,
             },
@@ -293,6 +295,7 @@ fn speech_heard_while_the_mic_is_closed_never_shows() {
     let held = |muted| ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted,
             deafened: false,
         },
@@ -739,6 +742,36 @@ fn voice_ends_the_mic_test_and_blocks_it() {
     assert!(t.act(Action::MicTest(true)).is_empty());
     t.act(Action::Disconnect(A));
     assert_eq!(mic_test(&mut t), Some(MicTest::Off));
+}
+
+/// A server the user stays connected to out of voice holds no call: 试音
+/// runs there. Voice on any server blocks it, and going back into voice
+/// ends it.
+#[test]
+fn out_of_voice_the_mic_test_runs_and_voice_anywhere_blocks_it() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.online(B, vec![]);
+    t.act(Action::LeaveVoice(A));
+    t.act(Action::Meter(true));
+    t.m.on_audio(output(false));
+    t.step();
+    let in_voice = Some(MicTest::Blocked(MicTestBlock::InVoice));
+    assert_eq!(mic_test(&mut t), in_voice, "still in B's voice");
+    assert!(t.act(Action::MicTest(true)).is_empty());
+
+    t.act(Action::LeaveVoice(B));
+    assert_eq!(mic_test(&mut t), Some(MicTest::Off));
+    let out = t.act(Action::MicTest(true));
+    assert!(out.contains(&Out::Loopback(true)), "{out:?}");
+    assert_eq!(mic_test(&mut t), Some(MicTest::Running));
+
+    let out = t.act(Action::JoinVoice {
+        server: A,
+        channel: LOBBY,
+    });
+    assert!(out.contains(&Out::Loopback(false)), "{out:?}");
+    assert_eq!(mic_test(&mut t), in_voice);
 }
 
 /// On the loudspeaker the microphone would hear itself: 试音 does not

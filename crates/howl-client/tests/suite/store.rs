@@ -84,6 +84,8 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
         keys: Bindings::default(),
         cues: false,
         notify: false,
+        availability: howl_client::Availability::Online,
+        note: None,
         share_quality: ShareQuality::P720,
         share_fps: ShareFps::F30,
         share_bitrate: ShareBitrate::M4,

@@ -10,7 +10,7 @@ use howl_client::{ChannelId, NotSent, Sent, Server, ServerKey, chat_text};
 use crate::scene::{self, Phase};
 use crate::strings;
 
-/// A conversation: a server and this user's channel there.
+/// A conversation: a server and a channel there.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
     pub server: ServerKey,
@@ -18,15 +18,15 @@ pub struct Place {
 }
 
 impl Place {
-    /// Where this user is, or goes, on `server` while its room shows:
-    /// the conversation its chat shows. The core takes a message there
-    /// only once the server holds the user in it.
+    /// The conversation the chat of `server` shows while its room shows
+    /// (`scene::viewed`), in voice or out of it. A message goes there as
+    /// `scene::can_post` tells.
     pub fn of(server: &Server) -> Option<Place> {
         let room = server.room.as_ref()?;
         if !Phase::of(Some(server)).shows_room() {
             return None;
         }
-        let channel = scene::destination(room)?;
+        let channel = scene::viewed(room)?;
         room.channel(channel)?;
         Some(Place {
             server: server.key,

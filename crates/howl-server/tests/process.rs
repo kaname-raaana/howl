@@ -62,6 +62,7 @@ fn open(token: Token) -> Open {
         name: "Ann".into(),
         avatar: None,
         invite: Some(token),
+        off: false,
     }
 }
 
@@ -119,6 +120,7 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         .unwrap();
     link.send(&open(invite.token.unwrap())).await.unwrap();
     link.send(&ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: "kept".into(),
         mentions: Vec::new(),
@@ -273,6 +275,7 @@ async fn a_backup_of_a_running_server_restores_its_members() {
         name: "Ann".into(),
         avatar: None,
         invite: None,
+        off: false,
     };
     let welcome = log_in(addr, &key, &ann, &back).await;
     assert!(matches!(welcome, ServerMsg::Welcome { .. }), "{welcome:?}");

@@ -326,6 +326,14 @@ pub fn ring(avatar: f32) -> (f32, f32) {
     }
 }
 
+/// The status dot at the bottom right of an avatar of `avatar` pt: its
+/// width, and the ring of the surface under the avatar that parts it from
+/// the face. It grows with the avatar, so a card's reads as a tree row's
+/// does, and never falls under a badge's dot.
+pub fn status_dot(avatar: f32) -> (f32, f32) {
+    ((avatar * 0.3).round().max(8.0), ring(avatar).0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

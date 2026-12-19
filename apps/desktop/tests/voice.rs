@@ -12,6 +12,8 @@ mod keys;
 mod mic;
 #[path = "voice/mic_test.rs"]
 mod mic_test;
+#[path = "voice/presence.rs"]
+mod presence;
 #[path = "voice/start_mic.rs"]
 mod start_mic;
 #[path = "voice/switch.rs"]

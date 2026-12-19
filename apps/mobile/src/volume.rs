@@ -5,7 +5,7 @@
 use howl_ui::core::{MAX_DB, MIN_DB, ServerKey, UserId, Volume};
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{db_label, full_name, name_tail};
+use howl_ui::scene::{self, db_label, full_name, name_tail};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, SPACE_2, SPACE_6, SPACE_10, box_shadow, colors, shadows, weight};
 use nsh_base::SliderValue;
@@ -16,8 +16,9 @@ use crate::look::{avatar, ios, label, styled};
 use crate::parts::{item, slider_thumb, toggle};
 use crate::state::State;
 
-/// The volume sheet's title: the person's avatar and name, which screen
-/// readers hear once, as the header.
+/// The volume sheet's title: the person's avatar and name, and under the
+/// name their status while it says more than 在线, which screen readers
+/// hear once, as the header.
 pub fn title(state: State, server: ServerKey, user: UserId) -> AnyElement {
     let l = &PHONE;
     let member = move || state.member_on(server, user);
@@ -27,29 +28,57 @@ pub fn title(state: State, server: ServerKey, user: UserId) -> AnyElement {
             .map(|m| full_name(&m.name, m.suffix.as_deref(), false))
             .unwrap_or_default()
     };
+    let dot = move || member().as_ref().and_then(scene::status_dot);
+    let status = move || {
+        let m = member()?;
+        (scene::status_dot(&m).is_some() || m.note.is_some()).then(|| scene::status_line(&m))
+    };
     view()
         .role(AccessibilityRole::Header)
-        .label(full)
+        .label(move || match status() {
+            Some(status) => strings::spoken(&[&full(), &status]),
+            None => full(),
+        })
         .flex_row()
         .items_center()
         .gap(px(l.volume_title_gap))
-        .child(avatar(move || state.face(user), l.volume_avatar, || false))
+        .child(avatar(
+            move || state.face(user),
+            l.volume_avatar,
+            || false,
+            dot,
+        ))
         .child(
             view()
-                .flex_row()
-                .items_baseline()
-                .child(label(name, l.nav_title).font_weight(weight(PHONE.bold)))
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .accessibility_elements_hidden(true)
                 .child(
-                    label(
-                        move || {
-                            member()
-                                .map(|m| name_tail(m.suffix.as_deref(), false))
-                                .unwrap_or_default()
-                        },
-                        l.nav_title,
-                    )
-                    .text_color(move || colors().text_tertiary),
-                ),
+                    view()
+                        .flex_row()
+                        .items_baseline()
+                        .child(label(name, l.nav_title).font_weight(weight(PHONE.bold)))
+                        .child(
+                            label(
+                                move || {
+                                    member()
+                                        .map(|m| name_tail(m.suffix.as_deref(), false))
+                                        .unwrap_or_default()
+                                },
+                                l.nav_title,
+                            )
+                            .text_color(move || colors().text_tertiary),
+                        ),
+                )
+                .child(when(
+                    move || status().is_some(),
+                    move || {
+                        label(move || status().unwrap_or_default(), l.meta)
+                            .text_color(move || colors().text_secondary)
+                            .truncate()
+                            .test_id("person-status")
+                    },
+                )),
         )
         .into_element()
 }

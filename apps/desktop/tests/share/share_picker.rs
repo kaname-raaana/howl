@@ -120,7 +120,7 @@ fn the_picker_goes_once_the_user_leaves_the_call() {
     app.press("id:share").unwrap();
     app.press("id:start-share").unwrap();
     until(&mut app, "the picker", open);
-    app.press("role:button[离开]").unwrap();
+    app.press("role:button[离开语音]").unwrap();
     until(&mut app, "the picker gone", |a| !open(a));
     assert!(
         !app.window_ids()

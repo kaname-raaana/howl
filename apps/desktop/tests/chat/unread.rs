@@ -58,7 +58,7 @@ fn the_rail_and_the_channel_mark_a_message_not_read() {
     app.type_text("id:address", &invite.link()).unwrap();
     app.press("role:button[加入]").unwrap();
     until(&mut app, "the second room", |a| {
-        named(a, "上海，服务器菜单").is_some() && named(a, "离开").is_some()
+        named(a, "上海，服务器菜单").is_some() && named(a, "离开语音").is_some()
     });
     peer.say("还在吗");
     until(&mut app, "杭州 marked", |a| marked(a, "杭州"));

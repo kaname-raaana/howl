@@ -1,9 +1,9 @@
 //! The server rail on the root page's left: one mark per saved server in
 //! the saved order, then the add key. The server in view is a rounded
 //! square with a pill on its left; the call's server carries a voice
-//! badge. A tap shows that server; a held finger on any other server
-//! offers its removal in the system's context menu, since the client
-//! knows nothing else of it. The server in view has its full menu on the
+//! badge. A tap shows that server; a held finger opens the system's
+//! context menu: 断开连接 on a server with a link, and 移除服务器 on any
+//! server not in view. The server in view has its full menu on the
 //! card's title.
 
 use howl_ui::core::{Server, ServerKey};
@@ -212,30 +212,35 @@ fn item(state: State, key: ServerKey, highlight: Highlight<ServerKey>) -> impl I
             state.show_server(key);
         })
         .child(mark);
-    let remove = move |id: &SharedString| {
-        if &**id == "remove-server"
-            && let Some(s) = untracked(server)
-        {
-            howl_ui::live::remove_server(&s, crate::admin::ask);
+    let held = move || {
+        let menu = scene::server_menu(server().as_ref());
+        let disconnect = (menu.disconnect)
+            .then(|| nsh_base::MenuButtonItem::new("disconnect", strings::DISCONNECT.get()));
+        let remove = (menu.remove && !shown()).then(|| {
+            nsh_base::MenuButtonItem::new("remove-server", strings::REMOVE_SERVER.get())
+                .icon("trash")
+                .destructive(true)
+        });
+        disconnect.into_iter().chain(remove).collect::<Vec<_>>()
+    };
+    // A menu keeps the items it opened with: each runs only while offered.
+    let chosen = move |id: &SharedString| {
+        let offered = untracked(held).iter().any(|i| i.id == *id);
+        match untracked(server) {
+            Some(s) if offered && &**id == "disconnect" => state.disconnect(s.key),
+            Some(s) if offered && &**id == "remove-server" => {
+                howl_ui::live::remove_server(&s, crate::admin::ask);
+            }
+            _ => {}
         }
     };
     // The row itself is the trigger: a hold that opens the menu cancels only
     // the trigger's own press, so with an inner trigger the row's press would
     // still show that server on release.
     nsh_base::context_menu()
-        .items(move || {
-            if shown() {
-                Vec::new()
-            } else {
-                vec![
-                    nsh_base::MenuButtonItem::new("remove-server", strings::REMOVE_SERVER.get())
-                        .icon("trash")
-                        .destructive(true),
-                ]
-            }
-        })
-        .disabled(shown)
+        .items(held)
+        .disabled(move || held().is_empty())
         .title(move || Some(SharedString::from(name())))
-        .on_select(remove)
+        .on_select(chosen)
         .trigger(row)
 }

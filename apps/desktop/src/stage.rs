@@ -1,10 +1,11 @@
 //! The stage, the card's middle: the room of this user's channel on the
-//! server in view. Its header holds the channel's name and the chat
-//! panel's toggle. Under it the live
-//! pictures, then a card for each person. The call bar floats at its
-//! foot while the call is here; else 加入 takes its place, and the room
-//! is a preview the call has not come to. While this user is not on the
-//! server, the stage holds this user's card instead.
+//! server in view; out of voice, of the channel whose chat shows. Its
+//! header holds the channel's name and the chat panel's toggle. Under it
+//! the live pictures, then a card for each person in the channel's voice.
+//! The call bar floats at its foot while the call is here and this user
+//! in its voice; on another server's call 加入 takes its place, and the
+//! room is a preview the call has not come to. While this user is not on
+//! the server, the stage holds this user's card instead.
 
 mod grid;
 
@@ -31,7 +32,6 @@ use crate::{call, chat, drag, lobby, share, volume};
 
 pub fn stage(state: State) -> impl IntoElement {
     let joins = move || state.live.phase().asks_to_join();
-    let room = move || state.live.room().is_some();
     view()
         .flex_1()
         // The call bar keeps inside it: the chat panel gives way first.
@@ -44,9 +44,10 @@ pub fn stage(state: State) -> impl IntoElement {
                 .otherwise(move || body(state).into_element()),
         )
         .child(when(move || state.call_here(), move || call::bar(state)))
+        .child(when(move || state.joins_here(), move || join(state)))
         .child(when(
-            move || room() && !state.call_here(),
-            move || join(state),
+            move || !state.call_here() && !state.joins_here(),
+            move || call::link_strip(state),
         ))
         .child(chat::toast(state))
 }
@@ -141,8 +142,10 @@ fn body(state: State) -> impl IntoElement {
     let foot = move || {
         let controls = if state.call_here() {
             call::bar_height()
-        } else {
+        } else if state.joins_here() {
             join_height() + theme::SPACE_4
+        } else {
+            0.0
         };
         px(controls + theme::CALL_BAR_BOTTOM + theme::SPACE_6)
     };
@@ -165,8 +168,8 @@ fn body(state: State) -> impl IntoElement {
         .child(cards(state, notes))
 }
 
-/// A card for each person in this user's channel, in the channel tree's
-/// order.
+/// A card for each person in the voice of the stage's channel, in the
+/// channel tree's order.
 fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
     let shape = computed(move || {
         (
@@ -178,10 +181,8 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
         )
     });
     let people = computed(move || {
-        state
-            .live
-            .room()
-            .map(|r| scene::stage(&r))
+        (state.live.room())
+            .map(|room| scene::stage(&room))
             .unwrap_or_default()
     });
     let viewport = signal(size(px(0.0), px(0.0)));
@@ -399,6 +400,7 @@ fn card(
                         move || face_of(&m.get()),
                         move || cell().avatar(),
                         speaking,
+                        move || colors().avatar_ground(m.with(|m| m.color)),
                     ))
             },
         ))

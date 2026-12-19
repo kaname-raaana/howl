@@ -11,6 +11,7 @@ fn the_mic_opens_only_after_the_server_holds_the_user_unmuted() {
     let held_muted = ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         },
@@ -50,6 +51,7 @@ fn the_mic_goes_to_the_active_server_and_the_others_hold_the_user_muted() {
     let held = |muted| ServerMsg::State {
         id: ME,
         state: VoiceState {
+            off: false,
             muted,
             deafened: false,
         },

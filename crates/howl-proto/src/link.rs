@@ -465,6 +465,7 @@ mod tests {
             name: "Ann".into(),
             avatar: None,
             invite: None,
+            off: false,
         })
         .await
         .unwrap();

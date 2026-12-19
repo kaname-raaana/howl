@@ -287,7 +287,7 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
         Some(crate::support::invite(addr)),
     ));
     until(&mut app, "the room", |a| {
-        named(a, "离开").is_some() && named(a, "阿岚").is_some()
+        named(a, "离开语音").is_some() && named(a, "阿岚").is_some()
     });
 
     // The rail: 杭州 shown, with the call's badge.
@@ -311,7 +311,7 @@ fn the_card_the_dock_and_the_audio_settings_in_a_call() {
         place(&app, "id:people >> text:阿岚").0 < place(&app, "id:people >> text:林舟").0,
         "阿岚 before 林舟, as the tree lists them"
     );
-    for key in ["闭麦", "关闭声音", "离开", "音频设置"] {
+    for key in ["闭麦", "关闭声音", "离开语音", "音频设置"] {
         let at = format!("id:call >> role:button[{key}]");
         assert!(shows(&app, &at), "{key} on the bar");
     }
@@ -486,7 +486,9 @@ fn the_chat_panel_keeps_its_choice_and_shows_only_over_a_room() {
     drop(stop);
     let again = Some(crate::support::invite(addr));
     let mut app = start(crate::support::config(me.clone(), addr, key, again));
-    until(&mut app, "the room again", |a| named(a, "离开").is_some());
+    until(&mut app, "the room again", |a| {
+        named(a, "离开语音").is_some()
+    });
     app.wait_id("id:chat-panel");
     app.press("id:add").unwrap();
     app.wait_id("id:address");
@@ -513,7 +515,7 @@ fn the_chat_panel_keeps_its_choice_and_shows_only_over_a_room() {
     let again = Some(crate::support::invite(addr));
     let mut app = start(crate::support::config(me, addr, key, again));
     until(&mut app, "the room once more", |a| {
-        named(a, "离开").is_some()
+        named(a, "离开语音").is_some()
     });
     app.wait(Duration::from_millis(300)).unwrap();
     assert!(!shows(&app, "id:chat-panel"));
@@ -539,7 +541,7 @@ fn the_card_and_the_keys_follow_the_platform() {
             Some(crate::support::invite(addr)),
         );
         let mut app = start_on(os, config);
-        until(&mut app, "the room", |a| named(a, "离开").is_some());
+        until(&mut app, "the room", |a| named(a, "离开语音").is_some());
         let (x, y, w, h) = place(&app, "id:card");
         assert_eq!(x, theme::RAIL_WIDTH, "{os:?}: the card by the rail");
         assert_eq!(x + w, WIDTH - inset, "{os:?}: the card's right");

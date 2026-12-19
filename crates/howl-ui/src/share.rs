@@ -17,18 +17,21 @@ use crate::strings;
 /// Whether this device may watch `share`, `sharer`'s, in `room` once this
 /// user is in its channel: another person's share, with room for one more
 /// watcher or watched by this user already, on a device that `decodes` a
-/// share. Every 观看 and badge asks this, so no press ends in a share the
-/// server refuses or this device cannot show.
+/// share, while this user is in voice there, as the server lets no one
+/// out of it watch. Every 观看 and badge asks this, so no press ends in a
+/// share the server refuses or this device cannot show.
 pub fn may_watch(room: &Room, sharer: UserId, share: &Sharing, decodes: bool) -> bool {
     let watched = room.watch.as_ref().is_some_and(|w| w.share == share.id);
-    decodes && sharer != room.me && (!share.full || watched)
+    decodes && scene::in_voice(room) && sharer != room.me && (!share.full || watched)
 }
 
 /// Whether the badge on `m`'s row watches them when pressed: `may_watch`
-/// their share, which runs in this user's channel. Otherwise the badge
-/// only shows.
+/// their share, which runs in this user's channel, while this user is in
+/// its voice. Otherwise the badge only shows.
 pub fn can_watch(room: &Room, m: &Member, decodes: bool) -> bool {
-    let here = scene::me(room).map(|me| me.channel);
+    let here = scene::me(room)
+        .filter(|me| me.in_voice)
+        .map(|me| me.channel);
     (m.sharing.as_ref())
         .is_some_and(|s| Some(s.channel) == here && may_watch(room, m.id, s, decodes))
 }
@@ -121,8 +124,8 @@ pub fn starts(can: CanShare) -> bool {
 /// device that `starts` a share (`None` until that is known): 停止共享
 /// from the moment the user shares anywhere, before the server answers,
 /// as one share at a time is all the core keeps; else 共享屏幕 while the
-/// call is online, on a device that can share, unless the room says this
-/// user's channel takes no more shares.
+/// call is online and this user in its voice, on a device that can share,
+/// unless the room says this user's channel takes no more shares.
 pub fn share_button(
     servers: &[Server],
     call: Option<&Server>,
@@ -135,7 +138,7 @@ pub fn share_button(
     let Some(room) = online.and_then(|s| s.room.as_ref()) else {
         return ShareButton::Off;
     };
-    if scene::me(room).is_none() {
+    if !scene::in_voice(room) {
         return ShareButton::Off;
     }
     match starts {
@@ -514,15 +517,17 @@ impl Asked {
         })
     }
 
-    /// Whether this user is still there, online, among `servers`; the
-    /// room stays while a link retries, so it alone does not say. A
-    /// login lands in the first channel and then goes back, so the
-    /// channel a move goes to counts as there.
+    /// Whether this user is still there, online and in its voice, among
+    /// `servers`; the room stays while a link retries, so it alone does
+    /// not say. A login lands in the first channel and then goes back,
+    /// so the channel a move goes to counts as there.
     pub fn holds(self, servers: &[Server]) -> bool {
         let server = servers.iter().find(|s| s.key == self.server);
         let online = server.filter(|s| Phase::of(Some(s)) == Phase::Online);
-        let here = online.and_then(|s| scene::destination(s.room.as_ref()?));
-        here == Some(self.channel)
+        let room = online
+            .and_then(|s| s.room.as_ref())
+            .filter(|r| scene::in_voice(r));
+        room.and_then(scene::destination) == Some(self.channel)
     }
 }
 
@@ -639,8 +644,8 @@ pub fn watch(room: &Room) -> Option<Watch> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
     /// Its sharer, in this user's channel now, on a device that may
-    /// watch it.
-    Watch(Member),
+    /// watch it. Boxed: a member is far larger than the other cases.
+    Watch(Box<Member>),
     /// Not yet: this user is not in its channel yet, or the server has
     /// not listed its shares since the link came back.
     Wait,
@@ -651,13 +656,14 @@ pub enum Pending {
 /// What becomes of the watch of `share` on `server` that a notification
 /// asked for, on a device that `decodes` a share.
 pub fn pending(servers: &[Server], server: ServerKey, share: ShareId, decodes: bool) -> Pending {
-    let Some(room) = (servers.iter().find(|s| s.key == server)).and_then(|s| s.room.as_ref())
-    else {
+    let room = (servers.iter().find(|s| s.key == server)).and_then(|s| s.room.as_ref());
+    // Out of voice no watch comes: 加入语音 later must not start one.
+    let Some(room) = room.filter(|r| scene::in_voice(r)) else {
         return Pending::Forget;
     };
     let sharer = (room.members.iter()).find(|m| m.sharing.is_some_and(|s| s.id == share));
     match sharer {
-        Some(m) if can_watch(room, m, decodes) => Pending::Watch(m.clone()),
+        Some(m) if can_watch(room, m, decodes) => Pending::Watch(Box::new(m.clone())),
         Some(m)
             if m.sharing
                 .is_some_and(|s| may_watch(room, m.id, &s, decodes)) =>
@@ -678,10 +684,11 @@ pub fn watch_away(servers: &[Server], view: Option<ServerKey>) -> Option<(Server
         .find_map(|s| Some((s.key, watch(s.room.as_ref()?)?)))
 }
 
-/// The stage already has a tile for the watched share and a preview
-/// for this user's share. Neither needs an invitation to watch.
+/// The shares of the channel the stage shows, but the watched one, which
+/// has a tile, and this user's, which has a preview. Neither needs an
+/// invitation to watch.
 pub fn live_notes(room: &Room) -> Vec<Member> {
-    let Some(here) = scene::me(room).map(|m| m.channel) else {
+    let Some(here) = scene::stage_channel(room) else {
         return Vec::new();
     };
     let mut live: Vec<Member> = (room.members.iter())
@@ -1064,8 +1071,8 @@ mod tests {
 
     /// A pick shares only where 共享屏幕 was pressed: also while a login
     /// that landed in another channel goes back there, but not after the
-    /// user moved or chose another channel, nor while the call retries,
-    /// nor after they left it.
+    /// user moved or chose another channel, nor out of voice, nor while
+    /// the call retries, nor after they left it.
     #[test]
     fn a_pick_holds_only_in_the_channel_where_it_was_asked() {
         let mut s = server(1, room(vec![member(1, 1, false)]));
@@ -1079,6 +1086,9 @@ mod tests {
         s.room.as_mut().unwrap().going = Some(ChannelId(2));
         assert!(!asked.holds(std::slice::from_ref(&s)), "going away");
         s.room.as_mut().unwrap().going = None;
+        s.room.as_mut().unwrap().members[0].in_voice = false;
+        assert!(!asked.holds(std::slice::from_ref(&s)), "out of voice");
+        s.room.as_mut().unwrap().members[0].in_voice = true;
         let mut s = retrying(s);
         assert!(!asked.holds(std::slice::from_ref(&s)), "offline");
         s.room = None;
@@ -1247,6 +1257,35 @@ mod tests {
         assert_eq!(pending(&at(unlisted), key, two, true), Pending::Wait);
         let ended = at(room(vec![member(1, 1, false), member(2, 1, false)]));
         assert_eq!(pending(&ended, key, two, true), Pending::Forget);
+        // Out of voice no watch comes, so 加入语音 later starts none.
+        let mut out = room(vec![member(1, 2, false), member(2, 1, true)]);
+        out.members[0].in_voice = false;
+        assert_eq!(pending(&at(out.clone()), key, two, true), Pending::Forget);
+        // Nor once the server lists the shares.
+        out.members.truncate(1);
+        out.shares_known = false;
+        assert_eq!(pending(&at(out), key, two, true), Pending::Forget);
+    }
+
+    /// Out of voice this user watches nothing, as the server lets no one
+    /// out of it watch: no 观看 shows. The stage shows the shares of the
+    /// channel whose chat shows.
+    #[test]
+    fn out_of_voice_nothing_is_watched_and_the_stage_shows_the_viewed_channels_shares() {
+        let mut r = room(vec![
+            member(1, 1, false),
+            member(2, 1, true),
+            member(3, 2, true),
+        ]);
+        let share = r.members[1].sharing.unwrap();
+        assert!(may_watch(&r, UserId([2; 32]), &share, true));
+        r.members[0].in_voice = false;
+        assert!(!may_watch(&r, UserId([2; 32]), &share, true));
+        let names =
+            |r: &Room| -> Vec<String> { live_notes(r).into_iter().map(|m| m.name).collect() };
+        assert_eq!(names(&r), ["m2"], "this user's channel while it shows");
+        r.viewing = Some(ChannelId(2));
+        assert_eq!(names(&r), ["m3"]);
     }
 
     /// 共享声音 shows only where the device carries a screen's or a

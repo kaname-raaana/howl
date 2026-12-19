@@ -2,7 +2,11 @@
 //! system's title bar, and a watched share and the preview each show in
 //! a screen of the device's, a native view whose visual NSH composes with
 //! its own drawing. The app's login item is a value of the `Run` key.
+//! The session's last input tells when the device is idle.
 
+#[allow(unsafe_code)]
+#[path = "win/idle.rs"]
+mod idle;
 #[allow(unsafe_code)]
 #[path = "win/login.rs"]
 mod login;
@@ -45,6 +49,7 @@ pub fn run() -> std::process::ExitCode {
     config.at_login = login::at_login;
     howl_desktop::configure(config);
     howl_desktop::use_login_mark(|| login::mark(APP_ID));
+    howl_desktop::use_input_mark(idle::input_mark);
     set_components(register);
     howl_desktop::use_screens();
     howl_desktop::use_system_title_bar();

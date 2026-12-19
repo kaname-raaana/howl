@@ -1,9 +1,10 @@
 //! 我, pushed from the dock: this user's face and name with 更换头像,
-//! then a row per page of settings, as iOS Settings lists them. 身份:
-//! who they are on every server and on each. 语音: noise suppression, echo
-//! cancellation, input mode, audio status, and 激活阈值 in 语音激活. 通知: 消息通知 and
-//! 提示音. 外观, 语言 and 软件更新. The devices are in the audio panel that the room
-//! page's call bar pulls up.
+//! then a row per page of settings, as iOS Settings lists them. 状态:
+//! 在线, 暂离 or 请勿打扰 and the status text, where a server knows them.
+//! 身份: who they are on every server and on each. 语音: noise suppression,
+//! echo cancellation, input mode, audio status, and 激活阈值 in 语音激活.
+//! 通知: 消息通知 and 提示音. 外观, 语言 and 软件更新. The devices are in the
+//! audio panel that the room page's call bar pulls up.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,7 +13,7 @@ use nsh_base::SliderValue;
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
-use howl_ui::core::{FieldProblem, Server, VERSION};
+use howl_ui::core::{FieldProblem, MAX_NAME_CHARS, Server, VERSION};
 use howl_ui::core::{LEVEL_FLOOR, Threshold};
 use howl_ui::feeds::Feed;
 use howl_ui::images::{self, Target};
@@ -38,8 +39,9 @@ use crate::parts::{
 use crate::state::{Page, Setting, Side, State, seen};
 
 impl Setting {
-    /// In the order 我 lists them: 身份 alone, then the rest.
-    pub const ALL: [Setting; 6] = [
+    /// In the order 我 lists them: 状态 and 身份, then the rest.
+    pub const ALL: [Setting; 7] = [
+        Setting::Status,
         Setting::Identity,
         Setting::Voice,
         Setting::Notifications,
@@ -50,6 +52,7 @@ impl Setting {
 
     fn title(self) -> Word {
         match self {
+            Setting::Status => strings::STATUS,
             Setting::Identity => strings::IDENTITY,
             Setting::Voice => strings::VOICE,
             Setting::Notifications => strings::NOTIFICATIONS,
@@ -61,6 +64,7 @@ impl Setting {
 
     fn tile(self) -> Tile {
         let (glyph, fill): (_, fn(&theme::Palette) -> Rgba) = match self {
+            Setting::Status => ("clock", |c| c.icon_tile_purple),
             Setting::Identity => ("user", |c| c.icon_tile_orange),
             Setting::Voice => ("mic", |c| c.icon_tile_green),
             Setting::Notifications => ("bell", |c| c.icon_tile_red),
@@ -75,6 +79,7 @@ impl Setting {
     /// page's id.
     fn ids(self) -> (&'static str, &'static str) {
         match self {
+            Setting::Status => ("me-status", "page-me-status"),
             Setting::Identity => ("me-identity", "page-me-identity"),
             Setting::Voice => ("me-voice", "page-me-voice"),
             Setting::Notifications => ("me-notifications", "page-me-notifications"),
@@ -87,6 +92,12 @@ impl Setting {
     /// What its row says is set now, where one choice of a few is.
     fn value(self, state: State) -> Option<SharedString> {
         match self {
+            Setting::Status => Some(
+                (state.live.settings)
+                    .with(|s| scene::status_value(s.as_ref()))
+                    .get()
+                    .into(),
+            ),
             Setting::Voice => state
                 .live
                 .settings
@@ -115,11 +126,20 @@ pub fn page(state: State) -> impl IntoElement {
             state.guide.anchor(GuideTarget::MeVoice),
         )
     };
-    let [identity, rest @ ..] = Setting::ALL;
+    let [status, identity, rest @ ..] = Setting::ALL;
+    // A server before wire revision 3 shows everyone online: no status to
+    // set there.
+    let shows_status = computed(move || state.live.shows_status());
     let groups = view()
         .child(profile(state, name))
         .child(bad_image(state))
-        .child(card(row(identity, true)))
+        .child(card(
+            view()
+                .child(when(move || shows_status.get(), move || row(status, true)))
+                .child(dynamic(move || {
+                    Some(row(identity, !shows_status.get()).into_element())
+                })),
+        ))
         .child(card(view().children(
             rest.iter().enumerate().map(|(i, &s)| row(s, i == 0)),
         )));
@@ -134,6 +154,7 @@ pub fn page(state: State) -> impl IntoElement {
 /// The page of `setting`, pushed over 我.
 pub fn setting_page(state: State, setting: Setting) -> impl IntoElement {
     let content = match setting {
+        Setting::Status => status(state).into_element(),
         Setting::Identity => identity(state).into_element(),
         Setting::Voice => voice(state).into_element(),
         Setting::Notifications => notifications(state).into_element(),
@@ -267,6 +288,7 @@ fn identity(state: State) -> impl IntoElement {
                     placeholder: Word::default(),
                     test_id: "name",
                     error_id: None,
+                    max: None,
                 },
                 name,
                 |t| core(|c| c.set_name(t)),
@@ -412,6 +434,47 @@ fn passphrase_row(title: Word, id: &'static str, typed: Signal<String>) -> impl 
             .test_id(id)
             .return_key_type(ReturnKeyType::Done),
     )
+}
+
+/// 在线, 暂离 or 请勿打扰, the one chosen checked, then the status text,
+/// which every server that knows them shows with it.
+fn status(state: State) -> impl IntoElement {
+    let choices = move || {
+        state
+            .live
+            .settings
+            .with(|s| scene::status_choices(s.as_ref()))
+    };
+    let note = move || {
+        (state.live.settings).with(|s| s.as_ref().and_then(|s| s.note.clone()).unwrap_or_default())
+    };
+    let rows = untracked(choices).into_iter().enumerate().map(|(i, c)| {
+        let chosen = move || choices()[i].chosen;
+        crate::parts::choice(i == 0, c.label, c.detail, chosen, move || {
+            core(|core| core.set_availability(c.availability));
+        })
+    });
+    view()
+        .gap(px(SPACE_10))
+        .child(card(choice_group(
+            strings::STATUS,
+            "status",
+            rows.collect(),
+        )))
+        .child(card(name_row(
+            true,
+            Some(strings::STATUS_TEXT.into_reactive()),
+            Field {
+                label: strings::STATUS_TEXT.into_reactive(),
+                placeholder: Word::default(),
+                test_id: "status-text",
+                error_id: Some("status-text-error"),
+                max: Some(MAX_NAME_CHARS as u32),
+            },
+            note,
+            |t| core(|c| c.set_note(t)),
+            None,
+        )))
 }
 
 /// 消息通知 with what the system allows under it, and 提示音.
@@ -660,6 +723,7 @@ fn server_name_row(state: State, s: ReadSignal<Server>, first: bool) -> impl Int
             placeholder: strings::SAME_AS_GLOBAL,
             test_id: "server-name",
             error_id: None,
+            max: None,
         },
         move || s.get().name.unwrap_or_default(),
         move |t| core(|c| c.set_server_name(key, t, &state.live.global_name())),
@@ -706,7 +770,7 @@ fn server_avatar(state: State, s: ReadSignal<Server>) -> impl IntoElement {
                 .mr(px(-reach(l.settings_avatar).top.0))
                 .items_center()
                 .justify_center()
-                .child(avatar(face, l.settings_avatar, || false)),
+                .child(avatar(face, l.settings_avatar, || false, || None)),
         )
 }
 
@@ -716,6 +780,8 @@ pub(crate) struct Field {
     pub(crate) placeholder: Word,
     pub(crate) test_id: &'static str,
     pub(crate) error_id: Option<&'static str>,
+    /// The most characters the field takes.
+    pub(crate) max: Option<u32>,
 }
 
 /// A name the user types: kept when they leave the field or close the
@@ -772,6 +838,7 @@ pub(crate) fn name_row(
         .label(field.label)
         .test_id(field.test_id)
         .return_key_type(ReturnKeyType::Done)
+        .when_some(field.max, |input, max| input.max_length(max))
         .on_change(move |t: &str| {
             draft.set(Some((t.to_owned(), untracked(value))));
             *typed.borrow_mut() = Some(t.to_owned());
@@ -828,7 +895,12 @@ fn profile(state: State, name: impl Fn() -> String + Copy + 'static) -> impl Int
         .items_center()
         .gap(px(SPACE_4))
         .pt(px(SPACE_6))
-        .child(avatar(face, l.card_avatar, || false))
+        .child(avatar(
+            face,
+            l.card_avatar,
+            || false,
+            move || state.live.me().as_ref().and_then(scene::status_dot),
+        ))
         .child(
             label(name, l.big_name)
                 .font_weight(weight(l.semibold))

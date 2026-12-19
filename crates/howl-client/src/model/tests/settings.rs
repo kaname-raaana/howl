@@ -132,6 +132,8 @@ fn every_setting_lasts_across_a_restart() {
         Action::SetShareVolume(quiet),
         Action::SetShareSound(false),
         Action::SetMuted(true),
+        Action::SetAvailability(Availability::Busy),
+        Action::SetNote(Some("开会".into())),
     ] {
         t.act(action);
     }
@@ -148,6 +150,8 @@ fn every_setting_lasts_across_a_restart() {
         echo_cancel: true,
         cues: false,
         notify: false,
+        availability: Availability::Busy,
+        note: Some("开会".into()),
         avatar: None,
         transmit: Transmit::Key,
         threshold: Threshold::Level(-30),

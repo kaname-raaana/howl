@@ -1,8 +1,8 @@
 //! 试音 beside 激活阈值's meter: off in voice and on the loudspeaker,
-//! each with its reason under the meter; out of voice, on headphones, a
-//! press plays the microphone back until a second press or the page
-//! closes. On an output whose type does not say where it plays, a press
-//! asks first.
+//! each with its reason under the meter; out of voice, still connected,
+//! on headphones, a press plays the microphone back until a second press
+//! or the page closes. On an output whose type does not say where it
+//! plays, a press asks first.
 
 use std::sync::{Arc, Mutex};
 
@@ -105,12 +105,15 @@ fn the_mic_test_plays_out_of_voice_on_headphones_until_it_ends() {
         ),
         mic.clone(),
     );
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     app.press("id:settings").unwrap();
     app.wait_id("role:tab[语音]");
     until(&mut app, "off in voice", |a| off(a, "语音中无法试音"));
-    app.press("role:button[离开]").unwrap();
-    app.wait_id("role:button[加入]");
+    // 离开语音 keeps the server connected: 试音 needs no disconnect.
+    app.press("role:button[离开语音]").unwrap();
+    until(&mut app, "out of voice, connected", |a| {
+        named(a, "加入语音").is_some()
+    });
     until(&mut app, "off on the loudspeaker", |a| {
         mic.metering() && off(a, "请戴上耳机再试音")
     });

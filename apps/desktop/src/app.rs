@@ -159,6 +159,7 @@ pub fn App() -> impl IntoElement {
     if let Some(state) = started {
         on_reopen(move || state.show_window());
         tray::tray(state);
+        crate::idle::watch();
     }
     let mut attributes = WindowAttributes::default();
     if SYSTEM_TITLE_BAR.get().is_none() {

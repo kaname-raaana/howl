@@ -4,11 +4,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use super::*;
 use crate::rev::{MIN_PEER_REV, WIRE_REV, released};
 use crate::{
-    Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId, ChannelInfo,
-    ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color, Denied, Hash,
-    InviteInfo, LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Reach, Role, SayId,
-    ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token, User,
-    UserId, VoiceId, VoiceQuality, VoiceSetup, VoiceState,
+    Availability, Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId,
+    ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color, Denied,
+    Hash, InviteInfo, LaneId, LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Reach, Role,
+    SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token,
+    User, UserId, VoiceId, VoiceQuality, VoiceSetup, VoiceState,
 };
 
 /// A value of each root type the links carry.
@@ -71,11 +71,14 @@ fn user(n: u8) -> User {
         state: VoiceState {
             muted: true,
             deafened: false,
+            off: n.is_multiple_of(2),
         },
         avatar: Some(hash(n)),
         admin: n.is_multiple_of(2),
         color: Color::new(n % Color::COUNT).unwrap(),
         silenced: n.is_multiple_of(3),
+        availability: Availability::Busy,
+        note: n.is_multiple_of(2).then(|| "开会中".into()),
     }
 }
 
@@ -158,11 +161,13 @@ fn samples() -> Vec<(String, Sample)> {
             name: "Ann".into(),
             avatar: None,
             invite: Some(Token([7; 16])),
+            off: false,
         }),
         O(Open::Session {
             name: "Bob".into(),
             avatar: Some(hash(1)),
             invite: None,
+            off: true,
         }),
         O(Open::Blobs),
         Client(C::Ping),
@@ -170,6 +175,7 @@ fn samples() -> Vec<(String, Sample)> {
         Client(C::SetState(VoiceState {
             muted: false,
             deafened: true,
+            off: true,
         })),
         Client(C::Say {
             say_id: SayId([6; 6]),
@@ -181,6 +187,7 @@ fn samples() -> Vec<(String, Sample)> {
             }],
             image: None,
             file: None,
+            channel: None,
         }),
         Client(C::Say {
             say_id: SayId([7; 6]),
@@ -188,6 +195,7 @@ fn samples() -> Vec<(String, Sample)> {
             mentions: vec![],
             image: chat(1).image,
             file: None,
+            channel: Some(ChannelId(2)),
         }),
         Client(C::Rename("Ann Lee".into())),
         Client(C::Members),
@@ -486,6 +494,19 @@ fn samples() -> Vec<(String, Sample)> {
     ] {
         out.push(Server(S::ShareRefused(refusal)));
     }
+    // Samples of later revisions come last, so each earlier one keeps its
+    // name in the corpus.
+    out.extend([
+        Client(C::SetAvailability {
+            availability: Availability::Away,
+            note: Some("午饭".into()),
+        }),
+        Server(S::Availability {
+            id: id(2),
+            availability: Availability::Busy,
+            note: None,
+        }),
+    ]);
     let mut named = Vec::new();
     for sample in out {
         let n = named
@@ -511,19 +532,15 @@ fn variants(root: &str, rev: u16) -> BTreeSet<u32> {
 #[test]
 fn the_samples_hold_every_variant_of_every_root() {
     let samples = samples();
-    for root in ROOTS.map(|(name, _)| name) {
-        let seen: BTreeSet<u32> = (samples.iter())
-            .filter(|(_, s)| s.root() == root)
-            .map(|(_, s)| {
-                Reader {
-                    buf: &s.wire(1).unwrap(),
-                    rev: 1,
-                }
-                .variant()
-                .unwrap()
-            })
-            .collect();
-        assert_eq!(seen, variants(root, 1), "{root}");
+    for rev in MIN_PEER_REV..=WIRE_REV {
+        for root in ROOTS.map(|(name, _)| name) {
+            let seen: BTreeSet<u32> = (samples.iter())
+                .filter(|(_, s)| s.root() == root)
+                .filter_map(|(_, s)| s.wire(rev).ok())
+                .map(|buf| Reader { buf: &buf, rev }.variant().unwrap())
+                .collect();
+            assert_eq!(seen, variants(root, rev), "{root} at {rev}");
+        }
     }
 }
 
@@ -717,14 +734,27 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Each sample's bytes at `rev`, and that they read back as the sample.
-/// A sample of a variant the revision lacks has none.
+/// `bytes` read at `rev` as `sample`: whole at `WIRE_REV`, and at an older
+/// revision, which lacks later fields, as what writes the same bytes.
+fn reads_as(sample: &Sample, bytes: &[u8], rev: u16, name: &str) {
+    let read = sample.read(bytes, rev);
+    if rev == WIRE_REV {
+        assert_eq!(read.as_ref(), Ok(sample), "{name}");
+    } else {
+        assert_eq!(sample.wire(rev).as_deref(), Ok(bytes), "{name}");
+        let again = read.map(|s| s.wire(rev).ok());
+        assert_eq!(again, Ok(Some(bytes.to_vec())), "{name}");
+    }
+}
+
+/// Each sample's bytes at `rev`, which read back as the sample. A sample
+/// of a variant the revision lacks has none.
 fn corpus_text(rev: u16) -> String {
     let mut text = String::new();
     for (name, sample) in samples() {
         match sample.wire(rev) {
             Ok(bytes) => {
-                assert_eq!(sample.read(&bytes, rev), Ok(sample), "{name}");
+                reads_as(&sample, &bytes, rev, &name);
                 text += &format!("{name} {}\n", hex(&bytes));
             }
             Err(WireError::NotInRev { .. }) => {}
@@ -841,7 +871,7 @@ fn the_corpus_reads_as_the_samples() {
                 .map(|i| u8::from_str_radix(&bytes[i..i + 2], 16).unwrap())
                 .collect();
             let (_, sample) = samples.iter().find(|(n, _)| n == name).unwrap();
-            assert_eq!(sample.read(&bytes, rev).as_ref(), Ok(sample), "{name}");
+            reads_as(sample, &bytes, rev, name);
         }
     }
 }

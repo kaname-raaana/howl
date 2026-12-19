@@ -5,15 +5,17 @@ use std::collections::HashSet;
 
 use howl_client::LinkMark;
 use howl_client::{
-    Audio, AudioDevice, AudioDirection, AudioError, Color, Delivery, Denied, Failure, LEVEL_FLOOR,
-    MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest, MicTestBlock, Names, Notice,
-    NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings, Status, Threshold, Transmit,
-    UserId,
+    Audio, AudioDevice, AudioDirection, AudioError, Availability, Color, Delivery, Denied, Failure,
+    LEVEL_FLOOR, MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest, MicTestBlock,
+    Names, Notice, NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings, Status,
+    Threshold, Transmit, UserId,
 };
 use howl_client::{Ban, BanTarget, Channel, ChannelId, Chat, DeviceKind, DeviceName};
+use nsh_core::prelude::Rgba;
 use pinyin::ToPinyin;
 
 use crate::language::Word;
+use crate::theme::Palette;
 use crate::{strings, theme};
 
 mod runs;
@@ -38,12 +40,14 @@ impl Mark {
     /// `me` is this user's own state and the server `m` is on, when `m` is
     /// this user: the server's copy lags until it echoes. The microphone
     /// reaches at most the one server the core names, so on any other this
-    /// user is muted.
+    /// user is muted. Out of voice no one talks or hears there: no mark.
     pub fn of(m: &Member, me: Option<(&Settings, ServerKey)>) -> Mark {
         let (muted, sound_off) = me.map_or((m.muted, m.deafened), |(s, server)| {
             (s.talking_to != Some(server), s.sound_off)
         });
-        if m.silenced {
+        if !m.in_voice {
+            Mark::None
+        } else if m.silenced {
             Mark::Silenced
         } else if sound_off {
             Mark::SoundOff
@@ -312,13 +316,15 @@ pub fn person_menu(
 }
 
 /// Whether this user, as an admin, may move `target` to another channel:
-/// anyone else online, while the server is online.
+/// anyone else in voice, while the server is online. An admin's move keeps
+/// someone out of voice out of it, so it would move only whose chat they
+/// read.
 pub fn can_move(server: &Server, target: UserId) -> bool {
     server.room.as_ref().is_some_and(|room| {
         Phase::of(Some(server)) == Phase::Online
             && is_admin(room)
             && target != room.me
-            && room.members.iter().any(|m| m.id == target)
+            && room.members.iter().any(|m| m.id == target && m.in_voice)
     })
 }
 
@@ -511,6 +517,10 @@ pub struct ServerMenu {
     /// Forget the server on this device, after `remove_server_confirm`:
     /// any saved server, online or not.
     pub remove: bool,
+    /// 断开连接, which `Core::leave` does: end the link and its call, and
+    /// keep the server saved, while it connects, is online or retries. Out
+    /// of voice no call bar holds 离开, so the menu does.
+    pub disconnect: bool,
 }
 
 pub fn server_menu(server: Option<&Server>) -> ServerMenu {
@@ -527,6 +537,7 @@ pub fn server_menu(server: Option<&Server>) -> ServerMenu {
         server_settings: admin,
         members: online && !admin,
         remove: true,
+        disconnect: Phase::of(Some(server)).call_state().is_some(),
     }
 }
 
@@ -669,22 +680,171 @@ pub fn member_list(members: &[MemberInfo], online: Option<&Room>) -> Vec<MemberR
     rows
 }
 
-/// The people the server holds in `channel`, in the order every list
-/// shows people: neither speech nor a server that lists them again in its
-/// own order moves one.
+/// The people in the voice of `channel`, in the order every list shows
+/// people: neither speech nor a server that lists them again in its own
+/// order moves one.
 pub fn people_in(room: &Room, channel: ChannelId) -> Vec<Member> {
     let mut people: Vec<_> = (room.members.iter())
-        .filter(|m| m.channel == channel)
+        .filter(|m| m.channel == channel && m.in_voice)
         .cloned()
         .collect();
     in_order(&mut people);
     people
 }
 
-/// The people of this user's channel, this user among them, as
-/// `people_in` lists them.
+/// The channel the stage shows: this user's while in voice, the one a
+/// move of theirs goes to first; out of it, the one whose chat shows,
+/// whose voice 加入语音 joins.
+pub fn stage_channel(room: &Room) -> Option<ChannelId> {
+    if in_voice(room) {
+        destination(room)
+    } else {
+        viewed(room)
+    }
+}
+
+/// The people in the voice of the channel the stage shows, this user
+/// among them while in it, as `people_in` lists them: in voice, of the
+/// channel the server holds them in.
 pub fn stage(room: &Room) -> Vec<Member> {
-    me(room).map_or_else(Vec::new, |me| people_in(room, me.channel))
+    let channel = match me(room) {
+        Some(me) if me.in_voice => Some(me.channel),
+        _ => viewed(room),
+    };
+    channel.map_or_else(Vec::new, |c| people_in(room, c))
+}
+
+/// The people online on the server who are in no voice, this user among
+/// them while out of it, in the order every list shows people. The
+/// channel tree lists them last, under `strings::NOT_IN_VOICE`.
+pub fn out_of_voice(room: &Room) -> Vec<Member> {
+    let mut people: Vec<_> = (room.members.iter())
+        .filter(|m| !m.in_voice)
+        .cloned()
+        .collect();
+    in_order(&mut people);
+    people
+}
+
+/// This user is in the voice of the server, as they chose.
+pub fn in_voice(room: &Room) -> bool {
+    me(room).is_some_and(|m| m.in_voice)
+}
+
+/// Whether 离开语音 shows for `server`: online, in its voice, on a server
+/// that knows voice apart from being online.
+pub fn can_leave_voice(server: &Server) -> bool {
+    let room = server.room.as_ref();
+    Phase::of(Some(server)) == Phase::Online && room.is_some_and(|r| r.presence && in_voice(r))
+}
+
+/// Whether 加入语音 shows for `server`: online and out of its voice. It
+/// joins the voice of the channel whose chat shows, `viewed`.
+pub fn can_join_voice(server: &Server) -> bool {
+    let room = server.room.as_ref();
+    Phase::of(Some(server)) == Phase::Online && room.is_some_and(|r| !in_voice(r))
+}
+
+/// Whether a channel's menu offers 查看消息 for `channel`: in voice, where
+/// opening a channel moves the call, on a server that takes a message in
+/// a channel other than this user's, for a chat that does not show yet.
+pub fn can_view_chat(server: &Server, channel: ChannelId) -> bool {
+    let room = server.room.as_ref();
+    can_leave_voice(server)
+        && room.is_some_and(|r| r.channel(channel).is_some() && viewed(r) != Some(channel))
+}
+
+/// Whether the availability and its text show for this user to set: some
+/// server of theirs knows of them, as one before that shows everyone
+/// online; or the user chose other than 在线, which then still holds on
+/// this device, such as 请勿打扰 keeping notifications away, so they can
+/// undo it.
+pub fn shows_status(servers: &[Server], settings: Option<&Settings>) -> bool {
+    let chosen = settings.is_some_and(|s| s.availability != Availability::Online);
+    chosen || (servers.iter()).any(|s| s.room.as_ref().is_some_and(|r| r.presence))
+}
+
+/// The dot on a person's avatar that tells whether to reach them. Online
+/// shows none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dot {
+    Away,
+    Busy,
+}
+
+impl Dot {
+    pub fn color(self, p: &Palette) -> Rgba {
+        match self {
+            Dot::Away => p.presence_away,
+            Dot::Busy => p.presence_busy,
+        }
+    }
+
+    /// What a tooltip and assistive technology say of it.
+    pub fn word(self) -> Word {
+        match self {
+            Dot::Away => strings::AWAY,
+            Dot::Busy => strings::BUSY,
+        }
+    }
+}
+
+pub fn status_dot(m: &Member) -> Option<Dot> {
+    match m.availability {
+        Availability::Online => None,
+        Availability::Away => Some(Dot::Away),
+        Availability::Busy => Some(Dot::Busy),
+    }
+}
+
+/// What a person's row says on hover, or their card below the name: the
+/// availability with its text, as `在线`, `暂离 · 开会`.
+pub fn status_line(m: &Member) -> String {
+    let word = status_dot(m).map_or(strings::ONLINE, Dot::word).get();
+    match &m.note {
+        Some(note) => format!("{word} · {note}"),
+        None => word.to_owned(),
+    }
+}
+
+/// One choice of the availability's menu or page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusChoice {
+    pub availability: Availability,
+    pub label: Word,
+    /// What it does on this device, under the label.
+    pub detail: Option<Word>,
+    /// The user's choice: checked.
+    pub chosen: bool,
+}
+
+/// The choices of availability, in the order the menu and the page list
+/// them, the user's one checked.
+pub fn status_choices(settings: Option<&Settings>) -> [StatusChoice; 3] {
+    let chosen = settings.map_or(Availability::Online, |s| s.availability);
+    [
+        (Availability::Online, strings::ONLINE, None),
+        (Availability::Away, strings::AWAY, None),
+        (Availability::Busy, strings::BUSY, Some(strings::BUSY_NOTE)),
+    ]
+    .map(|(availability, label, detail)| StatusChoice {
+        availability,
+        label,
+        detail,
+        chosen: availability == chosen,
+    })
+}
+
+/// The value of the phone's 状态 row: the availability chosen.
+pub fn status_value(settings: Option<&Settings>) -> Word {
+    let chosen = status_choices(settings).into_iter().find(|c| c.chosen);
+    chosen.map_or(strings::ONLINE, |c| c.label)
+}
+
+/// Whether this device shows message notifications: 消息通知 is on and the
+/// user is not 请勿打扰.
+pub fn notifies(settings: &Settings) -> bool {
+    settings.notify && settings.availability != Availability::Busy
 }
 
 pub fn channel_of<'a>(room: &'a Room, m: &Member) -> Option<&'a str> {
@@ -692,10 +852,26 @@ pub fn channel_of<'a>(room: &'a Room, m: &Member) -> Option<&'a str> {
 }
 
 /// The channel the views put this user in: the one a move of theirs goes
-/// to, else the one the server holds them in. Whom they hear, and where
-/// a message of theirs may go, follow `Member::channel` alone.
+/// to, else the one the server holds them in. Whom they hear follows
+/// `Member::channel` alone; where a message goes, `viewed`.
 pub fn destination(room: &Room) -> Option<ChannelId> {
     room.going.or_else(|| me(room).map(|m| m.channel))
+}
+
+/// The channel whose chat shows: the one the user chose to read, else
+/// `destination`. A message the user writes goes there.
+pub fn viewed(room: &Room) -> Option<ChannelId> {
+    room.viewing.or_else(|| destination(room))
+}
+
+/// Whether a message may go to `channel`, the one whose chat shows: any
+/// channel of the room, in voice or out of it. A server that knows no
+/// voice apart from being online takes one only where it holds the user,
+/// with no move of theirs on its way: it puts the message there.
+pub fn can_post(room: &Room, channel: ChannelId) -> bool {
+    let held = me(room).is_some_and(|m| m.channel == channel);
+    room.channel(channel).is_some()
+        && (room.presence || (held && destination(room) == Some(channel)))
 }
 
 /// The name of `destination`.
@@ -1211,10 +1387,9 @@ pub fn countdown(retry_at_ms: u64, now_ms: u64) -> String {
     )
 }
 
-/// Whether 重新发送 can send `m`, a failed message of the chat shown,
-/// which is this user's channel: only while the server is online, and
-/// only as its author. A message of an identity this device used before
-/// an import stays failed.
+/// Whether 重新发送 can send `m`, a failed message of the chat shown:
+/// only while the server is online, and only as its author. A message of
+/// an identity this device used before an import stays failed.
 pub fn can_resend(server: Option<&Server>, m: &Message) -> bool {
     Phase::of(server) == Phase::Online
         && server
@@ -1231,17 +1406,23 @@ pub fn needs_user(server: &Server) -> bool {
     )
 }
 
-/// The call the dock and the call bar show, from the first try until 离开
-/// or a refusal: on the server the microphone goes to, whatever server
-/// the window shows. Another server this user is on, as one the core
-/// reconnects at start, holds no call until 加入 brings it there: the
-/// microphone goes only where the user took it.
+/// The call the dock and the call bar show, from the first try until 离开,
+/// 离开语音 or a refusal: on the server the microphone goes to, whatever
+/// server the window shows. Another server this user is on, as one the
+/// core reconnects at start, holds no call until 加入 brings it there: the
+/// microphone goes only where the user took it. Out of voice the core
+/// closes the microphone, so no call shows until 加入语音.
 pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'a Server> {
     let active = settings?.active?;
     servers
         .iter()
         .find(|s| s.key == active)
         .filter(|s| Phase::of(Some(s)).call_state().is_some())
+        .filter(|s| {
+            s.room
+                .as_ref()
+                .is_none_or(|r| me(r).is_none_or(|m| m.in_voice))
+        })
 }
 
 /// The title over the channel column: the shown server's label, which
@@ -1868,6 +2049,10 @@ mod tests {
         };
         let here = Some((&settings, ServerKey([1; 32])));
         assert_eq!(Mark::of(&m, here), Mark::Silenced);
+        // Out of voice there is no voice to mark.
+        m.in_voice = false;
+        assert_eq!(Mark::of(&m, here), Mark::None);
+        assert_eq!(Mark::of(&m, None), Mark::None);
         assert_eq!(
             spoken_member("m1", false, Mark::Silenced),
             "m1，已被管理员禁麦"
@@ -1984,6 +2169,149 @@ mod tests {
 
     fn server(status: Status, room: Option<Room>) -> Server {
         fixture::server(howl_client::ServerKey([0; 32]), status, room)
+    }
+
+    fn off(m: Member) -> Member {
+        Member {
+            in_voice: false,
+            ..m
+        }
+    }
+
+    fn names(people: Vec<Member>) -> Vec<String> {
+        people.into_iter().map(|m| m.name).collect()
+    }
+
+    /// Someone out of voice leaves every channel's voice for a group of
+    /// their own, which the tree lists last; this user too, as they chose.
+    #[test]
+    fn people_out_of_voice_list_apart_from_every_channel() {
+        let r = room(
+            1,
+            vec![
+                member(1, 1),
+                off(member(3, 1)),
+                member(4, 2),
+                off(member(2, 2)),
+            ],
+        );
+        assert_eq!(names(stage(&r)), ["m1"]);
+        assert_eq!(names(people_in(&r, ChannelId(2))), ["m4"]);
+        assert_eq!(names(out_of_voice(&r)), ["m2", "m3"]);
+        assert!(in_voice(&r));
+        let mut out = r.clone();
+        out.members[0].in_voice = false;
+        assert!(!in_voice(&out));
+        assert_eq!(names(stage(&out)), Vec::<String>::new());
+        assert_eq!(names(out_of_voice(&out)), ["m1", "m2", "m3"]);
+        // Out of voice the stage shows the channel whose chat shows.
+        out.viewing = Some(ChannelId(2));
+        assert_eq!(stage_channel(&out), Some(ChannelId(2)));
+        assert_eq!(names(stage(&out)), ["m4"]);
+    }
+
+    /// 暂离 and 请勿打扰 show a dot in their tokens' colors, 在线 none; the
+    /// text follows the availability.
+    #[test]
+    fn the_dot_shows_only_away_and_busy() {
+        let with = |availability, note: Option<&str>| Member {
+            availability,
+            note: note.map(Into::into),
+            ..member(2, 1)
+        };
+        assert_eq!(status_dot(&with(Availability::Online, None)), None);
+        assert_eq!(status_dot(&with(Availability::Away, None)), Some(Dot::Away));
+        assert_eq!(status_dot(&with(Availability::Busy, None)), Some(Dot::Busy));
+        let p = theme::Theme::Light.palette();
+        assert_eq!(Dot::Away.color(&p), p.warning);
+        assert_eq!(Dot::Busy.color(&p), p.danger);
+        let busy = with(Availability::Busy, Some("开会"));
+        assert_eq!(status_line(&busy), "请勿打扰 · 开会");
+        assert_eq!(status_line(&with(Availability::Online, None)), "在线");
+    }
+
+    /// The menu and the page check the user's choice; 请勿打扰 says it
+    /// shows no message notifications, and does so.
+    #[test]
+    fn the_status_choices_check_the_users_one() {
+        let busy = Settings {
+            availability: Availability::Busy,
+            ..fixture::settings()
+        };
+        let choices = status_choices(Some(&busy));
+        let chosen: Vec<_> = (choices.iter().filter(|c| c.chosen))
+            .map(|c| c.availability)
+            .collect();
+        assert_eq!(chosen, [Availability::Busy]);
+        let labels = choices.map(|c| c.label);
+        assert_eq!(labels, [strings::ONLINE, strings::AWAY, strings::BUSY]);
+        assert_eq!(choices[2].detail, Some(strings::BUSY_NOTE));
+        assert_eq!(status_value(Some(&busy)), strings::BUSY);
+        assert_eq!(status_value(None), strings::ONLINE);
+        assert!(!notifies(&busy));
+        assert!(notifies(&fixture::settings()));
+    }
+
+    /// A message goes to the channel whose chat shows, in voice or out of
+    /// it. A server that knows no voice apart from being online takes one
+    /// only where it holds this user.
+    #[test]
+    fn a_message_goes_to_the_channel_whose_chat_shows() {
+        let mut r = room(1, vec![member(1, 1)]);
+        r.viewing = Some(ChannelId(2));
+        assert_eq!(viewed(&r), Some(ChannelId(2)));
+        let place = crate::drafts::Place::of(&server(Status::Online, Some(r.clone())));
+        assert_eq!(place.map(|p| p.channel), Some(ChannelId(2)));
+        assert!(can_post(&r, ChannelId(2)));
+        r.members[0].in_voice = false;
+        assert!(can_post(&r, ChannelId(2)));
+        assert!(!can_post(&r, ChannelId(9)), "no such channel");
+        r.presence = false;
+        assert!(!can_post(&r, ChannelId(2)));
+        assert!(can_post(&r, ChannelId(1)));
+        r.going = Some(ChannelId(2));
+        assert!(!can_post(&r, ChannelId(2)), "the move has not landed");
+        assert!(!can_post(&r, ChannelId(1)), "the server will move them");
+    }
+
+    /// 离开语音 and 查看消息 show in voice on a server that knows it, 加入语音
+    /// out of it, and the status only where a server knows it. An admin
+    /// moves no one out of voice.
+    #[test]
+    fn the_voice_keys_follow_this_users_voice() {
+        let mut r = room(1, vec![member(1, 1), off(member(2, 1)), member(3, 1)]);
+        r.members[0].admin = true;
+        let online = server(Status::Online, Some(r.clone()));
+        assert!(can_leave_voice(&online));
+        assert!(!can_join_voice(&online));
+        assert!(move_targets(&online, UserId([2; 32])).is_empty());
+        assert_eq!(move_targets(&online, UserId([3; 32])).len(), 1);
+        // In voice, another channel's chat shows without a move.
+        assert!(can_view_chat(&online, ChannelId(2)));
+        assert!(!can_view_chat(&online, ChannelId(1)), "it shows");
+        assert!(!can_view_chat(&online, ChannelId(9)), "no such channel");
+        let mut out = r.clone();
+        out.members[0].in_voice = false;
+        let out = server(Status::Online, Some(out));
+        assert!(!can_leave_voice(&out));
+        assert!(can_join_voice(&out));
+        assert!(!can_view_chat(&out, ChannelId(2)), "a press shows it");
+        let mut old = r;
+        old.presence = false;
+        let old = server(Status::Online, Some(old));
+        assert!(!can_leave_voice(&old));
+        assert!(!can_view_chat(&old, ChannelId(2)));
+        let here = fixture::settings();
+        assert!(!shows_status(std::slice::from_ref(&old), Some(&here)));
+        assert!(shows_status(&[old.clone(), online], Some(&here)));
+        // 请勿打扰 chosen where a server knew it holds back notifications
+        // here, so it shows to undo with only older servers left.
+        let busy = Settings {
+            availability: Availability::Busy,
+            ..here
+        };
+        assert!(shows_status(&[old], Some(&busy)));
+        assert!(shows_status(&[], Some(&busy)));
     }
 
     #[test]
@@ -3209,6 +3537,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 remove: false,
+                disconnect: false,
             }
         );
         let mut ann = member(1, 1);
@@ -3230,6 +3559,7 @@ mod tests {
                 server_settings: true,
                 members: false,
                 remove: true,
+                disconnect: true,
             }
         );
         // Retrying with a dimmed room disables every online/admin server
@@ -3244,6 +3574,7 @@ mod tests {
                 server_settings: false,
                 members: false,
                 remove: true,
+                disconnect: true,
             }
         );
         let mut plain_bob = bob.clone();
@@ -3258,11 +3589,15 @@ mod tests {
                 server_settings: false,
                 members: true,
                 remove: true,
+                disconnect: true,
             }
         );
         let off_closed = server(Status::Off, None);
         assert!(!server_menu(Some(&off_closed)).copy_invite);
         assert!(server_menu(Some(&off_closed)).remove);
+        assert!(!server_menu(Some(&off_closed)).disconnect, "no link to end");
+        let connecting = server(Status::Connecting { attempt: 0 }, None);
+        assert!(server_menu(Some(&connecting)).disconnect, "on its way");
         let version = closed_member.room.as_ref().unwrap().version;
         assert_eq!(
             server_version(Some(&closed_member)),

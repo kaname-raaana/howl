@@ -71,6 +71,10 @@ pub trait Media: Send + 'static {
     /// The speaker's session ended and the client never names it again, so
     /// the media may drop what it holds for it, its gain included.
     fn forget(&mut self, _speaker: u32) {}
+    /// The speaker's voice stops here now: the media drops what it holds
+    /// to play of it and keeps its gain. Their next packet plays as their
+    /// first.
+    fn hush(&mut self, _speaker: u32) {}
     /// Reports each speaker that started or stopped playing since the last
     /// call, and `MIC` for the user's own speech. The media decides how
     /// long a pause ends speech.
@@ -299,10 +303,10 @@ impl Client {
 
     /// Sends a chat message to `channel` on `server`. Each one is a
     /// message of its own, so the text may repeat. Only the core knows
-    /// whether this user is still in that channel when it reads the
-    /// message, so it answers, once it has: `Ok` if it kept the message,
-    /// to send or as failed, else why not. The text goes as `chat_text`
-    /// makes it. Never blocks.
+    /// whether that channel takes it when it reads the message, as
+    /// `Model::say` tells, so it answers, once it has: `Ok` if it kept
+    /// the message, to send or as failed, else why not. The text goes as
+    /// `chat_text` makes it. Never blocks.
     pub fn say(
         &self,
         server: ServerKey,
@@ -343,8 +347,9 @@ impl Client {
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
     }
 
-    /// Sends a failed message again, if the user is in its channel and
-    /// the server is online. The core answers once it has read it: `Ok`,
+    /// Sends a failed message again, in its channel, if the server is
+    /// online and still has that channel; one before wire revision 3 only
+    /// while the user is there. The core answers once it has read it: `Ok`,
     /// or why the message stays failed, as for a new one. Never blocks.
     pub fn resend(&self, id: i64) -> impl Future<Output = Sent> + Send + use<> {
         let (kept, answer) = oneshot::channel();
@@ -603,6 +608,7 @@ async fn run(
                     name,
                     avatar,
                     invite,
+                    off,
                 } => {
                     let dial = Dial {
                         addr,
@@ -611,6 +617,7 @@ async fn run(
                         name,
                         avatar,
                         invite,
+                        off,
                     };
                     let handle =
                         Handle::spawn(dial.clone(), server, link, events.clone(), video.clone());
@@ -674,6 +681,7 @@ async fn run(
                 Out::Sound(on) => media.set_sound(on),
                 Out::Gain { speaker, gain } => media.set_gain(speaker, gain),
                 Out::Forget(speaker) => media.forget(speaker),
+                Out::Hush(speaker) => media.hush(speaker),
                 Out::Denoise(on) => media.set_denoise(on),
                 Out::Threshold(threshold) => media.set_threshold(threshold),
                 Out::Meter(on) => media.set_metering(on),

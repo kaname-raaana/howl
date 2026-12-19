@@ -234,7 +234,7 @@ fn first_launch_checks_the_form_and_joins_muted_on_enter() {
 }
 
 #[test]
-fn first_launch_resumes_and_the_avatar_starts_at_voice_once() {
+fn first_launch_resumes_and_settings_start_at_voice_once() {
     let dirs = tempfile::tempdir().unwrap();
     let config = || crate::support::first_launch(dirs.path().join("me"));
     let mut app = start(config());
@@ -261,7 +261,7 @@ fn first_launch_resumes_and_the_avatar_starts_at_voice_once() {
     app.wait_id("id:dock-avatar");
     app.wait_id("id:guide-veil");
     points_to(&app, "id:own");
-    app.press("id:dock-avatar").unwrap();
+    app.press("id:settings").unwrap();
     app.wait_id("role:header[语音]");
     app.press("id:guide-next").unwrap();
     app.wait_id("role:header[通知]");
@@ -269,7 +269,9 @@ fn first_launch_resumes_and_the_avatar_starts_at_voice_once() {
     app.press("id:settings").unwrap();
     app.wait_id("role:header[外观]");
     app.press_window_close("settings").unwrap();
+    // The avatar opens the status menu; its 个人资料… opens 身份.
     app.press("id:dock-avatar").unwrap();
+    app.choose_menu_item("个人资料…").unwrap();
     app.wait_id("role:header[身份]");
     assert_eq!(app.count("id:guide-veil"), 0);
     drop(app);

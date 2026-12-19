@@ -11,7 +11,7 @@ fn a_member_sees_every_member_offline_ones_too() {
     crate::support::drives(&[howl_ui::flows::MEMBER_LIST]);
     let dirs = tempfile::tempdir().unwrap();
     let (addr, key, mut app) = join_server(dirs.path());
-    until(&mut app, "the room", |a| named(a, "离开").is_some());
+    until(&mut app, "the room", |a| named(a, "离开语音").is_some());
     let ding = Peer::join(&dirs.path().join("ding"), addr, key, "小丁", 0, false);
     until(&mut app, "小丁 in", |a| named(a, "小丁").is_some());
     drop(ding);

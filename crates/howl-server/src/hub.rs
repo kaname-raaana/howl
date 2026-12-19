@@ -3,11 +3,12 @@
 //! blobs without their bytes.
 
 use howl_proto::{
-    BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile, ClientMsg,
-    CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS,
-    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL,
-    Picture, Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd, Token, UNREAD_PARTS,
-    User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, now_ms,
+    Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
+    ClientMsg, CloseReason, Color, Denied, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash,
+    KEPT_MENTIONS, LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST,
+    PUT_REFILL, Picture, Posted, Purpose, RELAY_BITRATES, ServerInfo, ServerMsg, ShareEnd,
+    ShareRefusal, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV,
+    now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -137,6 +138,8 @@ pub struct Login {
     pub name: String,
     pub avatar: Option<Hash>,
     pub invite: Option<Token>,
+    /// The session starts out of voice.
+    pub off: bool,
     /// The link's address, the only one voice may come from.
     pub ip: IpAddr,
     pub conn: u64,
@@ -167,6 +170,10 @@ struct Session {
     ip: IpAddr,
     out: Outbox,
     place: Place,
+    /// As the client last told it; a new session starts `Online` with no
+    /// note, and the client sends its own.
+    availability: Availability,
+    note: Option<String>,
     /// Where the other end of each of its lanes may punch it.
     candidates: Vec<Candidate>,
     /// Dropped with the session, which ends its blob links; its receivers
@@ -417,6 +424,7 @@ impl Hub {
             name,
             avatar,
             invite,
+            off,
             ip,
             conn,
             rev,
@@ -457,7 +465,8 @@ impl Hub {
             self.touch(hash);
         }
         let voice = VoiceSetup::generate(VoiceId(self.new_id()));
-        let place = Place::new(self.book.info.channels[0].id, self.book.is_silenced(id));
+        let mut place = Place::new(self.book.info.channels[0].id, self.book.is_silenced(id));
+        place.state.off = off;
         let _ = self.voice.send(ToVoice::Add(voice.clone(), ip, place));
         let mut users: Vec<_> = self
             .online
@@ -475,6 +484,8 @@ impl Hub {
             admin: self.book.is_admin(id),
             color,
             silenced: place.silenced,
+            availability: Availability::Online,
+            note: None,
         };
         users.push(me.clone());
         let info = self.book.info.clone();
@@ -501,6 +512,8 @@ impl Hub {
             ip,
             out,
             place,
+            availability: Availability::Online,
+            note: None,
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
             stored: VecDeque::new(),
@@ -580,11 +593,31 @@ impl Hub {
                     },
                 );
             }
-            ClientMsg::SetState(state) => {
-                if state != place.state {
-                    s.place.state = state;
-                    let _ = self.voice.send(ToVoice::Place(s.voice, s.place));
-                    self.send(To::All, ServerMsg::State { id, state });
+            ClientMsg::SetState(state) if state != place.state => {
+                // Out of voice, a user holds no share and watches none.
+                if state.off {
+                    let news = self.shares.leave(id, ShareEnd::Stopped, Instant::now());
+                    self.deliver(news);
+                }
+                // A delivery may have dropped the session.
+                let Some(s) = self.online.get_mut(&id) else {
+                    return;
+                };
+                s.place.state = state;
+                let _ = self.voice.send(ToVoice::Place(s.voice, s.place));
+                self.send(To::All, ServerMsg::State { id, state });
+            }
+            ClientMsg::SetState(_) => {}
+            ClientMsg::SetAvailability { availability, note } => {
+                if (availability, &note) != (s.availability, &s.note) {
+                    s.availability = availability;
+                    s.note.clone_from(&note);
+                    let news = ServerMsg::Availability {
+                        id,
+                        availability,
+                        note,
+                    };
+                    self.send(To::All, news);
                 }
             }
             ClientMsg::Say {
@@ -593,8 +626,17 @@ impl Hub {
                 mut mentions,
                 image,
                 file,
+                channel,
             } => {
-                let (name, color, channel) = (s.name.clone(), s.color, place.channel);
+                // Any member may post in any channel, as each is open to
+                // all: a message sent again lands where it was written,
+                // wherever its author is now. One written for a channel
+                // that went lands nowhere else.
+                let channel = channel.unwrap_or(place.channel);
+                if self.book.info.channel(channel).is_none() {
+                    return self.send(To::User(id), ServerMsg::NotSaid(say_id));
+                }
+                let (name, color) = (s.name.clone(), s.color);
                 let pictured = image.iter().flat_map(|p| [p.full, p.thumb]);
                 let named: Vec<_> = pictured.chain(file.as_ref().map(|f| f.hash)).collect();
                 // A client sends a message again when its link dropped
@@ -653,6 +695,8 @@ impl Hub {
                     self.send(To::All, ServerMsg::Renamed { id, name });
                 }
             }
+            // A client out of voice sends none.
+            ClientMsg::Share { .. } if place.state.off => {}
             ClientMsg::Share {
                 id: share,
                 kind,
@@ -673,6 +717,10 @@ impl Hub {
             ClientMsg::StopShare => {
                 let news = self.shares.stop(id, ShareEnd::Stopped);
                 self.deliver(news);
+            }
+            ClientMsg::Watch { share, .. } if place.state.off => {
+                let refused = ShareRefusal::NotSharing(share);
+                self.send(To::User(id), ServerMsg::ShareRefused(refused));
             }
             ClientMsg::Watch { share, decodes } => {
                 let lane = LaneId(self.new_id());
@@ -719,7 +767,8 @@ impl Hub {
     }
 
     /// Moves the user online as `id` to `channel`, as they asked or, `by`
-    /// an admin, as the admin did. The share and watch of the user end.
+    /// an admin, as the admin did. The share and watch of the user end. A
+    /// user out of voice stays out: no one else brings them into voice.
     fn relocate(&mut self, id: UserId, channel: ChannelId, by: Option<UserId>) {
         if self
             .online
@@ -1378,6 +1427,8 @@ impl Hub {
             admin: self.book.is_admin(id),
             color: session.color,
             silenced: self.book.is_silenced(id),
+            availability: session.availability,
+            note: session.note.clone(),
         }
     }
 }
@@ -1446,6 +1497,7 @@ mod tests {
             name: format!("u{conn}"),
             avatar: None,
             invite,
+            off: false,
             ip: [127, 0, 0, 1].into(),
             conn,
             rev: howl_proto::WIRE_REV,
@@ -1547,11 +1599,13 @@ mod tests {
         let _second = join(&mut hub, [2; 32], 3, 64);
         watcher.received();
         let muted = VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         };
         hub.act(first.id, 2, Act::Msg(ClientMsg::SetState(muted)));
         let late = Act::Msg(ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: "late".into(),
             mentions: Vec::new(),
@@ -2094,6 +2148,7 @@ mod tests {
             height: 256,
         };
         let say = Act::Msg(ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: String::new(),
             mentions: Vec::new(),
@@ -2301,6 +2356,7 @@ mod tests {
             ann.id,
             1,
             Act::Msg(ClientMsg::Say {
+                channel: None,
                 say_id: SayId::generate(),
                 text: "@u2 hi".into(),
                 mentions: vec![Mention {
@@ -2385,6 +2441,7 @@ mod tests {
             ann.id,
             1,
             Act::Msg(ClientMsg::Say {
+                channel: None,
                 say_id,
                 text: "dropped @u2".into(),
                 mentions: vec![Mention {
@@ -2407,5 +2464,267 @@ mod tests {
                 .is_none_or(|recent| recent.is_empty())
         );
         assert!(hub.parked[0].said.is_empty(), "Bob's login hears of none");
+    }
+
+    const LOBBY: ChannelId = ChannelId(1);
+    const SIDE: ChannelId = ChannelId(2);
+    /// Out of voice, with the user's mute and deafen kept for their return.
+    const OFF: VoiceState = VoiceState {
+        off: true,
+        muted: true,
+        deafened: false,
+    };
+
+    fn set_state(state: VoiceState) -> Act {
+        Act::Msg(ClientMsg::SetState(state))
+    }
+
+    fn say_to(channel: Option<ChannelId>, say_id: SayId) -> Act {
+        Act::Msg(ClientMsg::Say {
+            channel,
+            say_id,
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+        })
+    }
+
+    fn chats(got: &[ServerMsg]) -> Vec<(ChannelId, &Chat)> {
+        (got.iter())
+            .filter_map(|m| match m {
+                ServerMsg::Chat { channel, chat } => Some((*channel, chat)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A Say lands in the channel it names, or in the sender's own when it
+    /// names none, in voice or out of it. One that names a channel the
+    /// server lacks lands nowhere: its sender hears `NotSaid`. One sent
+    /// again finds the copy taken in the channel it landed in.
+    #[test]
+    fn a_say_lands_in_the_channel_it_names_or_the_senders_and_never_elsewhere() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        let missing = ChannelId(9);
+        for off in [false, true] {
+            let state = VoiceState {
+                off,
+                ..VoiceState::default()
+            };
+            hub.act(ann.id, 1, set_state(state));
+            for (to, lands) in [
+                (None, Some(LOBBY)),
+                (Some(LOBBY), Some(LOBBY)),
+                (Some(SIDE), Some(SIDE)),
+                (Some(missing), None),
+            ] {
+                ann.received();
+                bob.received();
+                let say_id = SayId::generate();
+                hub.act(ann.id, 1, say_to(to, say_id));
+                let got = bob.received();
+                let landed: Vec<_> = chats(&got).iter().map(|(c, _)| *c).collect();
+                assert_eq!(landed, Vec::from_iter(lands), "{to:?}, off: {off}");
+                let refused = ann.received().contains(&ServerMsg::NotSaid(say_id));
+                assert_eq!(refused, lands.is_none(), "{to:?}, off: {off}");
+            }
+        }
+        let say_id = SayId::generate();
+        hub.act(ann.id, 1, say_to(Some(SIDE), say_id));
+        let got = bob.received();
+        let [(SIDE, taken)] = chats(&got)[..] else {
+            panic!("{got:?}")
+        };
+        ann.received();
+        hub.act(ann.id, 1, say_to(Some(SIDE), say_id));
+        assert!(bob.received().is_empty(), "taken once");
+        let again = ann.received();
+        assert_eq!(chats(&again), [(SIDE, taken)]);
+    }
+
+    /// A session opened out of voice starts out of it: its Welcome, the
+    /// others' `Joined` and the relay all hold it off, so no one hears a
+    /// user come into the first channel's voice and go again.
+    #[test]
+    fn a_session_opened_off_starts_out_of_voice() {
+        let (mut hub, mut voice) = hub();
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        bob.received();
+        let invite = Some(hub.book.member_invite());
+        let (mut login, mut ann) = login([1; 32], 1, 64, invite);
+        login.off = true;
+        hub.join(login, Vec::new());
+        let welcome = ann.received();
+        let Some(ServerMsg::Welcome { users, .. }) = welcome.first() else {
+            panic!("{welcome:?}")
+        };
+        let me = users.iter().find(|u| u.id == ann.id).unwrap();
+        assert!(me.state.off, "the Welcome");
+        let joined = bob.received();
+        assert!(
+            matches!(&joined[..], [ServerMsg::Joined(u)] if u.id == ann.id && u.state.off),
+            "{joined:?}"
+        );
+        let offs: Vec<_> = std::iter::from_fn(|| voice.try_recv().ok())
+            .filter_map(|v| match v {
+                ToVoice::Add(_, _, place) => Some(place.state.off),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(offs, [false, true], "the relay: Bob, then Ann");
+    }
+
+    /// Going out of voice ends the user's share and watch, as a move does.
+    /// Out of voice, a watch is refused and a share starts nothing; back in
+    /// voice, both work again.
+    #[test]
+    fn going_out_of_voice_ends_the_share_and_watch_and_refuses_new_ones() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        share(&mut hub, &ann, 1);
+        share(&mut hub, &bob, 2);
+        watch(&mut hub, &ann, 1, &bob);
+        watch(&mut hub, &bob, 2, &ann);
+        let anns = hub.shares.info(ann.id).unwrap().id;
+        let bobs = hub.shares.info(bob.id).unwrap().id;
+        ann.received();
+        bob.received();
+
+        hub.act(ann.id, 1, set_state(OFF));
+        let got = bob.received();
+        let ended = ServerMsg::ShareEnded {
+            id: anns,
+            end: ShareEnd::Stopped,
+        };
+        let at = |want: &ServerMsg| got.iter().position(|m| m == want).unwrap();
+        let state = ServerMsg::State {
+            id: ann.id,
+            state: OFF,
+        };
+        assert!(at(&ended) < at(&state), "{got:?}");
+        let closed = got.iter().filter(|m| matches!(m, ServerMsg::LaneClosed(_)));
+        assert_eq!(closed.count(), 2, "Ann's watch and Bob's of her share");
+        assert!(hub.shares.lanes_of(ann.id).is_empty());
+        assert!(hub.shares.info(bob.id).is_some(), "Bob's share runs on");
+        assert!(ann.received().contains(&state));
+
+        watch(&mut hub, &ann, 1, &bob);
+        let refused = ServerMsg::ShareRefused(ShareRefusal::NotSharing(bobs));
+        assert_eq!(ann.received(), [refused]);
+        share(&mut hub, &ann, 1);
+        assert!(hub.shares.info(ann.id).is_none());
+        assert!(ann.received().is_empty());
+        assert!(bob.received().is_empty());
+
+        hub.act(ann.id, 1, set_state(VoiceState::default()));
+        share(&mut hub, &ann, 1);
+        assert!(hub.shares.info(ann.id).is_some());
+        watch(&mut hub, &ann, 1, &bob);
+        lane_of(&ann.received());
+    }
+
+    /// No move brings a user out of voice back into it: not their own, not
+    /// an admin's, not the delete of their channel. Only their own
+    /// `SetState` does.
+    #[test]
+    fn a_user_out_of_voice_stays_out_after_any_move() {
+        let (mut hub, mut voice) = hub();
+        let first = hub.book.admin_invite(false);
+        let (login, admin) = login([1; 32], 1, 64, first);
+        hub.join(login, Vec::new());
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        hub.act(bob.id, 2, set_state(OFF));
+        bob.received();
+        while voice.try_recv().is_ok() {}
+
+        let move_user = |channel| {
+            Act::Msg(ClientMsg::MoveUser {
+                id: bob.id,
+                channel,
+            })
+        };
+        hub.act(bob.id, 2, Act::Msg(ClientMsg::Move(SIDE)));
+        hub.act(admin.id, 1, move_user(LOBBY));
+        hub.act(admin.id, 1, move_user(SIDE));
+        hub.act(admin.id, 1, Act::Msg(ClientMsg::DeleteChannel(SIDE)));
+        let got = bob.received();
+        let moves: Vec<_> = (got.iter())
+            .filter_map(|m| match m {
+                ServerMsg::Moved { id, channel, .. } if *id == bob.id => Some(*channel),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [SIDE, LOBBY, SIDE, LOBBY]);
+        assert!(!got.iter().any(|m| matches!(m, ServerMsg::State { .. })));
+        let places: Vec<_> = std::iter::from_fn(|| voice.try_recv().ok())
+            .filter_map(|change| match change {
+                ToVoice::Place(_, place) => Some(place),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(places.len(), 4);
+        assert!(places.iter().all(|p| p.state == OFF), "{places:?}");
+        let place = hub.online[&bob.id].place;
+        assert_eq!((place.channel, place.state), (LOBBY, OFF));
+
+        let back = VoiceState { off: false, ..OFF };
+        hub.act(bob.id, 2, set_state(back));
+        let state = ServerMsg::State {
+            id: bob.id,
+            state: back,
+        };
+        assert_eq!(bob.received(), [state]);
+        assert_eq!(hub.online[&bob.id].place.state, back);
+    }
+
+    /// An availability reaches everyone, its user included, once it
+    /// changes, and a user who comes later sees it in the Welcome.
+    #[test]
+    fn availability_reaches_everyone_once_it_changes() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        ann.received();
+        bob.received();
+        let set = |availability, note: Option<&str>| {
+            Act::Msg(ClientMsg::SetAvailability {
+                availability,
+                note: note.map(Into::into),
+            })
+        };
+        let id = ann.id;
+        let news = |availability, note: Option<&str>| ServerMsg::Availability {
+            id,
+            availability,
+            note: note.map(Into::into),
+        };
+
+        hub.act(ann.id, 1, set(Availability::Online, None));
+        assert!(ann.received().is_empty(), "a session starts so");
+        hub.act(ann.id, 1, set(Availability::Busy, Some("在开会")));
+        let busy = news(Availability::Busy, Some("在开会"));
+        assert_eq!(ann.received(), std::slice::from_ref(&busy));
+        assert_eq!(bob.received(), [busy]);
+        hub.act(ann.id, 1, set(Availability::Busy, Some("在开会")));
+        assert!(ann.received().is_empty());
+        assert!(bob.received().is_empty());
+        hub.act(ann.id, 1, set(Availability::Busy, None));
+        assert_eq!(bob.received(), [news(Availability::Busy, None)]);
+        hub.act(ann.id, 1, set(Availability::Away, Some("lunch")));
+        assert_eq!(bob.received(), [news(Availability::Away, Some("lunch"))]);
+
+        let mut cy = join(&mut hub, [3; 32], 3, 64);
+        let ServerMsg::Welcome { users, .. } = &cy.received()[0] else {
+            panic!("no Welcome")
+        };
+        let seen = users.iter().find(|u| u.id == ann.id).unwrap();
+        assert_eq!(seen.availability, Availability::Away);
+        assert_eq!(seen.note.as_deref(), Some("lunch"));
+        let me = users.iter().find(|u| u.id == cy.id).unwrap();
+        assert_eq!((me.availability, me.note.clone()), Default::default());
     }
 }

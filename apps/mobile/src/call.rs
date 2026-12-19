@@ -1,5 +1,5 @@
 //! The room page's call bar at its bottom: a grab handle over four equal
-//! keys, the mic, the sound, 共享屏幕 and 离开. The bar follows a pull;
+//! keys, the mic, the sound, 共享屏幕 and 离开语音. The bar follows a pull;
 //! pulling it up, or a tap on the handle, shows 降噪, 回声消除 and the
 //! devices under the keys; pulling it down hides them. 按键说话 talks while
 //! the mic key is held.
@@ -11,7 +11,7 @@ use std::time::Duration;
 use howl_ui::core::{ShareBitrate, ShareFps, ShareProblem, ShareSource};
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{MicButton, shows_talk_button};
+use howl_ui::scene::{self, MicButton, shows_talk_button};
 use howl_ui::share::{self, PhoneShare};
 use howl_ui::strings;
 use howl_ui::task::{outlive, owned};
@@ -43,7 +43,10 @@ fn panel_transition(dragged: bool) -> LayoutTransition {
 
 pub fn bar(state: State) -> impl IntoElement {
     when(
-        move || state.live.call().is_some() && keyboard_height().0 == 0.0,
+        move || {
+            crate::dock::room_foot(state) == Some(crate::dock::Foot::Call)
+                && keyboard_height().0 == 0.0
+        },
         move || visible_bar(state),
     )
 }
@@ -635,18 +638,38 @@ fn sound(state: State) -> impl IntoElement {
     })
 }
 
-/// 离开: the call ends and the channel tree shows, where the server says
-/// 已离开.
+/// 离开语音: this user leaves the voice and stays on the server, and the
+/// room page stays for its chat. A server that knows no voice apart from
+/// being online has 离开 instead: the call ends with the link, and the
+/// channel tree shows, where the server says 已离开.
 fn leave(state: State) -> impl IntoElement {
+    let call = move || state.live.call().map(|s| state.live.shown(s));
+    let voice = move || call().is_some_and(|s| scene::can_leave_voice(&s));
     key(
         move || (colors().danger_soft, colors().danger),
-        || "log-out",
+        move || if voice() { "hang-up" } else { "log-out" },
     )
     .key_feedback()
     .role(AccessibilityRole::Button)
-    .label(strings::LEAVE)
+    .label(move || {
+        if voice() {
+            strings::LEAVE_VOICE
+        } else {
+            strings::LEAVE
+        }
+        .get()
+    })
     .test_id("leave")
-    .on_press(move || state.leave())
+    .on_press(move || {
+        let Some(server) = untracked(call) else {
+            return;
+        };
+        if scene::can_leave_voice(&server) {
+            state.leave_voice(server.key);
+        } else {
+            state.disconnect(server.key);
+        }
+    })
 }
 
 /// One of 直播's choices, which shares where it was pressed. Android asks

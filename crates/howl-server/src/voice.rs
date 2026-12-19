@@ -93,7 +93,12 @@ impl Place {
 
     /// Whether the relay passes on the session's voice.
     fn speaks(self) -> bool {
-        !self.state.muted && !self.silenced
+        !self.state.muted && !self.silenced && !self.state.off
+    }
+
+    /// Whether the session gets its channel's voice.
+    fn hears(self) -> bool {
+        !self.state.deafened && !self.state.off
     }
 }
 
@@ -125,9 +130,9 @@ fn cost(bytes: usize, quality: VoiceQuality) -> Duration {
 pub struct Relay {
     changes: mpsc::UnboundedReceiver<ToVoice>,
     peers: HashMap<VoiceId, Peer>,
-    /// For each channel, the sessions in it that are not deafened, in no
-    /// order: the recipients of its voice, kept ready so that a datagram
-    /// finds them at once.
+    /// For each channel, the sessions in it that hear it, in no order:
+    /// the recipients of its voice, kept ready so that a datagram finds
+    /// them at once.
     listeners: HashMap<ChannelId, Vec<VoiceId>>,
     /// Each channel's; the default for one it lacks.
     quality: HashMap<ChannelId, VoiceQuality>,
@@ -176,7 +181,7 @@ impl Relay {
             ToVoice::Place(id, place) => {
                 if let Some(peer) = self.peers.get_mut(&id) {
                     let old = std::mem::replace(&mut peer.place, place);
-                    let hears = |p: Place| (p.channel, p.state.deafened);
+                    let hears = |p: Place| (p.channel, p.hears());
                     if hears(old) != hears(place) {
                         self.unlisten(id, old);
                         self.listen(id, place);
@@ -206,7 +211,7 @@ impl Relay {
     }
 
     fn listen(&mut self, id: VoiceId, place: Place) {
-        if !place.state.deafened {
+        if place.hears() {
             self.listeners.entry(place.channel).or_default().push(id);
         }
     }
@@ -215,7 +220,7 @@ impl Relay {
         let Some(listeners) = self.listeners.get_mut(&place.channel) else {
             return;
         };
-        if !place.state.deafened
+        if place.hears()
             && let Some(at) = listeners.iter().position(|l| *l == id)
         {
             listeners.swap_remove(at);
@@ -505,6 +510,7 @@ mod tests {
         }
         let before = relay.listeners.clone();
         let muted = VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         };
@@ -753,6 +759,7 @@ mod tests {
         let mut a = Client::new(&mut relay, 1);
         let mut b = Client::new(&mut relay, 2);
         let muted = VoiceState {
+            off: false,
             muted: true,
             deafened: false,
         };
@@ -785,5 +792,39 @@ mod tests {
         assert!(a.send(&mut relay, &uplink(1, b"x")).is_empty());
         relay.update(ToVoice::Place(a.setup.id, place(false)));
         assert_eq!(a.send(&mut relay, &uplink(2, b"x")).len(), 1);
+    }
+
+    /// A session out of voice neither sends nor gets voice, whatever its
+    /// mute and deafen, and is heard and hears again once back.
+    #[test]
+    fn a_session_out_of_voice_is_neither_heard_nor_hears() {
+        let mut relay = relay();
+        let mut a = Client::new(&mut relay, 1);
+        let mut b = Client::new(&mut relay, 2);
+        a.send(&mut relay, &[]);
+        b.send(&mut relay, &[]);
+        let place = |off| Place {
+            state: VoiceState {
+                off,
+                muted: false,
+                deafened: false,
+            },
+            ..lobby()
+        };
+        relay.update(ToVoice::Place(a.setup.id, place(true)));
+        assert!(a.send(&mut relay, &uplink(1, b"x")).is_empty(), "heard");
+        assert!(b.send(&mut relay, &uplink(1, b"x")).is_empty(), "hears");
+        let side = Place {
+            channel: ChannelId(2),
+            ..place(true)
+        };
+        relay.update(ToVoice::Place(a.setup.id, side));
+        assert!(!relay.listeners.contains_key(&ChannelId(2)));
+
+        relay.update(ToVoice::Place(a.setup.id, place(true)));
+        relay.update(ToVoice::Place(a.setup.id, place(false)));
+        assert_eq!(a.send(&mut relay, &uplink(2, b"x")).len(), 1);
+        let out = b.send(&mut relay, &uplink(2, b"x"));
+        assert_eq!(out.iter().map(|o| o.0).collect::<Vec<_>>(), [a.addr]);
     }
 }

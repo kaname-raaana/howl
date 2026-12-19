@@ -106,6 +106,8 @@ impl Model {
             keys: self.keys.bindings,
             cues: self.prefs.cues,
             notify: self.prefs.notify,
+            availability: self.prefs.availability,
+            note: self.prefs.note.clone(),
             share_quality: self.prefs.share_quality,
             share_fps: self.prefs.share_fps,
             share_bitrate: self.prefs.share_bitrate,
@@ -140,6 +142,8 @@ impl Model {
             relay_ceiling: r.relay_ceiling,
             open: r.open,
             going: e.going(),
+            viewing: e.messages.viewing(),
+            presence: r.presence(),
             rights: r.rights(),
             members: (r.members.iter())
                 .map(|m| Member {
@@ -160,6 +164,12 @@ impl Model {
                     admin: m.user.admin,
                     color: m.user.color,
                     avatar: m.user.avatar.map(|h| self.img(e, h)),
+                    in_voice: match m.speaker {
+                        MIC => e.saved.voice,
+                        _ => !m.user.state.off,
+                    },
+                    availability: m.user.availability,
+                    note: m.user.note.clone(),
                 })
                 .collect(),
             notice: r.notice.as_ref().map(|(n, _)| n.clone()),
@@ -199,6 +209,7 @@ impl Model {
         let messages = lines
             .map(|l| Message {
                 id: l.id,
+                seq: l.seq,
                 author: l.author,
                 name: l.name.clone(),
                 color: l.color,

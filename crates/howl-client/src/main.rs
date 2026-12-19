@@ -1010,6 +1010,9 @@ mod tests {
             admin: false,
             avatar: None,
             silenced: false,
+            in_voice: true,
+            availability: Default::default(),
+            note: None,
         };
         Room {
             version: howl_client::VERSION,
@@ -1035,6 +1038,8 @@ mod tests {
                 .map(member)
                 .collect(),
             going: None,
+            viewing: None,
+            presence: true,
             rights: Default::default(),
             notice: None,
             share: None,
@@ -1117,6 +1122,7 @@ mod tests {
                 older: Default::default(),
                 messages: vec![Message {
                     id: 1,
+                    seq: Some(1),
                     author: UserId([3; 32]),
                     name: "Bob".into(),
                     color: howl_client::Color::default(),

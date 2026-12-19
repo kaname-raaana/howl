@@ -32,7 +32,7 @@ fn the_dock_the_call_bar_and_the_composer_never_overlap() {
                 Some(crate::support::invite(addr)),
             ),
         );
-        until(&mut app, "the call", |a| named(a, "离开").is_some());
+        until(&mut app, "the call", |a| named(a, "离开语音").is_some());
         open_chat(&mut app);
         // 853: about the window in the report, measured on its screenshot.
         for width in [narrowest, 853.0, 720.0] {

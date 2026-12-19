@@ -1,7 +1,8 @@
 //! Where this user is on each server: the channel they chose, and the
-//! state, moves and name a session sent, which the server echoes.
+//! state, moves, name and availability a session sent, which the server
+//! echoes.
 
-use howl_proto::{ChannelInfo, ClientMsg, VoiceState, valid_name};
+use howl_proto::{Availability, ChannelInfo, ClientMsg, VoiceState, valid_name};
 
 use super::RoomState;
 use super::fx::Fx;
@@ -82,17 +83,22 @@ pub(super) struct Sent {
     /// The name the server has for this user once it reads what was
     /// sent.
     name: String,
+    /// The availability and note the server has for this user once it
+    /// reads what was sent.
+    reach: (Availability, Option<String>),
 }
 
 impl Sent {
-    /// A new session holds the defaults until this user sends otherwise.
-    pub(super) fn new(landed: ChannelId, name: String) -> Self {
+    /// A new session holds this user where the server landed them, as its
+    /// `Welcome` says, until they send otherwise.
+    pub(super) fn new((channel, state): (ChannelId, VoiceState), name: String) -> Self {
         Self {
-            state: VoiceState::default(),
+            state,
             unechoed: 0,
             moving: 0,
-            channel: landed,
+            channel,
             name,
+            reach: (Availability::Online, None),
         }
     }
 
@@ -148,10 +154,12 @@ impl Sent {
             self.name.clone_from(name);
             fx.send(key, ClientMsg::Rename(name.clone()));
         }
-        if self.state != state {
-            self.state = state;
-            self.unechoed += 1;
-            fx.send(key, ClientMsg::SetState(state));
+        // Back to voice in another channel, the move goes first, so the
+        // user never shows in the old channel's voice; out of it, the state
+        // goes first, so they never show in the new one's.
+        let back = self.state.off && !state.off;
+        if !back {
+            self.set_state(key, state, fx);
         }
         if let Some(channel) = want.filter(|c| *c != self.channel) {
             self.channel = channel;
@@ -161,6 +169,33 @@ impl Sent {
             // The room shows the move on its way, and the chat follows it.
             fx.server_changed();
             fx.chat_changed(key);
+        }
+        if back {
+            self.set_state(key, state, fx);
+        }
+    }
+
+    fn set_state(&mut self, key: ServerKey, state: VoiceState, fx: &mut Fx) {
+        if self.state != state {
+            self.state = state;
+            self.unechoed += 1;
+            fx.send(key, ClientMsg::SetState(state));
+        }
+    }
+
+    /// Sends the server the availability and note it must hold, where they
+    /// differ from what was sent. Only to a server of wire revision 3 on.
+    pub(super) fn reach(
+        &mut self,
+        key: ServerKey,
+        availability: Availability,
+        note: &Option<String>,
+        fx: &mut Fx,
+    ) {
+        if (availability, note) != (self.reach.0, &self.reach.1) {
+            self.reach = (availability, note.clone());
+            let note = note.clone();
+            fx.send(key, ClientMsg::SetAvailability { availability, note });
         }
     }
 }

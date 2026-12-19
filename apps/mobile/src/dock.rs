@@ -38,16 +38,47 @@ pub fn call_bar() -> f32 {
 }
 
 /// Room the bars take at the bottom of `page`: the dock, or the room
-/// page's call bar. Its content ends above it, so its last row scrolls
-/// clear. It goes by the page, not by the top of the stack, so a page
-/// keeps its layout while another covers it and as it comes back.
+/// page's foot. Its content ends above it, so its last row scrolls clear.
+/// It goes by the page, not by the top of the stack, so a page keeps its
+/// layout while another covers it and as it comes back.
 pub fn room(state: State, page: Page) -> f32 {
     let l = &PHONE;
     match page {
         Page::Root if keyboard_height().0 == 0.0 => bottom() + height() + l.bar_stack_gap,
-        Page::Room if state.live.call().is_some() => bottom() + call_bar() + l.bar_stack_gap,
+        Page::Room => match room_foot(state) {
+            Some(Foot::JoinVoice) => bottom() + l.primary_button + l.bar_stack_gap,
+            Some(Foot::Call) => bottom() + call_bar() + l.bar_stack_gap,
+            None => safe_area().bottom.0,
+        },
         _ => safe_area().bottom.0,
     }
+}
+
+/// The one control at the room page's foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foot {
+    Call,
+    JoinVoice,
+}
+
+/// The room page's foot holds one control, so two never overlap: out of
+/// the voice of the page's server, 加入语音, the page's own step, even
+/// while a call on another server goes on; else the call bar while there
+/// is a call.
+pub fn room_foot(state: State) -> Option<Foot> {
+    if joins_voice(state) {
+        Some(Foot::JoinVoice)
+    } else {
+        state.live.call().map(|_| Foot::Call)
+    }
+}
+
+/// The room page offers 加入语音: its server is online and this user is
+/// out of its voice.
+pub fn joins_voice(state: State) -> bool {
+    state
+        .chat_server()
+        .is_some_and(|s| scene::can_join_voice(&state.live.shown(s)))
 }
 
 /// Where a chat page's composer ends: above the keyboard while it is up,
@@ -235,7 +266,12 @@ pub fn dock(state: State) -> impl IntoElement {
                         .test_id("dock-me")
                         .map(state.guide.anchor(howl_ui::onboarding::Target::Dock))
                         .on_press(me)
-                        .child(avatar(face, face_size(), || false)),
+                        .child(avatar(
+                            face,
+                            face_size(),
+                            || false,
+                            move || state.live.me().as_ref().and_then(scene::status_dot),
+                        )),
                 )
         },
     )

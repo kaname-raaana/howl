@@ -82,6 +82,8 @@ pub struct Dial {
     pub name: String,
     pub avatar: Option<Hash>,
     pub invite: Option<Token>,
+    /// The session opens out of voice.
+    pub off: bool,
 }
 
 pub enum FromLink {
@@ -192,11 +194,12 @@ async fn run(dial: Dial, queues: Queues, video: Arc<dyn Video>, tell: impl Fn(Fr
                 rules,
             } = welcome;
             let (relay_bitrate, relay_ceiling) = (server.relay_bitrate, server.relay_ceiling);
-            let version = link.peer().version;
+            let (version, rev) = (link.peer().version, link.rev());
             tell(FromLink::Event(Box::new(LinkEvent::Welcome {
                 users,
                 server,
                 version,
+                rev,
             })));
             let mut plane = Plane::new(relay, video);
             plane.set_relay(relay_bitrate, relay_ceiling);
@@ -271,11 +274,12 @@ pub async fn connect(
 async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
     let (mut link, peer, from) = connect(dial).await?;
     let name = dial.name.clone();
-    let (avatar, invite) = (dial.avatar, dial.invite);
+    let (avatar, invite, off) = (dial.avatar, dial.invite, dial.off);
     link.send(&Open::Session {
         name,
         avatar,
         invite,
+        off,
     })
     .await?;
     match link.recv().await? {
@@ -338,7 +342,9 @@ impl Rules {
 
     /// A user, with a name a member list takes too.
     fn allow_user(&self, user: &User) -> bool {
-        self.allow_channel(user.channel) && valid_name(&user.name)
+        self.allow_channel(user.channel)
+            && valid_name(&user.name)
+            && user.note.as_deref().is_none_or(valid_name)
     }
 
     fn allow_channel(&self, channel: ChannelId) -> bool {
@@ -381,6 +387,7 @@ impl Rules {
             ServerMsg::Joined(user) => self.allow_other(user),
             ServerMsg::Left(id) | ServerMsg::Removed(id) => *id != self.me,
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
+            ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
             ServerMsg::History { channel, chats } => {
                 self.allow_channel(*channel) && chats.iter().all(|c| self.allow_chat(*channel, c))

@@ -431,7 +431,12 @@ pub fn screen(
             .child(if front {
                 view().w(px(l.float_avatar)).h(px(l.float_avatar))
             } else {
-                (view().test_id("screen-face")).child(avatar(face, l.float_avatar, || false))
+                (view().test_id("screen-face")).child(avatar(
+                    face,
+                    l.float_avatar,
+                    || false,
+                    || None,
+                ))
             })
             .children(line.map(|Line { state, size, ink }| {
                 dynamic(move || {

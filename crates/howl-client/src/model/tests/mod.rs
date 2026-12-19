@@ -3,7 +3,7 @@ use std::time::Duration;
 use howl_proto::{
     ChannelInfo, ChannelRead, ClientMsg, CloseReason, Denied, HISTORY, MAX_CHANNELS, Mention,
     Posted, SayId, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal,
-    Token, User, VERSION, VoiceId, VoiceState, now_ms,
+    Token, User, VERSION, VoiceId, VoiceState, WIRE_REV, now_ms,
 };
 use tokio::time::Instant;
 
@@ -32,6 +32,7 @@ mod settings;
 mod shares;
 mod show;
 mod talk;
+mod voice;
 
 const A: ServerKey = ServerKey([0xa; 32]);
 const B: ServerKey = ServerKey([0xb; 32]);
@@ -43,6 +44,8 @@ const H: u64 = HISTORY as u64;
 
 fn user(n: u8, channel: u32) -> User {
     User {
+        availability: Default::default(),
+        note: None,
         id: UserId([n; 32]),
         name: format!("user {n}"),
         color: Color::new(n % Color::COUNT).unwrap(),
@@ -93,6 +96,7 @@ fn welcome(channels: Vec<String>, mut others: Vec<User>) -> LinkEvent {
             ..ServerInfo::default()
         },
         version: VERSION,
+        rev: WIRE_REV,
     }
 }
 
@@ -106,6 +110,7 @@ fn welcome_of(me: UserId) -> LinkEvent {
         mut users,
         server,
         version,
+        rev,
     } = welcome(channels, vec![])
     else {
         unreachable!()
@@ -115,6 +120,7 @@ fn welcome_of(me: UserId) -> LinkEvent {
         users,
         server,
         version,
+        rev,
     }
 }
 
@@ -259,10 +265,15 @@ impl T {
     /// Connects `key` with `others` online in two channels and no share
     /// running; returns the link's generation.
     fn online(&mut self, key: ServerKey, others: Vec<User>) -> u64 {
+        self.online_at(key, others, WIRE_REV)
+    }
+
+    /// As `online`, on a session of wire revision `rev`.
+    fn online_at(&mut self, key: ServerKey, others: Vec<User>, rev: u16) -> u64 {
         self.act(Action::Connect(key));
         let link = self.link(key);
         let channels = vec!["Lobby".into(), "Side".into()];
-        let welcome = welcome(channels, others);
+        let welcome = at_rev(welcome(channels, others), rev);
         self.event(key, link, welcome);
         // The server lists the shares that run after each welcome.
         self.msg(key, link, ServerMsg::Shares(Vec::new()));
@@ -335,15 +346,45 @@ impl T {
 }
 
 fn set_state(key: ServerKey, muted: bool, deafened: bool) -> Out {
-    Out::Send(key, ClientMsg::SetState(VoiceState { muted, deafened }))
+    Out::Send(
+        key,
+        ClientMsg::SetState(VoiceState {
+            muted,
+            deafened,
+            off: false,
+        }),
+    )
 }
 
 const C: ServerKey = ServerKey([0xc; 32]);
 
+/// The welcome of a session of wire revision `rev`.
+fn at_rev(welcome: LinkEvent, rev: u16) -> LinkEvent {
+    match welcome {
+        LinkEvent::Welcome {
+            users,
+            server,
+            version,
+            ..
+        } => LinkEvent::Welcome {
+            users,
+            server,
+            version,
+            rev,
+        },
+        other => other,
+    }
+}
+
 impl T {
     fn welcome(&mut self, key: ServerKey, link: u64, channels: &[&str]) -> Vec<Out> {
+        self.welcome_at(key, link, channels, WIRE_REV)
+    }
+
+    /// As `welcome`, of a session of wire revision `rev`.
+    fn welcome_at(&mut self, key: ServerKey, link: u64, channels: &[&str], rev: u16) -> Vec<Out> {
         let channels = channels.iter().map(|c| c.to_string()).collect();
-        let welcome = welcome(channels, vec![]);
+        let welcome = at_rev(welcome(channels, vec![]), rev);
         self.event(key, link, welcome)
     }
 
@@ -418,6 +459,7 @@ fn echoes(out: &[Out], seq: u64) -> Vec<howl_proto::Chat> {
                 mentions,
                 image,
                 file,
+                ..
             },
         ) => Some((*say_id, text, mentions, *image, file)),
         _ => None,

@@ -14,8 +14,8 @@ use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
 
 use crate::chat::Line;
 use crate::view::{
-    Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate, ShareFps,
-    ShareQuality, Threshold, Token, Transmit, UserId, Volume,
+    Availability, Color, Delivery, Hash, LEVEL_FLOOR, MAX_DB, MIN_DB, ServerKey, ShareBitrate,
+    ShareFps, ShareQuality, Threshold, Token, Transmit, UserId, Volume,
 };
 
 pub const STORE_FILE: &str = "howl.db";
@@ -70,8 +70,11 @@ const READ: &str = "CREATE TABLE read (
 const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
     &["ALTER TABLE setting ADD COLUMN echo_cancel INTEGER NOT NULL DEFAULT 1;"],
     &[
-        "ALTER TABLE setting ADD COLUMN mute_key INTEGER;
+        "ALTER TABLE setting ADD COLUMN availability INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE setting ADD COLUMN note TEXT;
+         ALTER TABLE setting ADD COLUMN mute_key INTEGER;
          ALTER TABLE setting ADD COLUMN deafen_key INTEGER;
+         ALTER TABLE server ADD COLUMN voice INTEGER NOT NULL DEFAULT 1;
          ALTER TABLE read RENAME TO read_2;",
         READ,
         "INSERT INTO read SELECT ?1, server, channel, seq FROM read_2;
@@ -115,6 +118,10 @@ pub struct Saved {
     pub avatar: Option<Hash>,
     /// The user's color there, as the server gave it at the last join.
     pub color: Option<Color>,
+    /// Whether the user is in the server's voice. Once they leave it, a
+    /// start and a reconnect keep them out, until they join it again or
+    /// connect again by hand.
+    pub voice: bool,
 }
 
 impl Saved {
@@ -129,6 +136,7 @@ impl Saved {
             invite: None,
             avatar: None,
             color: None,
+            voice: true,
         }
     }
 }
@@ -160,6 +168,10 @@ pub struct Prefs {
     pub keys: Bindings,
     pub cues: bool,
     pub notify: bool,
+    /// Per device: each device of this user's sends its own.
+    pub availability: Availability,
+    /// Holds `valid_name`.
+    pub note: Option<String>,
     /// The largest picture this user's shares send.
     pub share_quality: ShareQuality,
     pub share_fps: ShareFps,
@@ -188,6 +200,8 @@ impl Default for Prefs {
             keys: Bindings::default(),
             cues: true,
             notify: true,
+            availability: Availability::Online,
+            note: None,
             share_quality: ShareQuality::default(),
             share_fps: ShareFps::default(),
             share_bitrate: ShareBitrate::default(),
@@ -298,7 +312,8 @@ impl Store {
                      connect INTEGER NOT NULL,
                      invite BLOB,
                      avatar BLOB,
-                     color INTEGER
+                     color INTEGER,
+                     voice INTEGER NOT NULL DEFAULT 1
                  ) STRICT;
                  CREATE TABLE setting (
                      id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -325,6 +340,8 @@ impl Store {
                      -- Mbit/s, 0 for what the size and frame rate are given.
                      share_bitrate INTEGER NOT NULL DEFAULT 0,
                      echo_cancel INTEGER NOT NULL DEFAULT 1,
+                     availability INTEGER NOT NULL DEFAULT 0,
+                     note TEXT,
                      mute_key INTEGER,
                      deafen_key INTEGER
                  ) STRICT;
@@ -368,7 +385,8 @@ impl Store {
     /// What the store holds, with the read marks of `me` only.
     pub fn load(&self, me: UserId) -> rusqlite::Result<Kept> {
         let mut servers = self.db.prepare(
-            "SELECT key, addr, label, name, connect, invite, avatar, color FROM server ORDER BY id",
+            "SELECT key, addr, label, name, connect, invite, avatar, color, voice FROM server
+             ORDER BY id",
         )?;
         let servers = servers
             .query_map([], |row| {
@@ -381,6 +399,7 @@ impl Store {
                     invite: row.get::<_, Option<[u8; 16]>>(5)?.map(Token),
                     avatar: row.get::<_, Option<[u8; 32]>>(6)?.map(Hash),
                     color: row.get::<_, Option<u8>>(7)?.and_then(Color::new),
+                    voice: row.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -390,7 +409,7 @@ impl Store {
                 "SELECT name, mic, active, input_device, output_device, denoise, avatar,
                         transmit, talk_key, cues, notify, share_quality, share_db,
                         share_muted, share_sound, threshold, share_fps, share_bitrate,
-                        echo_cancel, mute_key, deafen_key
+                        echo_cancel, availability, note, mute_key, deafen_key
                  FROM setting",
                 [],
                 |row| {
@@ -401,7 +420,7 @@ impl Store {
                     };
                     let on = |i| row.get::<_, i64>(i).map(|v| v != 0);
                     let mut keys = Bindings::default();
-                    for (hotkey, i) in [(Hotkey::Talk, 8), (Hotkey::Mute, 19), (Hotkey::Deafen, 20)]
+                    for (hotkey, i) in [(Hotkey::Talk, 8), (Hotkey::Mute, 21), (Hotkey::Deafen, 22)]
                     {
                         keys.set(hotkey, row.get::<_, Option<i64>>(i)?.and_then(key_from));
                     }
@@ -419,6 +438,11 @@ impl Store {
                         keys,
                         cues: on(9)?,
                         notify: on(10)?,
+                        availability: availability_from(row.get(19)?),
+                        // A note a hand edit broke would close the link.
+                        note: row
+                            .get::<_, Option<String>>(20)?
+                            .filter(|n| howl_proto::valid_name(n)),
                         share_quality: quality_from(row.get(11)?),
                         share_volume: Volume {
                             db: clamp_db(row.get(12)?),
@@ -525,10 +549,10 @@ impl Store {
         for write in batch {
             match write {
                 Write::Server(s) => tx.execute(
-                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO server (key, addr, label, name, connect, invite, avatar, color, voice)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT (key) DO UPDATE SET addr = ?2, label = ?3, name = ?4,
-                         connect = ?5, invite = ?6, avatar = ?7, color = ?8",
+                         connect = ?5, invite = ?6, avatar = ?7, color = ?8, voice = ?9",
                     params![
                         s.key.0,
                         s.addr,
@@ -537,7 +561,8 @@ impl Store {
                         s.connect,
                         s.invite.map(|t| t.0),
                         s.avatar.map(|h| h.0),
-                        s.color.map(Color::index)
+                        s.color.map(Color::index),
+                        s.voice
                     ],
                 )?,
                 Write::RemoveServer(key) => {
@@ -553,9 +578,9 @@ impl Store {
                          (id, name, mic, active, input_device, output_device, denoise, avatar,
                           transmit, talk_key, cues, notify, share_quality, share_db,
                           share_muted, share_sound, threshold, share_fps, share_bitrate,
-                          echo_cancel, mute_key, deafen_key)
+                          echo_cancel, availability, note, mute_key, deafen_key)
                      VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                         ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                     params![
                         p.name,
                         mic_to(p.mic),
@@ -576,6 +601,8 @@ impl Store {
                         i64::from(p.share_fps.fps()),
                         i64::from(p.share_bitrate.mbps().unwrap_or(0)),
                         i64::from(p.echo_cancel),
+                        availability_to(p.availability),
+                        p.note,
                         p.keys.get(Hotkey::Mute).map(key_to),
                         p.keys.get(Hotkey::Deafen).map(key_to),
                     ],
@@ -667,6 +694,14 @@ code_enum!(
     2 => Mic::SoundOff { was_muted: false },
     3 => Mic::SoundOff { was_muted: true }
     => Mic::SoundOff { was_muted: true }
+);
+
+code_enum!(
+    availability_to, availability_from, Availability,
+    0 => Availability::Online,
+    1 => Availability::Away,
+    2 => Availability::Busy
+    => Availability::Online
 );
 
 code_enum!(
@@ -927,6 +962,7 @@ mod tests {
             invite: None,
             avatar: None,
             color: None,
+            voice: true,
         }
     }
 
@@ -944,6 +980,7 @@ mod tests {
             invite: Some(Token([3; 16])),
             avatar: Some(Hash([4; 32])),
             color: Color::new(9),
+            voice: false,
             ..saved(1)
         };
         let prefs = Prefs {
@@ -966,6 +1003,8 @@ mod tests {
             },
             cues: false,
             notify: false,
+            availability: Availability::Busy,
+            note: Some("写代码".into()),
             share_quality: ShareQuality::Original,
             share_fps: ShareFps::F120,
             share_bitrate: ShareBitrate::M16,
@@ -1042,9 +1081,11 @@ mod tests {
         assert_eq!(kept.next_line, 3);
     }
 
-    /// A schema 1 store, from before echo cancellation was a setting,
-    /// keeps its servers and settings, turns echo cancellation on, and
-    /// ends with a new store's columns.
+    /// A schema 1 store, from before echo cancellation, availability,
+    /// leaving voice, the mute and deafen keys and read marks by identity,
+    /// keeps its servers and settings, turns echo cancellation on, shows
+    /// this user online with no note and in each server's voice, and ends
+    /// with a new store's columns.
     #[test]
     fn a_schema_1_store_keeps_its_data_and_cancels_echo() {
         let dir = tempfile::tempdir().unwrap();
@@ -1053,17 +1094,29 @@ mod tests {
             name: "Ann".into(),
             denoise: false,
             echo_cancel: false,
+            availability: Availability::Busy,
+            note: Some("忙".into()),
             ..Prefs::default()
         };
-        let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
+        let out = Saved {
+            voice: false,
+            ..saved(1)
+        };
+        let writes = [Write::Server(out), Write::Settings(prefs.clone())];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
-        let tables = |db: &Connection| (columns(db, "setting"), columns(db, "read"));
+        let tables = |db: &Connection| {
+            let [server, setting, read] = ["server", "setting", "read"].map(|t| columns(db, t));
+            (server, setting, read)
+        };
         let new = tables(&Connection::open(&path).unwrap());
         let file = Connection::open(&path).unwrap();
         file.execute_batch(&format!(
             "ALTER TABLE setting DROP COLUMN echo_cancel;
+             ALTER TABLE setting DROP COLUMN availability;
+             ALTER TABLE setting DROP COLUMN note;
              ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
+             ALTER TABLE server DROP COLUMN voice;
              {READ_2}
              PRAGMA user_version = 1;"
         ))
@@ -1074,6 +1127,8 @@ mod tests {
         assert_eq!(kept.servers, [saved(1)]);
         let on = Prefs {
             echo_cancel: true,
+            availability: Availability::Online,
+            note: None,
             ..prefs
         };
         assert_eq!(kept.prefs, on);
@@ -1085,9 +1140,10 @@ mod tests {
         assert_eq!(tables(&file), new);
     }
 
-    /// A schema 2 store, from before the mute and deafen keys, keeps its
-    /// talk key and binds neither; its read marks become those of the
-    /// identity that opens it. A copy of it as it was stays beside it
+    /// A schema 2 store, from before the mute and deafen keys, availability
+    /// and leaving voice, keeps its talk key and binds neither, shows this
+    /// user online and in each server's voice; its read marks become those
+    /// of the identity that opens it. A copy of it as it was stays beside it
     /// under a name that says its schema; a store already up to date
     /// makes none.
     #[test]
@@ -1101,12 +1157,23 @@ mod tests {
             keys,
             ..Prefs::default()
         };
-        let writes = [Write::Server(saved(1)), Write::Settings(prefs.clone())];
+        let out = Saved {
+            voice: false,
+            ..saved(1)
+        };
+        let busy = Prefs {
+            availability: Availability::Busy,
+            ..prefs.clone()
+        };
+        let writes = [Write::Server(out), Write::Settings(busy)];
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let file = Connection::open(&path).unwrap();
         file.execute_batch(&format!(
-            "ALTER TABLE setting DROP COLUMN mute_key;
+            "ALTER TABLE setting DROP COLUMN availability;
+             ALTER TABLE setting DROP COLUMN note;
+             ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
+             ALTER TABLE server DROP COLUMN voice;
              {READ_2}
              PRAGMA user_version = 2;"
         ))
@@ -1133,6 +1200,140 @@ mod tests {
         let before = files();
         drop(Store::open(&path, ME).unwrap());
         assert_eq!(files(), before, "an up-to-date store makes no copy");
+    }
+
+    /// The schema 2 tables exactly as Howl 0.1.4 creates them, with one row
+    /// in each: server 1 under the key of zeros, the talk key on the back
+    /// button, a volume, a line, and Lobby read up to 7.
+    const SCHEMA_2: &str = "BEGIN;
+         CREATE TABLE server (
+             id INTEGER PRIMARY KEY,
+             key BLOB NOT NULL UNIQUE,
+             addr TEXT NOT NULL,
+             label TEXT NOT NULL,
+             name TEXT,
+             connect INTEGER NOT NULL,
+             invite BLOB,
+             avatar BLOB,
+             color INTEGER
+         ) STRICT;
+         CREATE TABLE setting (
+             id INTEGER PRIMARY KEY CHECK (id = 0),
+             name TEXT NOT NULL,
+             mic INTEGER NOT NULL,
+             active BLOB,
+             input_device TEXT,
+             output_device TEXT,
+             denoise INTEGER NOT NULL,
+             avatar BLOB,
+             transmit INTEGER NOT NULL,
+             talk_key INTEGER,
+             cues INTEGER NOT NULL,
+             notify INTEGER NOT NULL,
+             share_quality INTEGER NOT NULL DEFAULT 1080,
+             share_db INTEGER NOT NULL DEFAULT 0,
+             share_muted INTEGER NOT NULL DEFAULT 0,
+             share_sound INTEGER NOT NULL DEFAULT 1,
+             threshold INTEGER,
+             share_fps INTEGER NOT NULL DEFAULT 60,
+             share_bitrate INTEGER NOT NULL DEFAULT 0,
+             echo_cancel INTEGER NOT NULL DEFAULT 1
+         ) STRICT;
+         CREATE TABLE volume (
+             user BLOB PRIMARY KEY,
+             db INTEGER NOT NULL,
+             muted INTEGER NOT NULL
+         ) STRICT;
+         CREATE TABLE message (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             seq INTEGER,
+             server BLOB NOT NULL,
+             channel INTEGER NOT NULL,
+             author BLOB NOT NULL,
+             name TEXT NOT NULL,
+             at INTEGER NOT NULL,
+             text TEXT NOT NULL,
+             delivery INTEGER NOT NULL,
+             image BLOB,
+             thumb BLOB,
+             width INTEGER,
+             height INTEGER,
+             file BLOB,
+             file_name TEXT,
+             file_size INTEGER,
+             color INTEGER NOT NULL DEFAULT 0,
+             mentions BLOB,
+             say_id BLOB NOT NULL
+         ) STRICT;
+         CREATE TABLE read (
+             server BLOB NOT NULL,
+             channel INTEGER NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (server, channel)
+         ) STRICT, WITHOUT ROWID;
+         INSERT INTO server VALUES (1, zeroblob(32), 'a:1', '', NULL, 1, NULL, NULL, NULL);
+         INSERT INTO setting (id, name, mic, denoise, transmit, talk_key, cues, notify)
+             VALUES (0, 'Ann', 0, 1, 0, 260, 1, 1);
+         INSERT INTO volume VALUES (zeroblob(32), -6, 0);
+         INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id)
+             VALUES (7, zeroblob(32), 1, zeroblob(32), 'Bob', 1, 'hi', 0, zeroblob(6));
+         INSERT INTO read VALUES (zeroblob(32), 1, 7);
+         PRAGMA user_version = 2;
+         COMMIT;";
+
+    /// A store that Howl 0.1.4 wrote moves to schema 3 in one step with
+    /// one copy: every table ends as a new store's, each row stays, the
+    /// user is online and in the server's voice with only the talk key
+    /// bound, and the read mark becomes the opening identity's.
+    #[test]
+    fn a_store_from_0_1_4_moves_to_schema_3_with_one_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(SCHEMA_2)
+            .unwrap();
+
+        let store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        let tables = ["server", "setting", "volume", "message", "read"];
+        let fresh = Store::open(":memory:".as_ref(), ME).unwrap();
+        for table in tables {
+            assert_eq!(
+                columns(&store.db, table),
+                columns(&fresh.db, table),
+                "{table}"
+            );
+        }
+        let server = Saved {
+            connect: true,
+            ..Saved::new(ServerKey([0; 32]), "a:1".into())
+        };
+        assert_eq!(kept.servers, [server]);
+        let mut keys = Bindings::default();
+        keys.set(Hotkey::Talk, key_from(BUTTON + 4));
+        let prefs = Prefs {
+            name: "Ann".into(),
+            keys,
+            ..Prefs::default()
+        };
+        assert_eq!(kept.prefs, prefs);
+        assert_eq!(kept.volumes.len(), 1);
+        assert_eq!(kept.lines.len(), 1);
+        assert_eq!(kept.reads, [(ServerKey([0; 32]), ChannelId(1), 7)]);
+        assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
+        let version: i32 = (store.db)
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        drop(store);
+
+        let copies: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".bak"))
+            .collect();
+        assert_eq!(copies, [format!("{STORE_FILE}.schema-2.bak")]);
     }
 
     /// A read mark is its identity's: another identity loads none of it,

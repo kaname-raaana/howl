@@ -25,7 +25,7 @@ use nsh_core::prelude::*;
 
 use crate::controls::{self, Button, action_row, button, switch};
 use crate::look;
-use crate::parts::{Typeset, admin_badge, avatar, blank, face_of, name_line};
+use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
 use crate::state::State;
 
 /// The track's length: 5.8 points a dB, inset from the card's rows by
@@ -162,10 +162,11 @@ pub fn popover(state: State) -> impl IntoElement {
                             .px(px(theme::SPACE_8))
                             .pt(px(theme::SPACE_8))
                             .pb(px(theme::SPACE_6))
-                            .child(avatar(
+                            .child(sized_avatar(
                                 move || person().map_or_else(blank, |m| face_of(&m)),
-                                theme::AVATAR_POPOVER,
+                                || theme::AVATAR_POPOVER,
                                 || false,
+                                move || colors().surface_popover,
                             ))
                             .child(view().flex_1().min_w(px(0.0)).child(name_line(
                                 move || person().map(|m| m.name).unwrap_or_default(),

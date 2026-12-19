@@ -1287,6 +1287,7 @@ dependencies = [
  "nsh-platform-windows",
  "nsh-testing",
  "objc2-app-kit",
+ "objc2-core-graphics",
  "rusqlite",
  "tempfile",
  "tokio",

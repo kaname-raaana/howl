@@ -47,6 +47,7 @@ impl T {
     /// nothing.
     fn echo(&mut self, link: u64, muted: bool) -> Vec<Out> {
         let state = VoiceState {
+            off: false,
             muted,
             deafened: false,
         };
@@ -209,6 +210,7 @@ fn the_key_or_the_button_holds_the_talk_until_a_reset() {
     assert!(out.contains(&Out::Talk(Some(false))), "{out:?}");
     t.act(Action::SetMuted(false));
     let muted = VoiceState {
+        off: false,
         muted: true,
         deafened: false,
     };
@@ -360,6 +362,49 @@ fn the_mute_and_deafen_keys_toggle_in_every_mode() {
     assert_eq!(out, [Out::Listen(false)]);
     t.key(Report::Down(Mute));
     assert_eq!(state(&mut t), (true, false));
+}
+
+/// Out of voice the mute and deafen keys still toggle what the call bar's
+/// buttons toggle, and the talk key talks nowhere; back in voice it talks.
+#[test]
+fn out_of_voice_the_mute_and_deafen_keys_act_and_the_talk_key_does_not() {
+    let (mut t, link) = T::talking_by_key();
+    let right_alt = Trigger::Key(Key::from_usage(0xE6).unwrap());
+    t.act(Action::SetKey(TalkKey, Some(F13)));
+    t.act(Action::SetKey(Mute, Some(BACK)));
+    t.act(Action::SetKey(Deafen, Some(right_alt)));
+    let mut out = t.act(Action::LeaveVoice(A));
+    assert_eq!(t.m.uplink(), None);
+
+    let state = |t: &mut T| {
+        let s = t.settings();
+        (s.muted, s.sound_off)
+    };
+    out.extend(t.key(Report::Down(Mute)));
+    assert_eq!(state(&mut t), (true, false));
+    out.extend(t.key(Report::Down(Deafen)));
+    assert_eq!(state(&mut t), (true, true));
+    out.extend(t.key(Report::Down(Deafen)));
+    out.extend(t.key(Report::Down(Mute)));
+    assert_eq!(state(&mut t), (false, false));
+
+    let down = t.key(Report::Down(TalkKey));
+    assert!(!down.contains(&Out::Talk(Some(true))), "{down:?}");
+    assert!(!t.talk().held, "out of voice");
+    t.key(Report::Up(TalkKey));
+
+    out.extend(t.act(Action::JoinVoice {
+        server: A,
+        channel: LOBBY,
+    }));
+    // The server echoes each state sent, in order.
+    for o in out {
+        if let Out::Send(A, ClientMsg::SetState(state)) = o {
+            t.msg(A, link, ServerMsg::State { id: ME, state });
+        }
+    }
+    assert_eq!(t.m.uplink(), Some(A));
+    assert_eq!(t.key(Report::Down(TalkKey)), [Out::Talk(Some(true))]);
 }
 
 /// A key chosen for another row moves there, and the moved binding is

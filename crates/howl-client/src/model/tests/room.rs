@@ -251,6 +251,7 @@ fn the_server_tells_its_name_and_who_is_admin() {
             users,
             server,
             version,
+            rev: WIRE_REV,
         },
     );
     assert_eq!(t.server(A).label, "杭州");
@@ -365,4 +366,16 @@ fn a_notice_tells_people_of_one_name_apart() {
         (left.kind, left.suffix.as_deref()),
         (NoticeKind::Left, Some("#0202"))
     );
+}
+
+/// Out of voice this user is in no call, so no one entering or leaving
+/// the channel the server holds them in shows a notice.
+#[test]
+fn out_of_voice_no_one_coming_or_going_shows() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    t.act(Action::LeaveVoice(A));
+    t.msg(A, link, ServerMsg::Joined(user(3, 1)));
+    t.msg(A, link, ServerMsg::Left(UserId([2; 32])));
+    assert_eq!(t.room(A).notice, None);
 }

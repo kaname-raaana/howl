@@ -27,6 +27,7 @@ async fn says(
     seen: &mut [&mut Session],
 ) -> Chat {
     who.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: text.into(),
         mentions: Vec::new(),
@@ -120,6 +121,7 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         end: 4,
     };
     let to_bob = |text: &str| ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: text.into(),
         mentions: vec![at_bob],
@@ -200,6 +202,7 @@ async fn mentions(who: &mut Session, whom: UserId, text: &str, n: usize) -> Vec<
             advance(RATE_WINDOW).await;
         }
         who.send(ClientMsg::Say {
+            channel: None,
             say_id: SayId::generate(),
             text: format!("@Bob {text} {i}"),
             mentions: vec![Mention {
@@ -337,6 +340,7 @@ async fn a_chat_out_of_bounds_ends_the_link() {
             let bob_inv = ann.invite(false).await;
             let mut bob = Session::join(addr, &key, "Bob", bob_inv).await;
             bob.send(ClientMsg::Say {
+                channel: None,
                 say_id: SayId::generate(),
                 text: bad,
                 mentions: Vec::new(),
@@ -421,6 +425,7 @@ async fn a_say_sent_again_gets_back_the_message_taken_before() {
     let mut bob = Session::join(addr, &key, "Bob", bob_inv).await;
     let say_id = SayId::generate();
     let say = |text: &str| ClientMsg::Say {
+        channel: None,
         say_id,
         text: text.into(),
         mentions: Vec::new(),
@@ -493,6 +498,7 @@ async fn a_stalled_database_holds_up_neither_chat_nor_voice() {
             } else {
                 let say_id = SayId::generate();
                 who.send(ClientMsg::Say {
+                    channel: None,
                     say_id,
                     text: format!("while stalled {n}"),
                     mentions: Vec::new(),
@@ -565,6 +571,7 @@ async fn mentions_of_members_stay_with_their_message() {
     let text = "@Bob @Zed hi";
     let stranger = UserId([9; 32]);
     ann.send(ClientMsg::Say {
+        channel: None,
         say_id: SayId::generate(),
         text: text.into(),
         mentions: vec![at(bob.id, 0, 4), at(stranger, 5, 9)],

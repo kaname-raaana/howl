@@ -560,6 +560,7 @@ fn another_identity_dials_each_server_again_as_it() {
         mut users,
         server,
         version,
+        rev,
     } = welcome(vec!["Lobby".into(), "Side".into()], vec![user(2, 1)])
     else {
         unreachable!()
@@ -572,6 +573,7 @@ fn another_identity_dials_each_server_again_as_it() {
             users,
             server,
             version,
+            rev,
         },
     );
     assert!(

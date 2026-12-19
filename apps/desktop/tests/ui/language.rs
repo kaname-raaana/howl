@@ -63,7 +63,7 @@ fn a_pick_changes_every_word_at_once_and_holds() {
     let mut app = start_speaking("en-US", config);
     let icon = Icon::watch(&mut app);
     until(&mut app, "the room in English", |a| {
-        named(a, "大厅").is_some() && named(a, "Leave").is_some()
+        named(a, "大厅").is_some() && named(a, "Leave voice").is_some()
     });
     until(&mut app, "the icon's menu", |_| {
         icon.labels().iter().any(|l| l == "Quit Howl")
@@ -79,18 +79,20 @@ fn a_pick_changes_every_word_at_once_and_holds() {
     // 中文: the main window, settings and the icon's menu at once.
     app.press("role:radio[中文]").unwrap();
     until(&mut app, "Chinese at once", |a| {
-        named(a, "离开").is_some()
+        named(a, "离开语音").is_some()
             && named(a, "语言").is_some()
             && a.screen().count("role:tab[通用]").unwrap() == 1
             && icon.labels().iter().any(|l| l == "退出 Howl")
     });
-    assert!(named(&app, "Leave").is_none() && named(&app, "Language").is_none());
+    assert!(named(&app, "Leave voice").is_none() && named(&app, "Language").is_none());
     assert_eq!(std::fs::read_to_string(dir.join("language")).unwrap(), "zh");
 
     // 跟随系统 follows the system as it changes, and a popover open then
     // changes with it.
     app.press("role:radio[跟随系统]").unwrap();
-    until(&mut app, "English again", |a| named(a, "Leave").is_some());
+    until(&mut app, "English again", |a| {
+        named(a, "Leave voice").is_some()
+    });
     assert_eq!(chinese_shown(&app, &icon), Vec::<String>::new());
     app.press("id:tree >> role:button[Bob]").unwrap();
     until(&mut app, "Bob's popover", |a| {
@@ -103,7 +105,7 @@ fn a_pick_changes_every_word_at_once_and_holds() {
     })
     .unwrap();
     until(&mut app, "the system's Chinese", |a| {
-        named(a, "离开").is_some()
+        named(a, "离开语音").is_some()
     });
     assert!(named(&app, "Bob的音量").is_some(), "the popover in Chinese");
     app.press_key("escape").unwrap();
@@ -121,7 +123,7 @@ fn a_pick_changes_every_word_at_once_and_holds() {
     let mut app = start_speaking("en-US", again);
     let icon = Icon::watch(&mut app);
     until(&mut app, "Chinese at the next start", |a| {
-        named(a, "大厅").is_some() && named(a, "离开").is_some()
+        named(a, "大厅").is_some() && named(a, "离开语音").is_some()
     });
     app.press("id:add").unwrap();
     until(&mut app, "the card that adds a server", |a| {

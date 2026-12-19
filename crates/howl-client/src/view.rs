@@ -12,9 +12,9 @@ pub use howl_audio::{
     Threshold,
 };
 pub use howl_proto::{
-    Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite, InviteInfo,
-    MemberInfo, Mention, PING_INTERVAL, RELAY_BITRATES, Reach, ServerKey, ShareId, ShareKind,
-    Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
+    Availability, Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, Hash, Invite,
+    InviteInfo, MemberInfo, Mention, PING_INTERVAL, RELAY_BITRATES, Reach, ServerKey, ShareId,
+    ShareKind, Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -70,11 +70,34 @@ pub enum Action {
     /// online the microphone goes nowhere; the core never picks another.
     SetActive(ServerKey),
     /// Moves to a channel of the room shown, and back to it after each
-    /// reconnect.
+    /// reconnect. The chat shows that channel. Out of voice, the user
+    /// stays out of it.
     Join {
         server: ServerKey,
         channel: ChannelId,
     },
+    /// Leaves the voice of `server` and stays online there, in the same
+    /// channel, to read and write its chat: the server relays no voice
+    /// from or to this user, and their share and watch there end. With no
+    /// other call the audio device closes. Its sound stops here at once.
+    /// It holds through dropped links and restarts until the user's own
+    /// `Disconnect`, or a refusal, ends the session. Only where
+    /// `Room::presence` holds.
+    LeaveVoice(ServerKey),
+    /// Moves to `channel`, as `Join` does, and back into its voice.
+    JoinVoice {
+        server: ServerKey,
+        channel: ChannelId,
+    },
+    /// What this user tells everyone of whether to reach them, on every
+    /// server where `Room::presence` holds. Saved in the store.
+    SetAvailability(Availability),
+    /// The line shown with the availability, or `None` for none. One that
+    /// fails `valid_name` changes nothing. Saved in the store.
+    SetNote(Option<String>),
+    /// No input reached the device for a while, or input came back: while
+    /// idle, an availability of `Online` goes out as `Away`. Not kept.
+    SetIdle(bool),
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
     SetSoundOff(bool),
@@ -841,6 +864,11 @@ pub struct Settings {
     pub cues: bool,
     /// Whether a new message shows a system notification. On by default.
     pub notify: bool,
+    /// What this user chose to tell others of whether to reach them.
+    /// `Online` by default.
+    pub availability: Availability,
+    /// The line this user shows with it.
+    pub note: Option<String>,
     /// The avatar for every server without one of its own.
     pub avatar: Option<Img>,
     pub transmit: Transmit,
@@ -1063,6 +1091,14 @@ pub struct Room {
     /// stays where the server holds them: whom they hear, and where a
     /// message of theirs may go.
     pub going: Option<ChannelId>,
+    /// The channel whose chat the user chose to see with
+    /// `Action::ViewChat`; `None` shows the one `going` names, else their
+    /// own. A message goes to the channel its chat shows.
+    pub viewing: Option<ChannelId>,
+    /// The server knows of voice apart from being online and of
+    /// availability (wire revision 3): `Action::LeaveVoice` and the
+    /// availability work here.
+    pub presence: bool,
     pub rights: Rights,
     /// Someone entered or left this user's channel, or the server denied
     /// this user a request. The core removes it when it expires; a newer
@@ -1270,6 +1306,14 @@ pub struct Member {
     /// As the server gave it: one person's on that server.
     pub color: Color,
     pub avatar: Option<Img>,
+    /// In the voice of their channel, as the server recorded it; for
+    /// this user, their choice, which the server holds once it echoes.
+    /// Out of voice they are online, read and write the chat, and neither
+    /// talk nor hear.
+    pub in_voice: bool,
+    pub availability: Availability,
+    /// The line they show with it.
+    pub note: Option<String>,
 }
 
 /// How loud one person plays for this user, the same on every server.
@@ -1349,6 +1393,9 @@ pub enum Older {
 pub struct Message {
     /// Stays the same from sending to sent.
     pub id: i64,
+    /// The server's number for it, once sent: a chat shown is read up to
+    /// its newest.
+    pub seq: Option<u64>,
     pub author: UserId,
     /// The author's name and color when they sent it.
     pub name: String,
@@ -1435,8 +1482,9 @@ pub type Sent = Result<(), NotSent>;
 /// stays with the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotSent {
-    /// The user is not in that channel, or is on the way to another,
-    /// where the server would put it.
+    /// The server has no such channel. One before wire revision 3 puts a
+    /// message where it holds the user: there the user is not in that
+    /// channel, or is on the way to another.
     NotHere,
     /// No text but white space.
     Empty,
