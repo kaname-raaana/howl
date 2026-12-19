@@ -832,22 +832,36 @@ pub fn poor_latency(ms: u32) -> bool {
     ms > GOOD_LATENCY_MS
 }
 
-/// Whether a loss is too high for good voice.
-pub fn poor_loss(permille: u32) -> bool {
-    permille > GOOD_LOSS_PERMILLE
-}
-
 /// Whether a link is too poor for good voice: its round trip too slow,
 /// or its loss, where known, too high. The dock's signal and the panel's
 /// grade follow it; the chart inks each half by its own line.
-pub fn poor(rtt_ms: u32, loss_permille: Option<u32>) -> bool {
-    poor_latency(rtt_ms) || loss_permille.is_some_and(poor_loss)
+pub fn poor(rtt_ms: u32, loss: Option<Loss>) -> bool {
+    poor_latency(rtt_ms) || loss.is_some_and(Loss::poor)
 }
 
-/// `lost` of `due` per thousand, rounded to the nearest; `None` under
-/// `LOSS_MIN_DUE`.
-pub fn loss_permille(lost: u64, due: u64) -> Option<u32> {
-    (due >= LOSS_MIN_DUE).then(|| ((lost * 1000 + due / 2) / due) as u32)
+/// Of the voice due, the datagrams lost: at least `LOSS_MIN_DUE` due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loss {
+    lost: u64,
+    due: u64,
+}
+
+impl Loss {
+    /// `None` under `LOSS_MIN_DUE`.
+    pub fn of(lost: u64, due: u64) -> Option<Loss> {
+        (due >= LOSS_MIN_DUE).then_some(Loss { lost, due })
+    }
+
+    /// Per thousand, rounded to the nearest: only to show. 25 of 496 is
+    /// over 5 %, yet rounds to 5.0 %.
+    pub fn permille(self) -> u32 {
+        ((self.lost * 1000 + self.due / 2) / self.due) as u32
+    }
+
+    /// Whether it is too high for good voice: over 5 %, exactly.
+    pub fn poor(self) -> bool {
+        u128::from(self.lost) * 1000 > u128::from(self.due) * u128::from(GOOD_LOSS_PERMILLE)
+    }
 }
 
 /// The server's signal: latency belongs to the server, not a channel.
@@ -877,7 +891,7 @@ impl Signal {
                 Some(&LinkMark::Pong {
                     rtt_ms, due, lost, ..
                 }) => {
-                    let (ms, loss) = (rtt_ms.into(), loss_permille(lost.into(), due.into()));
+                    let (ms, loss) = (rtt_ms.into(), Loss::of(lost.into(), due.into()));
                     if poor(ms, loss) {
                         Signal::Poor(ms)
                     } else {
@@ -2013,6 +2027,11 @@ mod tests {
         assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
         heard(&mut s, 500, 25);
         assert_eq!(Signal::of(&s), Signal::Good(33), "5 % is good");
+        // Over 5 % by a hair is poor, though it rounds to 5.0 %.
+        for due in [495, 496] {
+            heard(&mut s, due, 25);
+            assert_eq!(Signal::of(&s), Signal::Poor(33), "25 of {due}");
+        }
         heard(&mut s, 4, 2);
         assert_eq!(Signal::of(&s), Signal::Good(33), "2 of 4");
         s.status = retrying(1, 500);

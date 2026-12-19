@@ -7,7 +7,7 @@ use nsh_core::canvas::{
 };
 use nsh_core::prelude::*;
 
-use crate::scene::{GOOD_LATENCY_MS, GOOD_LOSS_PERMILLE, Signal, poor_latency, poor_loss};
+use crate::scene::{GOOD_LATENCY_MS, GOOD_LOSS_PERMILLE, Signal, poor_latency};
 use crate::strings;
 use crate::theme::{
     DURATION_HALO, FONT_NET_AXIS, FONT_NET_HEADING, Font, HALO_FROM, HALO_TO, NET_DASH,
@@ -208,13 +208,13 @@ impl LinkChart {
         let bar = (slot - BAR_GAP).max(BAR_MIN);
         let bars = (trend.points.iter().enumerate())
             .filter_map(|(i, p)| {
-                let loss = p.loss_permille().filter(|l| *l > 0)?;
-                let top = loss_y(loss);
+                let loss = p.loss()?;
+                let top = loss_y(loss.permille());
                 (loss_bottom - top >= BAR_MIN).then_some(Bar {
                     x: x(i) - bar / 2.0,
                     width: bar,
                     top,
-                    poor: poor_loss(loss),
+                    poor: loss.poor(),
                 })
             })
             .collect();
@@ -758,10 +758,12 @@ mod tests {
     fn loss_over_5_percent_is_a_poor_bar_and_none_is_no_bar() {
         let mut marks = pings([(30, 50), (30, 51), (30, 0)]);
         marks.push(pong(30, 30, 0, 0));
+        // 25 of 496 is over 5 %, though it rounds to 5.0 %.
+        marks.push(pong(40, 30, 496, 25));
         let c = chart(&marks);
         assert_eq!(
             c.bars.iter().map(|b| b.poor).collect::<Vec<_>>(),
-            [false, true]
+            [false, true, true]
         );
         assert!(c.bars[1].top < c.bars[0].top, "taller");
         let at_threshold = c.bars[0].top;
