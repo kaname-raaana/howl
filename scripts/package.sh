@@ -1,9 +1,9 @@
 #!/bin/bash
 # Builds the release packages of the workspace version into target/dist.
 #
-# Usage: scripts/package.sh [--team] [mac] [windows] [android] [ios] [server]
+# Usage: scripts/package.sh [--team] [mac] [windows] [android] [ios] [server] [bot]
 #        scripts/package.sh scan <package>...
-# With no target it builds all five. Each run empties target/dist first,
+# With no target it builds all six. Each run empties target/dist first,
 # so it holds this run's packages and SHA256SUMS.txt for them alone.
 # `scan` checks finished packages for paths of this machine, as each run
 # does. In an installer it reads only what is stored uncompressed: a run
@@ -25,6 +25,12 @@
 #   server   howl-server-<v>-linux-x86_64.tar.gz and
 #            howl-server-<v>-linux-aarch64.tar.gz: glibc 2.28 or later,
 #            cross-built with cargo-zigbuild and zig.
+#   bot      howl-bot-<v>-<platform>, the extension runner that admins
+#            run: linux-x86_64.tar.gz and linux-aarch64.tar.gz, built like
+#            the server's; macos-arm64.tar.gz; windows-x64.zip, built like
+#            Howl.exe. Each holds howl-bot, its README.md and examples/dice.
+#            It is a target of its own: the server's tools build only its
+#            two Linux archives.
 #
 # The apps keep the identifiers of the releases before them (Mac and
 # Android app.howl, iPhone app.howl.ios), so each installs over the one
@@ -43,7 +49,8 @@
 # 4. Tag v<version>, create the GitHub release with Chinese notes, and
 #    upload target/dist (including SHA256SUMS.txt and signed latest.json
 #    using ~/.howl-release/howl-update.key). Compare the uploaded digests
-#    with SHA256SUMS.txt.
+#    with SHA256SUMS.txt. latest.json lists the apps and the server, not
+#    howl-bot: no updater installs it.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -307,6 +314,11 @@ check_tools() {
                 need+=(cargo-zigbuild zig strings tar)
                 rust_targets+=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu)
                 ;;
+            bot)
+                need+=(cargo-zigbuild zig strings tar x86_64-w64-mingw32-gcc x86_64-w64-mingw32-objdump zip)
+                rust_targets+=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin
+                    x86_64-pc-windows-gnu)
+                ;;
         esac
     done
     for tool in "${need[@]}"; do
@@ -467,14 +479,7 @@ package_windows() {
     mkdir -p "$stage"
     cp "$bin" "$stage/Howl.exe"
     cp LICENSE "$stage/"
-    # The GNU toolchain can link its own runtime as DLLs, which users' PCs
-    # do not have.
-    local runtime
-    runtime=$(x86_64-w64-mingw32-objdump -p "$stage/Howl.exe" | rg -io 'DLL Name: (libgcc\S*|libwinpthread\S*|libstdc\S*)' || true)
-    if [ -n "$runtime" ]; then
-        echo "Howl.exe needs MinGW runtime DLLs: $runtime" >&2
-        return 1
-    fi
+    check_mingw_runtime "$stage/Howl.exe"
     (cd "$work/windows" && zip -qr -X "$dist/$name.zip" "$name")
     record "$dist/$name.zip"
     # The scan reads only what is stored as it is: it reads a twin of the
@@ -483,6 +488,28 @@ package_windows() {
     scan_package "$work/windows/$name-setup.exe"
     make_setup "$stage" "$dist/$name-setup.exe"
     record "$dist/$name-setup.exe"
+}
+
+# Fails when the Windows executable $1 needs a MinGW runtime DLL: the GNU
+# toolchain can link its own runtime as DLLs, which users' PCs do not have.
+check_mingw_runtime() {
+    local runtime
+    runtime=$(x86_64-w64-mingw32-objdump -p "$1" | rg -io 'DLL Name: (libgcc\S*|libwinpthread\S*|libstdc\S*)' || true)
+    if [ -n "$runtime" ]; then
+        echo "$(basename "$1") needs MinGW runtime DLLs: $runtime" >&2
+        return 1
+    fi
+}
+
+# Fails when the Linux binary $1 needs a glibc newer than 2.28, which the
+# release promises to run on.
+check_glibc() {
+    local glibc
+    glibc=$(strings "$1" | sed -n 's/.*GLIBC_\([0-9.]*\).*/\1/p' | sort -uV | tail -1)
+    if [ "$(printf '%s\n2.28\n' "$glibc" | sort -V | tail -1)" != 2.28 ]; then
+        echo "$(basename "$1") for $2 needs glibc $glibc, newer than 2.28" >&2
+        return 1
+    fi
 }
 
 # Builds the Windows installer $2 of Howl.exe and LICENSE in the folder $1,
@@ -572,22 +599,59 @@ package_ios() {
 }
 
 package_server() {
-    local arch target bin glibc name
+    local arch target bin name
     rm -rf "$work/server"
     for arch in x86_64 aarch64; do
         target=$arch-unknown-linux-gnu
         bin=$(cargo_bin howl-server zigbuild --locked --release -p howl-server --target "$target.2.28")
-        glibc=$(strings "$bin" | sed -n 's/.*GLIBC_\([0-9.]*\).*/\1/p' | sort -uV | tail -1)
-        if [ "$(printf '%s\n2.28\n' "$glibc" | sort -V | tail -1)" != 2.28 ]; then
-            echo "howl-server for $arch needs glibc $glibc, newer than 2.28" >&2
-            return 1
-        fi
+        check_glibc "$bin" "$arch"
         name=howl-server-$version-linux-$arch
         mkdir -p "$work/server/$name"
         cp "$bin" LICENSE "$work/server/$name/"
         # Owned by root, with no local user or group name in a public archive.
         tar --uid 0 --gid 0 --numeric-owner -czf "$dist/$name.tar.gz" -C "$work/server" "$name"
         record "$dist/$name.tar.gz"
+    done
+}
+
+# One archive of howl-bot per platform that admins run a server or a
+# desktop on.
+package_bot() {
+    local platform target bin exe name stage
+    rm -rf "$work/bot"
+    for platform in linux-x86_64 linux-aarch64 macos-arm64 windows-x64; do
+        exe=howl-bot
+        case $platform in
+            linux-*)
+                target=${platform#linux-}-unknown-linux-gnu
+                bin=$(cargo_bin howl-bot zigbuild --locked --release -p howl-bot --target "$target.2.28")
+                check_glibc "$bin" "$platform"
+                ;;
+            macos-arm64)
+                bin=$(cargo_bin howl-bot build --locked --release -p howl-bot --target aarch64-apple-darwin)
+                ;;
+            windows-x64)
+                exe=howl-bot.exe
+                bin=$(cargo_bin howl-bot build --locked --release -p howl-bot --target x86_64-pc-windows-gnu)
+                check_mingw_runtime "$bin"
+                ;;
+        esac
+        name=howl-bot-$version-$platform
+        stage=$work/bot/$name
+        mkdir -p "$stage"
+        cp "$bin" "$stage/$exe"
+        cp LICENSE "$stage/"
+        # From the commit, not the folder: a run of the example leaves its
+        # key in examples/dice/.howl-bot, which git ignores.
+        git -C "$root" archive --format=tar HEAD crates/howl-bot/README.md crates/howl-bot/examples/dice |
+            tar -x -C "$stage" --strip-components 2
+        if [ "$platform" = windows-x64 ]; then
+            (cd "$work/bot" && zip -qr -X "$dist/$name.zip" "$name")
+            record "$dist/$name.zip"
+        else
+            tar --uid 0 --gid 0 --numeric-owner -czf "$dist/$name.tar.gz" -C "$work/bot" "$name"
+            record "$dist/$name.tar.gz"
+        fi
     done
 }
 
@@ -604,15 +668,15 @@ main() {
     for target; do
         case $target in
             --team) team=true ;;
-            mac | windows | android | ios | server) targets+=("$target") ;;
+            mac | windows | android | ios | server | bot) targets+=("$target") ;;
             *)
-                echo "unknown target $target: mac, windows, android, ios or server, and --team" >&2
+                echo "unknown target $target: mac, windows, android, ios, server or bot, and --team" >&2
                 return 2
                 ;;
         esac
     done
     if [ ${#targets[@]} -eq 0 ]; then
-        targets=(mac windows android ios server)
+        targets=(mac windows android ios server bot)
     fi
     check_tools "${targets[@]}"
     check_checkout "$root"
@@ -656,10 +720,11 @@ write_sums() {
     (cd "$dist" && ls -l "${built[@]}" SHA256SUMS.txt)
 }
 
-# Signs latest.json into target/dist when the Ed25519 release key exists.
+# Signs latest.json into target/dist when the Ed25519 release key exists
+# and this run built a package that an updater installs: howl-bot is none.
 write_manifest() (
     set +x
-    if [ ${#built[@]} -eq 0 ]; then
+    if [ ${#built[@]} -eq 0 ] || ! printf '%s\n' "${built[@]}" | rg -qv '^howl-bot-'; then
         return
     fi
     local update_key=${HOWL_UPDATE_KEY:-$HOME/.howl-release/howl-update.key}
