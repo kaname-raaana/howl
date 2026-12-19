@@ -232,6 +232,10 @@ pub struct Device {
     pub keys: Option<KeySink>,
     /// What the listener was told: each binding and capture request.
     pub told: Arc<Mutex<Vec<Told>>>,
+    /// When the client last collected what the mic said.
+    pub collected: Option<Instant>,
+    /// The longest time between two collects.
+    pub longest_wait: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,7 +295,13 @@ impl Media for FakeMedia {
     /// may for the frame it was encoding, so only the client's own rule
     /// keeps that voice from a server.
     fn collect(&mut self, send: &mut dyn FnMut(u32, &[u8])) {
-        let said = std::mem::take(&mut self.0.lock().unwrap().said);
+        let mut device = self.0.lock().unwrap();
+        let now = Instant::now();
+        if let Some(last) = device.collected.replace(now) {
+            device.longest_wait = device.longest_wait.max(now - last);
+        }
+        let said = std::mem::take(&mut device.said);
+        drop(device);
         for (frame, packet) in said {
             send(frame, &packet);
         }

@@ -88,8 +88,6 @@ pub struct Device {
     /// It shows a watched share: it decodes H.264, which every sharer
     /// can send.
     pub decodes: bool,
-    /// It shares: it encodes H.264, which every watcher decodes.
-    pub encodes: bool,
     /// What a phone may share; a desktop picks in the system's picker.
     pub shares: CanShare,
     /// The most pictures a second its shares send: 120 on a desktop, 60
@@ -101,7 +99,6 @@ impl Default for Device {
     fn default() -> Self {
         Self {
             decodes: false,
-            encodes: false,
             shares: CanShare::default(),
             most_fps: ShareFps::F60.fps(),
         }
@@ -208,7 +205,6 @@ impl Core {
             .spawn(move || {
                 found.send(Device {
                     decodes: probed.decodes().has(Codec::H264),
-                    encodes: probed.encodes().has(Codec::H264),
                     shares: probed.can_share(),
                     most_fps: probed.most_fps(),
                 })

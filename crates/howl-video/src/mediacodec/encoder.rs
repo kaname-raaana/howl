@@ -37,15 +37,18 @@ const COLOR_SURFACE: i32 = 0x7F00_0789;
 /// size, which arrive in even time.
 const CBR: i32 = 2;
 
+/// Whether this device may share with `codec`, as `encodes` says: the NDK
+/// lists no codecs before API 36.
+pub fn has_encoder(codec: Codec) -> bool {
+    encodes(codec)
+}
+
 /// Whether this device encodes `codec` in hardware. A share never falls
 /// back to a software encoder, but on a device where the shell set
 /// `debug.howl.soft_encoder` to 1, such as the emulator in a test.
 pub fn encodes(codec: Codec) -> bool {
-    static FOUND: OnceLock<[bool; 3]> = OnceLock::new();
-    let found = FOUND.get_or_init(|| {
-        [Codec::H264, Codec::H265, Codec::Av1].map(|c| ready(c, 1280, 720, 30, 2_000_000).is_ok())
-    });
-    found[codec as usize]
+    static FOUND: [OnceLock<bool>; 3] = [const { OnceLock::new() }; 3];
+    *FOUND[codec as usize].get_or_init(|| ready(codec, 1280, 720, 30, 2_000_000).is_ok())
 }
 
 /// An encoder of `kind` set up for a share, at a constant bitrate where it

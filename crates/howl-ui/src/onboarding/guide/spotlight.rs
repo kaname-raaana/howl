@@ -1,10 +1,13 @@
 use std::cell::Cell;
+use std::rc::Rc;
 
-use nsh_core::LiveRegion;
-use nsh_core::canvas::{CanvasGradient, FillRule};
-use nsh_core::element::{AnimatedValue, CanvasArg, ImageSrc, Painter, canvas};
+use nsh_core::element::{AnimatedValue, ImageSrc};
 use nsh_core::geometry::Percentage;
 use nsh_core::prelude::*;
+use nsh_core::{
+    ColorStop, Gradient, GradientKind, GradientSize, LayoutCurve, LayoutTransition, LiveRegion,
+    PropertyValue, StyleKey,
+};
 
 use super::{Guide, Layout, Step, Target};
 use crate::language::Word;
@@ -12,6 +15,11 @@ use crate::motion::Feedback;
 use crate::strings;
 use crate::task::owned;
 use crate::theme::{self, PHONE, colors, weight};
+
+/// The hole's corner radius. Its corners are `RADIUS_CARD` drawn as
+/// quadratic curves with their control points at the corners; a circular
+/// arc of 7/8 that radius stays within 0.15 pt of them.
+const CORNER: f32 = theme::RADIUS_CARD * 0.875;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Frame {
@@ -222,11 +230,20 @@ pub(super) fn layer(
                             .pointer_events(PointerEvents::BoxNone)
                             .bind_opacity(&shown)
                             .child(veil(current, target))
-                            .child(dynamic(move || {
-                                let (step, frame) = frame.get()?;
-                                Some(instruction(guide, layout, frame, step, words, next))
-                            }))
-                            .child(cursor(guide, current, target, layout))
+                            // The veil's move also animates its ancestors'
+                            // other children: the caption and the cursor
+                            // sit one level down, where it reaches neither.
+                            .child(
+                                view()
+                                    .absolute()
+                                    .inset_0()
+                                    .pointer_events(PointerEvents::BoxNone)
+                                    .child(dynamic(move || {
+                                        let (step, frame) = frame.get()?;
+                                        Some(instruction(guide, layout, frame, step, words, next))
+                                    }))
+                                    .child(cursor(guide, current, target, layout)),
+                            )
                     },
                 ))
         },
@@ -237,69 +254,111 @@ fn veil(
     frame: impl Fn() -> Frame + Copy + 'static,
     target: impl Fn() -> Target + Copy + 'static,
 ) -> impl IntoElement {
-    let edges = frame().edges().map(animated_value);
+    let holder = element_ref();
     let previous = Cell::new(target());
     effect(move || {
         let target = target();
-        let travel = previous.replace(target) != target && !reduce_motion();
-        for (edge, value) in edges.into_iter().zip(frame().edges()) {
-            if travel {
-                edge.timing(value, 365.0, Easing::EaseInOut);
-            } else {
-                edge.set(value);
-            }
+        if previous.replace(target) != target && !reduce_motion() {
+            // `Easing::EaseInOut`'s curve: Android draws
+            // `LayoutCurve::EaseInEaseOut` with another one.
+            let curve = LayoutCurve::bezier(0.42, 0.0, 0.58, 1.0);
+            holder.animate_layout(LayoutTransition::new(curve, 365.0));
         }
     });
-    canvas(move || {
-        let [x, y, r, b] = edges;
-        let radius = theme::RADIUS_CARD;
-        let corner = |x: &nsh_core::element::AnimatedNode, y: &nsh_core::element::AnimatedNode| {
-            Point::<CanvasArg>::new(x.into(), y.into())
-        };
-        let hole = |path: Painter| {
-            path.move_to(&x.add(radius), &y)
-                .line_to(&r.sub(radius), &y)
-                .quadratic_curve_to(corner(r.node(), y.node()), corner(r.node(), &y.add(radius)))
-                .line_to(&r, &b.sub(radius))
-                .quadratic_curve_to(corner(r.node(), b.node()), corner(&r.sub(radius), b.node()))
-                .line_to(&x.add(radius), &b)
-                .quadratic_curve_to(corner(x.node(), b.node()), corner(x.node(), &b.sub(radius)))
-                .line_to(&x, &y.add(radius))
-                .quadratic_curve_to(corner(x.node(), y.node()), corner(&x.add(radius), y.node()))
-                .close_path()
-        };
-        let path = Painter::new()
-            .begin_path()
-            .rect(Bounds::new(Point::default(), frame().screen));
-        let c = frame().caption();
-        let center = Point::new(
-            px(c.x + c.width * 0.5),
-            px(match c.position {
-                Position::Above(y) | Position::Room(_, y, false) => y - PHONE.touch * 2.0,
-                Position::Inline(y) => y + PHONE.touch * 0.5,
-                Position::Room(top, bottom, true) => (top + bottom) * 0.5,
-            }),
-        );
-        let shade = colors().guide_veil;
-        let gradient =
-            CanvasGradient::radial(center, px(c.width * 0.2), center, px(c.width * 0.82))
-                .add_color_stop(Percentage(0.0), shade.alpha(0.995))
-                .add_color_stop(Percentage(0.4), shade.alpha(0.95))
-                .add_color_stop(Percentage(1.0), shade.alpha(0.73));
-        let mask = hole(path).fill_style(gradient).fill_with(FillRule::EvenOdd);
-        hole(mask.begin_path())
-            .stroke_style(colors().welcome_orange.alpha(0.26))
-            .line_width(theme::SPACE_4)
-            .stroke()
-            .stroke_style(colors().welcome_cream)
-            .line_width(theme::SPACE_1)
-            .stroke()
-    })
-    .absolute()
-    .inset_0()
-    .pointer_events(PointerEvents::None)
-    .accessibility_elements_hidden(true)
-    .test_id("guide-veil")
+    // Views, not a canvas: on macOS and iOS a canvas draws into CPU
+    // bitmaps of its size, and the veil covers the window.
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .test_id("guide-veil")
+        .element_ref(&holder)
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .inline_style(move || shading(frame()))
+                .child(
+                    // Wider than the window: it covers all of it but the hole.
+                    around(frame, |f| {
+                        let reach = f.screen.width.0 + f.screen.height.0;
+                        (reach, reach)
+                    })
+                    .border_color(move || colors().guide_veil.alpha(1.0))
+                    .test_id("guide-hole"),
+                ),
+        )
+        .child(
+            around(frame, |_| (theme::SPACE_4 * 0.5, theme::SPACE_4))
+                .border_color(move || colors().welcome_orange.alpha(0.26)),
+        )
+        .child(
+            around(frame, |_| (theme::SPACE_1 * 0.5, theme::SPACE_1))
+                .border_color(move || colors().welcome_cream),
+        )
+}
+
+/// How opaque the veil is, most around the caption.
+fn shading(frame: Frame) -> nsh_core::element::Style {
+    let c = frame.caption();
+    let x = c.x + c.width * 0.5;
+    let y = match c.position {
+        Position::Above(y) | Position::Room(_, y, false) => y - PHONE.touch * 2.0,
+        Position::Inline(y) => y + PHONE.touch * 0.5,
+        Position::Room(top, bottom, true) => (top + bottom) * 0.5,
+    };
+    let (near, far) = (c.width * 0.2, c.width * 0.82);
+    let stop = |alpha, at: f32| ColorStop {
+        color: colors().guide_veil.alpha(alpha).into(),
+        position: Some(px(near + (far - near) * at).into()),
+    };
+    let gradient = Gradient {
+        kind: GradientKind::Radial {
+            circle: true,
+            size: GradientSize::FarthestCorner,
+            x: Percentage(x / frame.screen.width.0),
+            y: Percentage(y / frame.screen.height.0),
+        },
+        stops: vec![stop(0.995, 0.0), stop(0.95, 0.4), stop(0.73, 1.0)],
+        repeating: false,
+    };
+    nsh_core::element::Style::default().with(
+        StyleKey::MaskImage,
+        PropertyValue::Gradients(Rc::from([gradient])),
+    )
+}
+
+/// A border along the hole's edge, `reach(frame)`: how far past the edge
+/// it starts and how wide it is. Rounded by `CORNER` plus that start, its
+/// inner edge follows the hole's outline.
+fn around(
+    frame: impl Fn() -> Frame + Copy + 'static,
+    reach: impl Fn(Frame) -> (f32, f32) + Copy + 'static,
+) -> View {
+    let place = move || {
+        let f = frame();
+        let (out, width) = reach(f);
+        let [left, top, right, bottom] = f.edges();
+        let frame = [
+            left - out,
+            top - out,
+            right - left + out * 2.0,
+            bottom - top + out * 2.0,
+        ];
+        (frame, out, width)
+    };
+    view()
+        .absolute()
+        .left(move || px(place().0[0]))
+        .top(move || px(place().0[1]))
+        .w(move || px(place().0[2]))
+        .h(move || px(place().0[3]))
+        .border(move || px(place().2))
+        .rounded(move || px(CORNER + place().1))
+        // On macOS and iOS a view that clips draws its border with its own
+        // layer, NSH's cheap path; one that does not strokes a shape layer.
+        .overflow_hidden()
 }
 
 fn instruction(

@@ -28,7 +28,7 @@ use crate::{Codec, Error, Frame, MAX_FRAME, Shows, annexb};
 
 mod encoder;
 pub(crate) use encoder::Compressor;
-pub use encoder::encodes;
+pub use encoder::{encodes, has_encoder};
 
 /// Frames that may wait for the codec's input buffers: a second at 60
 /// fps. A codec further behind shows old pictures, so the watcher asks

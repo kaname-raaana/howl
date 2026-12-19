@@ -396,17 +396,23 @@ fn supported() -> Result<(), Error> {
     }
 }
 
+/// Whether this PC may share with `codec`, as `encodes` says: a hardware
+/// encoder the system lists may still fail to start.
+pub fn has_encoder(codec: Codec) -> bool {
+    encodes(codec)
+}
+
 /// Whether this PC shares with `codec`: it captures, runs a Windows new
 /// enough, and its GPU has a hardware encoder of it that starts. A share
-/// never falls back to a software encoder. Learned once, by starting one.
+/// never falls back to a software encoder. Learned once for each codec,
+/// by starting one.
 pub fn encodes(codec: Codec) -> bool {
-    static FOUND: OnceLock<[bool; 3]> = OnceLock::new();
-    let found = FOUND.get_or_init(|| {
-        let shares = windows_build() >= SHARE_BUILD && supported().is_ok();
-        [Codec::H264, Codec::H265, Codec::Av1]
-            .map(|c| shares && Compressor::new(c, (640, 360), 30, 1_000_000, |_| {}).is_ok())
-    });
-    found[codec as usize]
+    static FOUND: [OnceLock<bool>; 3] = [const { OnceLock::new() }; 3];
+    *FOUND[codec as usize].get_or_init(|| {
+        windows_build() >= SHARE_BUILD
+            && supported().is_ok()
+            && Compressor::new(codec, (640, 360), 30, 1_000_000, |_| {}).is_ok()
+    })
 }
 
 /// As `none::system_too_old` says: Windows before build 20348.

@@ -36,6 +36,10 @@ pub fn allow_camera(done: impl FnOnce(Result<(), Error>) + Send + 'static) {
     done(Err(Error::Unsupported));
 }
 
+pub fn has_encoder(_: Codec) -> bool {
+    false
+}
+
 pub fn encodes(_: Codec) -> bool {
     false
 }
