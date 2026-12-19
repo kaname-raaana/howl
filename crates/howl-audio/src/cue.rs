@@ -1,53 +1,35 @@
-//! Short, quiet sounds that mark what happens in a call. Each is a few
-//! sine notes made here, sample by sample, so the app ships no sound
-//! file and the audio thread computes each sample as it plays it.
+//! Call cues share the D major pentatonic scale. Different rhythms
+//! distinguish actions that share the same pitch direction.
 
 use std::f32::consts::TAU;
 use std::time::Duration;
 
 use crate::SAMPLE_RATE;
 
-/// A sound the media plays over the voice. Each name says what the sound
-/// means; the front end decides when it plays.
+/// The UI selects the cue. The mixer adds it only to local playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cue {
-    /// Two notes up.
     Join,
-    /// Two notes down.
     Leave,
-    /// Three notes down, lower.
     Drop,
-    /// One note that slides down.
     Mute,
-    /// One note that slides up.
     Unmute,
-    /// Two low notes down.
     Deafen,
-    /// Two low notes up.
     Undeafen,
 }
 
-/// A tone: when it starts and how long it lasts, in ms, and the pitch it
-/// slides from and to, in Hz.
-struct Note(f32, f32, f32, f32);
-
-const E5: f32 = 659.26;
-const A5: f32 = 880.0;
-const D5: f32 = 587.33;
-const C5: f32 = 523.25;
-const A4: f32 = 440.0;
-const G4: f32 = 392.0;
-const E4: f32 = 329.63;
 const D4: f32 = 293.66;
+const F_SHARP4: f32 = 369.99;
+const A4: f32 = 440.0;
+const B4: f32 = 493.88;
+const D5: f32 = 587.33;
+const E5: f32 = 659.26;
 
-/// Each note's peak before the overtone: with it and the tail of the note
-/// before, a cue peaks under -18 dBFS, below speech at a normal level.
-const AMPLITUDE: f32 = 0.08;
-/// The second harmonic, against the first: a softer tone than a bare sine.
-const OVERTONE: f32 = 0.2;
-const ATTACK_S: f32 = 0.005;
-/// The end of each note fades to zero, so no note ends in a click.
-const RELEASE_S: f32 = 0.01;
+const SAMPLES_PER_MS: usize = SAMPLE_RATE as usize / 1000;
+const BEND_MS: f32 = 14.0;
+
+/// Start and length in milliseconds, pitch in Hz and gain.
+struct Note(usize, usize, f32, f32);
 
 impl Cue {
     pub const ALL: [Cue; 7] = [
@@ -62,48 +44,88 @@ impl Cue {
 
     fn notes(self) -> &'static [Note] {
         match self {
-            Cue::Join => &[Note(0.0, 110.0, E5, E5), Note(90.0, 140.0, A5, A5)],
-            Cue::Leave => &[Note(0.0, 110.0, A5, A5), Note(90.0, 140.0, E5, E5)],
+            // Overlap the notes so the open fifth rings on both transitions.
+            Cue::Join => &[Note(0, 156, A4, 0.067), Note(78, 176, E5, 0.064)],
+            Cue::Leave => &[Note(0, 144, E5, 0.068), Note(88, 136, A4, 0.067)],
+            // The gap before the low note separates a lost link from a normal exit.
             Cue::Drop => &[
-                Note(0.0, 100.0, D5, D5),
-                Note(80.0, 100.0, A4, A4),
-                Note(160.0, 140.0, E4, E4),
+                Note(0, 70, D5, 0.080),
+                Note(62, 72, B4, 0.076),
+                Note(158, 136, F_SHARP4, 0.082),
             ],
-            Cue::Mute => &[Note(0.0, 120.0, C5, G4)],
-            Cue::Unmute => &[Note(0.0, 120.0, G4, C5)],
-            Cue::Deafen => &[Note(0.0, 90.0, A4, A4), Note(70.0, 150.0, D4, D4)],
-            Cue::Undeafen => &[Note(0.0, 90.0, D4, D4), Note(70.0, 150.0, A4, A4)],
+            Cue::Mute => &[Note(0, 82, A4, 0.074)],
+            Cue::Unmute => &[Note(0, 96, E5, 0.071)],
+            Cue::Deafen => &[Note(0, 68, F_SHARP4, 0.073), Note(46, 104, D4, 0.079)],
+            Cue::Undeafen => &[Note(0, 72, D4, 0.075), Note(46, 126, F_SHARP4, 0.074)],
         }
     }
 
-    /// How many samples it lasts, at `SAMPLE_RATE`.
+    fn end_ms(self) -> usize {
+        self.notes()
+            .iter()
+            .map(|Note(start, len, ..)| start + len)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn samples(self) -> usize {
-        let end_ms = (self.notes().iter()).map(|n| n.0 + n.1).fold(0.0, f32::max);
-        (end_ms * SAMPLE_RATE as f32 / 1000.0) as usize
+        self.end_ms() * SAMPLES_PER_MS
     }
 
     pub fn duration(self) -> Duration {
-        Duration::from_secs_f64(self.samples() as f64 / f64::from(SAMPLE_RATE))
+        Duration::from_millis(self.end_ms() as u64)
     }
 
-    /// Sample `n` of the sound, 0 past its end.
+    /// Sample `n` at `SAMPLE_RATE`, or zero past the end.
     pub fn sample(self, n: usize) -> f32 {
-        let t = n as f32 / SAMPLE_RATE as f32;
         let mut sum = 0.0;
-        for &Note(at_ms, len_ms, from, to) in self.notes() {
-            let (at, len) = (at_ms / 1000.0, len_ms / 1000.0);
-            let t = t - at;
-            if !(0.0..len).contains(&t) {
+        for &Note(start, length, hz, gain) in self.notes() {
+            let at = start * SAMPLES_PER_MS;
+            if !(at..at + length * SAMPLES_PER_MS).contains(&n) {
                 continue;
             }
-            // The pitch slides at an even rate, so the phase is its
-            // integral.
-            let phase = TAU * (from * t + (to - from) * t * t / (2.0 * len));
-            let envelope = (t / ATTACK_S).min(1.0)
-                * (-(t - ATTACK_S).max(0.0) * 3.0 / len).exp()
-                * ((len - t) / RELEASE_S).min(1.0);
-            sum += AMPLITUDE * envelope * (phase.sin() + OVERTONE * (2.0 * phase).sin());
+            let age = (n - at) as f32 / SAMPLES_PER_MS as f32;
+            // A smooth attack and a squared decay meet silence with zero slope.
+            let rise = (age / 4.0).min(1.0);
+            let ring = (1.0 - age / length as f32).powi(2);
+            let envelope = rise * rise * (3.0 - 2.0 * rise) * ring;
+
+            sum += gain * envelope * self.strike(hz, age, ring);
         }
         sum
+    }
+
+    fn strike(self, hz: f32, ms: f32, ring: f32) -> f32 {
+        let phase = TAU * hz * ms / 1000.0;
+        // Integrate the decaying pitch offset so the note settles without a phase jump.
+        let bend = |offset_hz: f32| {
+            let offset = offset_hz * BEND_MS * (1.0 - (-ms / BEND_MS).exp());
+            phase + TAU * offset / 1000.0
+        };
+        let contact = (1.0 - ms / 30.0).max(0.0).powi(2);
+        match self {
+            Cue::Join | Cue::Leave => {
+                // Start slightly sharp. The lower octave gives the chime a softer body.
+                let phase = bend(hz * 0.02);
+                phase.sin()
+                    + 0.30 * (0.5 * phase).sin()
+                    + 0.15 * (1.5 * phase).sin()
+                    + 0.23 * ring * (2.01 * phase).sin()
+                    + 0.20 * contact * (4.07 * phase).sin()
+            }
+            Cue::Mute | Cue::Unmute => {
+                let from = if self == Cue::Mute { D5 } else { B4 };
+                let phase = bend(from - hz);
+                phase.sin()
+                    + 0.26 * ring * (2.76 * phase).sin()
+                    + 0.13 * contact * (4.9 * phase).sin()
+            }
+            Cue::Deafen | Cue::Undeafen | Cue::Drop => {
+                // A strong octave carries the low notes on small speakers.
+                phase.sin()
+                    + 0.50 * ring * (2.0 * phase).sin()
+                    + 0.18 * contact * (3.04 * phase).sin()
+            }
+        }
     }
 }
