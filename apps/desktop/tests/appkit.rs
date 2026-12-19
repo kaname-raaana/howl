@@ -407,6 +407,11 @@ mod macos {
         t.iter().any(|e| e.role == role && e.label == label)
     }
 
+    /// A heading says its text as its value, as AppKit's do.
+    fn has_heading(t: &[Element], text: &str) -> bool {
+        t.iter().any(|e| e.role == "AXHeading" && e.value == text)
+    }
+
     async fn check() {
         let shown = until("the room", |t| {
             ["大厅", "游戏开黑", "自习室", "闲聊"]
@@ -1037,10 +1042,10 @@ mod macos {
                 && value_of(t, "Kai").as_deref() == Some("请勿打扰 · 开会")
         })
         .await;
-        on_main(|| {
-            howl_ui::live::core(|c| c.set_availability(howl_ui::core::Availability::Busy));
-        })
-        .await;
+        // The core lives on the app's thread, where this task runs, not on
+        // the platform's main thread.
+        let set = howl_ui::live::core(|c| c.set_availability(howl_ui::core::Availability::Busy));
+        assert!(set.is_some(), "the core");
         until("this user busy", |t| {
             value_of(t, "林舟（你）").as_deref() == Some("请勿打扰")
                 && t.iter()
@@ -1081,7 +1086,7 @@ mod macos {
         assert!(on_main(|| press("leave")).await, "AXPress on 离开语音");
         until("out of voice", |t| {
             has(t, "AXButton", "加入语音")
-                && t.iter().any(|e| e.label == "不在语音")
+                && has_heading(t, "不在语音")
                 && !t.iter().any(|e| e.id == "call")
         })
         .await;
