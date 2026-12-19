@@ -305,13 +305,10 @@ pub struct Live {
     /// False until the core first lists its servers, so a returning user
     /// never sees the first launch flash by.
     pub loaded: Signal<bool>,
-    /// Whether this device encodes H.264; `None` until `Event::Device`,
-    /// which sets `shares` too.
-    pub encodes: Signal<Option<bool>>,
     /// This device shows a watched share; false until `Event::Device`.
     pub decodes: Signal<bool>,
-    /// What this device may share; nothing until `Event::Device`.
-    pub shares: Signal<CanShare>,
+    /// What this device may share; `None` until `Event::Device`.
+    pub shares: Signal<Option<CanShare>>,
     /// The most pictures a second this device's shares send; 60 until
     /// `Event::Device`.
     pub most_fps: Signal<u32>,
@@ -375,9 +372,8 @@ impl Default for Live {
             extension_link: signal(None),
             now: signal(now_ms()),
             loaded: signal(false),
-            encodes: signal(None),
             decodes: signal(false),
-            shares: signal(CanShare::default()),
+            shares: signal(None),
             most_fps: signal(ShareFps::F60.fps()),
             stats: signal(HashMap::new()),
             pick_problem: signal(None),
@@ -502,9 +498,8 @@ pub fn start(
                 }
                 Event::Device(device) => {
                     batch(|| {
-                        live.encodes.set(Some(device.encodes));
                         live.decodes.set(device.decodes);
-                        live.shares.set(device.shares);
+                        live.shares.set(Some(device.shares));
                         live.most_fps.set(device.most_fps);
                     });
                     continue;
@@ -1339,7 +1334,7 @@ impl Live {
     /// What the share button of the room page in view offers.
     pub fn phone_choices(&self) -> Vec<PhoneShare> {
         let (page, call) = (self.server().map(|s| s.key), self.call());
-        let shares = self.shares.get();
+        let shares = self.shares.get().unwrap_or_default();
         (self.servers).with(|all| share::phone_choices(all, page, call.as_ref(), shares))
     }
 
@@ -1473,7 +1468,7 @@ impl Live {
     /// What this device may share, as the core says; `None` until
     /// `Event::Device`.
     pub fn can_share(&self) -> Option<CanShare> {
-        self.encodes.get().map(|_| self.shares.get())
+        self.shares.get()
     }
 
     /// Whether this device can start a share: `share::starts`; `None`
@@ -1485,7 +1480,7 @@ impl Live {
     /// Whether 共享声音 shows for a share of `source`, or with none for
     /// the next share: see `share::offers_share_sound`.
     pub fn offers_share_sound(&self, source: Option<&ShareSource>) -> bool {
-        share::offers_share_sound(self.shares.get(), source)
+        share::offers_share_sound(self.shares.get().unwrap_or_default(), source)
     }
 
     /// The core decodes this user's share for its preview: until then

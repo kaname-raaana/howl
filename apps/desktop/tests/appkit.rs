@@ -22,8 +22,8 @@
 //! out of voice). The
 //! network flow bends the path to its server, a ping each 10 s, for about
 //! three minutes: net-good, net-poor and net-reconnecting (the dock's
-//! signal), then 网络 over the dock as net-10m, net-tip (the pointer on
-//! the poor stretch), net-1h and net-slow (one ping of 3 s).
+//! signal), then 网络 over the dock as net-10m, net-tip (two more poor
+//! pings, the pointer on one), net-1h and net-slow (one ping of 3 s).
 
 #[cfg(target_os = "macos")]
 mod support;
@@ -65,6 +65,8 @@ mod macos {
     use std::time::Duration;
 
     use howl_desktop::{Config, Invite, app, configure};
+    use howl_ui::link_chart::LinkChart;
+    use howl_ui::trend::{LinkTrend, Span};
     use nsh_core::prelude::*;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::AnyObject;
@@ -809,6 +811,19 @@ mod macos {
         panic!("{id} never showed");
     }
 
+    /// The texts of `view` and the views in it, each once, in order.
+    fn texts_in(view: &NSView, out: &mut Vec<String>) {
+        let label = view.accessibilityLabel().map(|l| l.to_string());
+        for t in [label.unwrap_or_default(), text(view.accessibilityValue())] {
+            if !t.is_empty() && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        for child in view.subviews().iter() {
+            texts_in(&child, out);
+        }
+    }
+
     /// The latency the dock's signal says.
     fn latency(t: &[Element]) -> Option<u32> {
         let e = t.iter().find(|e| e.id == "signal")?;
@@ -881,11 +896,38 @@ mod macos {
         // ring on the panel's first stop.
         assert!(on_main(|| click("signal")).await, "a click on the signal");
         until_shown("network").await;
+        let size = on_main(|| anywhere("network").map(|(_, v)| v.frame().size)).await;
+        let size = size.expect("the panel");
+        println!("the network panel: {} × {} pt", size.width, size.height);
         shot("net-10m").await;
         if std::env::var("HOWL_SHOTS").is_ok() {
+            // Two poor pings in a row, as the panel's chip says: the
+            // newest point sits in the last slot until half a step after
+            // it came, then one slot left, so the slot before the last
+            // always holds one of the two, and the path keeps each next
+            // ping as slow. The tip hides from VoiceOver, as the chart's
+            // own label speaks, so the chip is what tells a poor point.
+            for (ms, lose) in [(190, 12), (240, 9)] {
+                ping_at(ms, lose).await;
+            }
+            let poor = || async {
+                let grade = on_main(|| {
+                    let mut out = Vec::new();
+                    if let Some((_, chip)) = anywhere("network-grade") {
+                        texts_in(&chip, &mut out);
+                    }
+                    out
+                });
+                let grade = grade.await;
+                assert!(grade.iter().any(|t| t == "较差"), "the chip: {grade:?}");
+            };
+            poor().await;
+            // The canvas, its first view: it runs on past the view's
+            // right into the halo's room.
             let at = on_main(|| {
                 let (w, chart) = anywhere("network-chart")?;
-                Some(w.convertRectToScreen(chart.convertRect_toView(chart.bounds(), None)))
+                let canvas = chart.subviews().firstObject()?;
+                Some(w.convertRectToScreen(canvas.convertRect_toView(canvas.bounds(), None)))
             })
             .await
             .expect("the chart");
@@ -894,15 +936,18 @@ mod macos {
                 NSApplication::sharedApplication(mtm).activate();
             })
             .await;
-            // A poor point. Each point is 10 s, the newest centred on the
-            // newest ping: the three good pings take the last three, the
-            // 20 s down about one before them, and the poor two the two
-            // before that.
-            let (plot, end) = (28.0, at.size.width - 11.2);
-            let x = plot + 54.5 / 60.0 * (end - plot);
+            // The pointer rests on the slot's middle, as the chart lays
+            // its slots out at the canvas's width.
+            let chart = LinkChart::of(
+                &LinkTrend::of(&[], Span::TenMinutes, 0),
+                at.size.width as f32,
+                howl_ui::theme::NET_CHART,
+            );
+            let x = f64::from(chart.hover(howl_ui::trend::POINTS - 2).x);
             hover_at(at, x / at.size.width).await;
             until_shown("network-tip").await;
             shot("net-tip").await;
+            poor().await;
         }
         let pressed =
             on_main(|| anywhere("1 小时").is_some_and(|(_, v)| v.accessibilityPerformPress()));

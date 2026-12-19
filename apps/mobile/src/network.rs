@@ -4,14 +4,13 @@
 
 use howl_ui::core::{Server, ServerKey};
 use howl_ui::icons;
-use howl_ui::link_chart::{LinkChart, chip_ink, link_chart};
+use howl_ui::link_chart::{HALO_ROOM, LinkChart, chip_ink, link_chart};
 use howl_ui::scene::Signal as Link;
 use howl_ui::strings;
 use howl_ui::theme::{
-    FONT_NET_HEADING, FONT_NET_HERO, FONT_NET_STAT, FONT_NET_UNIT, Font, HALO_TO, ICON_ROW,
-    NET_CHIP, NET_HALO, NET_SEGMENT, NET_SEGMENT_ITEM, OPACITY_CHIP, OPACITY_CHIP_LINE, PHONE,
-    RADIUS_NET_CARD, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7, SPACE_8,
-    colors, weight,
+    FONT_NET_HEADING, FONT_NET_HERO, FONT_NET_STAT, FONT_NET_UNIT, Font, ICON_ROW, NET_CHIP,
+    NET_SEGMENT, NET_SEGMENT_ITEM, OPACITY_CHIP, OPACITY_CHIP_LINE, PHONE, RADIUS_NET_CARD,
+    SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7, SPACE_8, colors, weight,
 };
 use howl_ui::trend::{LinkTrend, Span};
 use howl_ui::widgets::a11y_checked;
@@ -172,7 +171,7 @@ fn card(span: Signal<Span>, trend: Memo<LinkTrend>, width: Signal<f32>) -> impl 
     let l = &PHONE;
     // The plot ends where the card's padding starts; the halo of its end
     // dot spreads into the padding.
-    let halo = NET_HALO * HALO_TO;
+    let halo = HALO_ROOM;
     let chart_width = move || width.get() - 2.0 * (l.net_pad + SPACE_6) + halo;
     view()
         .pt(px(SPACE_6))

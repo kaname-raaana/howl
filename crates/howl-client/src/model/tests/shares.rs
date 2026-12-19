@@ -7,6 +7,38 @@ fn ended(sharer: UserId) -> ServerMsg {
     }
 }
 
+/// A share goes out once the device learned what it encodes. A device
+/// that found nothing ends the share and says why, and learns again as
+/// the next begins.
+#[test]
+fn a_share_goes_out_once_the_device_learned_it_encodes() {
+    let mut t = T::unlearned(Store::open(":memory:".as_ref(), ME).unwrap(), ME);
+    t.act(Action::Connect(A));
+    let link = t.link(A);
+    t.welcome(A, link, &["Lobby"]);
+    assert!(!t.m.wants_encodes(), "no share");
+    let share_test = Action::Share {
+        server: A,
+        channel: LOBBY,
+        source: TEST,
+    };
+    assert_eq!(t.act(share_test.clone()), []);
+    assert!(t.m.wants_encodes());
+    t.m.learned_encodes(Codecs::default(), t.now);
+    assert!(!shares(&t.m.take_out()));
+    assert_eq!(t.room(A).share, None);
+    assert_eq!(t.room(A).share_problem, Some(ShareProblem::Unsupported));
+    assert!(!t.m.wants_encodes());
+
+    assert_eq!(t.act(share_test.clone()), []);
+    assert!(t.m.wants_encodes(), "it learns again");
+    let h264 = [howl_proto::Codec::H264].into_iter().collect();
+    t.m.learned_encodes(h264, t.now);
+    assert_eq!(t.m.take_out(), [share_as(2, Some(TEST), 1)]);
+    t.act(Action::StopShare(A));
+    assert_eq!(t.act(share_test), [share_as(3, Some(TEST), 3)], "learned");
+}
+
 /// A share belongs to its channel: the user's move or disconnect ends it.
 /// A dropped link shares again once the user is back in that channel, not
 /// before, as a new session starts in the first channel. A pick that comes

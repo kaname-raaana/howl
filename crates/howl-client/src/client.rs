@@ -569,6 +569,9 @@ async fn run(
     // system ended, each with the goal the device held it for.
     let mut held = None;
     let (stopped_tx, mut stopped_rx) = mpsc::unbounded_channel::<(ShareSource, ShareProblem)>();
+    // What the device encodes, while a share waits to learn it.
+    let mut learning = false;
+    let (learned_tx, mut learned_rx) = mpsc::unbounded_channel();
     loop {
         // What the media captured so far was said to people the user is
         // leaving, so reset the capture boundary before sending to the new
@@ -588,6 +591,13 @@ async fn run(
                 }
             });
             video.hold(held.as_ref(), stopped);
+        }
+        if model.wants_encodes() && !learning {
+            learning = true;
+            let (video, learned) = (video.clone(), learned_tx.clone());
+            // The first may start an encoder of each codec, some 200 ms,
+            // which this task would spend from the voice it collects.
+            spawn_blocking(move || learned.send(video.encodes()));
         }
         for out in model.take_out() {
             match out {
@@ -749,6 +759,10 @@ async fn run(
             Some((request, found)) = probed_rx.recv() => model.probed(request, found),
             Some((source, problem)) = stopped_rx.recv() => {
                 model.hold_stopped(&source, problem, Instant::now());
+            }
+            Some(encodes) = learned_rx.recv() => {
+                learning = false;
+                model.learned_encodes(encodes, Instant::now());
             }
             Some((server, link, from)) = from_links.recv() => match from {
                 FromLink::Event(event) => model.on_link(server, link, *event, Instant::now()),

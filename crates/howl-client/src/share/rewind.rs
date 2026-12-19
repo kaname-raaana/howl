@@ -1,5 +1,5 @@
 //! What a watch keeps of its share to play again, and where it plays:
-//! the last minute of whole frames and sound as they came, from a
+//! up to the last minute of whole frames and sound as they came, from a
 //! keyframe on, and a playhead that is live, plays behind, or holds still.
 
 use std::collections::VecDeque;
@@ -12,10 +12,14 @@ use crate::view::{Playback, Transport};
 
 /// How far behind live a watch may play.
 pub const WINDOW: Duration = Duration::from_secs(60);
-/// The most a watch keeps, frames and sound with what holds them: a
-/// minute of 1080p at about 6 Mbit/s. A share that sends more keeps less
-/// than a minute.
-pub const CAP: usize = 48 << 20;
+/// The most a watch keeps, frames and sound with what holds them: what a
+/// phone spares. It holds `WINDOW` of a share that sends under about
+/// 2 Mbit/s, and about 16 s at the 8 Mbit/s a 1080p60 share is given.
+/// A trim cuts at keyframes, which such a watch asks for each 12 s, or
+/// sooner as the frames since the newest reach half of it, so the way
+/// back is up to that much shorter: at 30 Mbit/s a keyframe comes about
+/// each 2 s, and it keeps 2 to 4 s.
+pub const CAP: usize = 16 << 20;
 /// How far back and on a step goes.
 pub const STEP: Duration = Duration::from_secs(10);
 /// A watch that would play less than this behind live plays live: a
@@ -61,6 +65,8 @@ pub struct Rewind {
     sounds: VecDeque<Heard>,
     first_sound: u64,
     bytes: usize,
+    /// What the frames after the newest keyframe hold.
+    since_key: usize,
     /// The newest frames decode only after a keyframe that has not come:
     /// one was lost since the last, or none came yet.
     broken: bool,
@@ -75,6 +81,7 @@ impl Default for Rewind {
             sounds: VecDeque::new(),
             first_sound: 0,
             bytes: 0,
+            since_key: 0,
             broken: true,
         }
     }
@@ -82,13 +89,15 @@ impl Default for Rewind {
 
 impl Rewind {
     pub fn push(&mut self, frame: VideoFrame, gap: bool, at: Instant) {
-        if frame.keyframe {
+        let kept = Kept { at, frame, gap };
+        if kept.frame.keyframe {
             self.keys.push_back(self.end());
             self.broken = false;
+            self.since_key = 0;
         } else {
             self.broken |= gap;
+            self.since_key += kept.cost();
         }
-        let kept = Kept { at, frame, gap };
         self.bytes += kept.cost();
         self.frames.push_back(kept);
     }
@@ -102,9 +111,13 @@ impl Rewind {
     /// Lets go of the oldest frames, a keyframe and those up to the next
     /// at a time, while the next still reaches `WINDOW` back from `now`
     /// or the whole is over `CAP`; and of the sound older than any frame,
-    /// or over `CAP` alone.
-    pub fn trim(&mut self, now: Instant) {
+    /// or over `CAP` alone. `live` is the frame and the sound a live
+    /// playhead takes next. No sound it has yet to take goes, nor a frame
+    /// but one before a newer keyframe kept, so the live picture and sound
+    /// go on while a keyframe is late.
+    pub fn trim(&mut self, now: Instant, live: Option<(u64, u64)>) {
         let edge = now.checked_sub(WINDOW);
+        let (live, live_sound) = live.unwrap_or((self.end(), self.sound_end()));
         loop {
             let next = self.keys.iter().copied().find(|&k| k > self.first);
             let over = self.bytes > CAP;
@@ -116,23 +129,25 @@ impl Rewind {
                     self.keys.retain(|&k| k >= next);
                     self.first = next;
                 }
-                // One keyframe's frames alone over the cap: nothing kept
-                // can be played without the rest.
-                None if over && !self.frames.is_empty() => {
-                    self.first = self.end();
-                    for kept in self.frames.drain(..) {
+                // One keyframe's frames alone over the cap: none left can
+                // be played back to without the rest.
+                None if over && self.first < live => {
+                    let gone = (live - self.first).min(self.frames.len() as u64);
+                    for kept in self.frames.drain(..gone as usize) {
                         self.bytes -= kept.cost();
                     }
+                    self.first += gone;
                     self.keys.clear();
                     self.broken = true;
                 }
-                None if over => self.drop_sound(),
+                None if over && !self.sounds.is_empty() => self.drop_sound(),
                 _ => break,
             }
         }
         let oldest = self.frames.front().map(|k| k.at);
         let edge = now.checked_sub(WINDOW + STEP);
         while let Some(s) = self.sounds.front()
+            && self.first_sound < live_sound
             && (oldest.is_some_and(|o| s.at < o) || edge.is_some_and(|e| s.at < e))
         {
             self.drop_sound();
@@ -178,6 +193,16 @@ impl Rewind {
     /// The number the next frame gets.
     pub fn end(&self) -> u64 {
         self.first + self.frames.len() as u64
+    }
+
+    fn sound_end(&self) -> u64 {
+        self.first_sound + self.sounds.len() as u64
+    }
+
+    /// What the frames after the newest keyframe kept hold; `None` with
+    /// no keyframe kept.
+    pub fn since_key(&self) -> Option<usize> {
+        self.keys.back().map(|_| self.since_key)
     }
 
     pub fn frame(&self, n: u64) -> Option<&Kept> {
@@ -246,6 +271,20 @@ impl Rewind {
     pub fn broken(&self) -> bool {
         self.broken
     }
+
+    /// What the frames and sound kept hold in memory.
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// A playhead that plays `lag` behind live, or live where that is near.
+fn behind(lag: Duration) -> Playhead {
+    match lag < NEAR_LIVE {
+        true => Playhead::Live,
+        false => Playhead::Playing { lag },
+    }
 }
 
 /// Where a watch plays.
@@ -281,10 +320,7 @@ impl Playhead {
     ) -> Self {
         let paused = matches!(self, Playhead::Paused { .. });
         let at = self.at(now).unwrap_or(now);
-        let playing = |from: Instant| match now.saturating_duration_since(from) {
-            lag if lag < NEAR_LIVE => Playhead::Live,
-            lag => Playhead::Playing { lag },
-        };
+        let playing = |from: Instant| behind(now.saturating_duration_since(from));
         let to = |at: Instant| match paused {
             true => Playhead::Paused { at },
             false => playing(at),
@@ -307,14 +343,12 @@ impl Playhead {
     }
 
     /// A playhead that plays behind `floor` moves up to it, as what it
-    /// would play is no longer kept. A paused one moves only as it plays
-    /// or steps.
+    /// would play is no longer kept, and plays live once that is near
+    /// live. A paused one moves only as it plays or steps.
     pub fn clamp(self, now: Instant, floor: Option<Instant>) -> Self {
         match (self, floor) {
             (Playhead::Playing { lag }, Some(floor)) if now.checked_sub(lag) < Some(floor) => {
-                Playhead::Playing {
-                    lag: now.saturating_duration_since(floor),
-                }
+                behind(now.saturating_duration_since(floor))
             }
             _ => self,
         }
@@ -378,13 +412,13 @@ mod tests {
         let t = Instant::now();
         let mut r = kept(t, 75, 10);
         let now = t + 75 * S;
-        r.trim(now);
+        r.trim(now, None);
         // The keyframe at 10 s is the newest at or before 15 s.
         assert_eq!(r.frame(r.first()).map(|k| k.at), Some(t + 10 * S));
         assert!(r.frame(r.first()).unwrap().frame.keyframe);
         assert_eq!(r.floor(now), Some(t + 15 * S), "a minute back");
         let mut r = kept(t, 75, 10);
-        r.trim(t + 69 * S);
+        r.trim(t + 69 * S, None);
         assert_eq!(r.frame(r.first()).map(|k| k.at), Some(t), "not yet");
     }
 
@@ -392,31 +426,44 @@ mod tests {
     fn it_keeps_at_most_the_cap_cutting_at_keyframes() {
         let t = Instant::now();
         let mut r = Rewind::default();
-        // 4 MiB a second: the cap holds 12 s, so 10 s from a keyframe.
+        // The cap holds 12 s, so 10 s from a keyframe.
+        let len = CAP / 120;
         for n in 0..300u64 {
             r.push(
-                frame(n.is_multiple_of(100), 400 << 10),
+                frame(n.is_multiple_of(100), len),
                 false,
                 t + Duration::from_millis(n * 100),
             );
         }
         let now = t + 30 * S;
-        r.trim(now);
+        r.trim(now, None);
         assert_eq!(r.first(), 200);
         assert_eq!(r.floor(now), Some(t + 20 * S));
         // One keyframe's frames alone past the cap: nothing kept plays.
         let mut r = Rewind::default();
         for n in 0..150 {
             r.push(
-                frame(n == 0, 400 << 10),
+                frame(n == 0, len),
                 false,
                 t + Duration::from_millis(n * 100),
             );
         }
-        r.trim(t + 15 * S);
+        r.trim(t + 15 * S, None);
         assert_eq!((r.first(), r.end()), (150, 150));
         assert_eq!(r.floor(t + 15 * S), None);
         assert!(r.broken(), "it needs a keyframe");
+        // What a live playhead has yet to take stays.
+        let mut r = Rewind::default();
+        for n in 0..150 {
+            r.push(
+                frame(n == 0, len),
+                false,
+                t + Duration::from_millis(n * 100),
+            );
+        }
+        r.trim(t + 15 * S, Some((140, 0)));
+        assert_eq!((r.first(), r.end()), (140, 150));
+        assert!(r.broken());
     }
 
     /// What the frames and sound kept hold in memory.
@@ -446,7 +493,7 @@ mod tests {
             if n % 3 == 0 {
                 r.hear(n as u32, vec![0; 1164], at);
             }
-            r.trim(at);
+            r.trim(at, None);
             assert!(held(&r) <= CAP, "{} at frame {n}", held(&r));
         }
     }
@@ -459,7 +506,7 @@ mod tests {
         for n in 0..50 {
             r.hear(n, vec![0; 1 << 20], t + MS * n);
         }
-        r.trim(t + S);
+        r.trim(t + S, None);
         assert!(held(&r) <= CAP);
         assert_eq!(r.sound(49).map(|s| s.frame), Some(49), "the newest stays");
         assert_eq!(r.sound(0).map(|s| s.frame), None);
@@ -488,7 +535,7 @@ mod tests {
         for n in 0..75 * 50 {
             r.hear(n, vec![0; 10], t + Duration::from_millis(u64::from(n) * 20));
         }
-        r.trim(t + 75 * S);
+        r.trim(t + 75 * S, None);
         assert_eq!(
             r.sound(r.sound_upto(Some(t))).map(|s| s.at),
             Some(t + 10 * S)
@@ -612,7 +659,7 @@ mod tests {
         let t = Instant::now();
         let mut r = kept(t, 200, 10);
         let now = t + 200 * S;
-        r.trim(now);
+        r.trim(now, None);
         let held = Playhead::Paused { at: t + 30 * S };
         let seen = held.playback(now, r.floor(now));
         assert_eq!(
@@ -636,5 +683,38 @@ mod tests {
         assert_eq!(playing.clamp(now, Some(t + 40 * S)), playing);
         let held = Playhead::Paused { at: t };
         assert_eq!(held.clamp(now, floor), held);
+    }
+
+    /// A trim of what it played behind takes it up to live: it then shows
+    /// as live, not as 0 s behind.
+    #[test]
+    fn a_playhead_moved_up_near_live_plays_live() {
+        let t = Instant::now();
+        let now = t + 100 * S;
+        let playing = Playhead::Playing { lag: 5 * S };
+        assert_eq!(playing.clamp(now, Some(now)), Playhead::Live);
+        assert_eq!(playing.clamp(now, Some(now - 400 * MS)), Playhead::Live);
+        assert_eq!(
+            playing.clamp(now, Some(now - 2 * S)),
+            Playhead::Playing { lag: 2 * S }
+        );
+    }
+
+    /// Back with nothing kept before live, as just after a trim of a fast
+    /// share, stays live.
+    #[test]
+    fn back_with_nothing_to_go_back_to_stays_live() {
+        let t = Instant::now();
+        let mut r = Rewind::default();
+        r.push(frame(true, 100), false, t);
+        let now = t + 300 * MS;
+        assert_eq!(
+            after(Playhead::Live, Transport::Back, now, &r),
+            Playhead::Live
+        );
+        assert_eq!(
+            after(Playhead::Live, Transport::Back, now, &Rewind::default()),
+            Playhead::Live
+        );
     }
 }

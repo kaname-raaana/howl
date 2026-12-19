@@ -8,11 +8,9 @@ use std::ops::Range;
 use howl_client::LinkMark;
 
 use crate::language::Word;
-pub use crate::scene::GOOD_LATENCY_MS;
+use crate::scene::{Loss, poor_latency};
 use crate::{scene, strings};
 
-/// The loss above which a point shows as poor: 5 %.
-pub const GOOD_LOSS_PERMILLE: u32 = 50;
 /// Points on the chart, whatever its span.
 pub const POINTS: usize = 60;
 /// The top of the latency scale at most. One ping can take seconds, as
@@ -47,11 +45,9 @@ pub enum Point {
     Unknown,
     /// No round trip: the link was down.
     Down,
-    /// The mean of the round trips, and of the voice due, the share lost.
-    Up {
-        rtt_ms: u32,
-        loss_permille: Option<u32>,
-    },
+    /// The mean of the round trips, and of the voice due, the share lost;
+    /// no loss under `LOSS_MIN_DUE` due.
+    Up { rtt_ms: u32, loss: Option<Loss> },
 }
 
 impl Point {
@@ -62,16 +58,22 @@ impl Point {
         }
     }
 
-    pub fn loss_permille(self) -> Option<u32> {
+    pub fn loss(self) -> Option<Loss> {
         match self {
-            Point::Up { loss_permille, .. } => loss_permille,
+            Point::Up { loss, .. } => loss,
             _ => None,
         }
+    }
+
+    /// The loss to show, rounded.
+    pub fn loss_permille(self) -> Option<u32> {
+        self.loss().map(Loss::permille)
     }
 }
 
 /// What the network panel draws for one span. The numbers cover the
-/// span's marks; each is `None` when none of them has it.
+/// span's marks: a round trip's are `None` without a round trip, the
+/// loss under `LOSS_MIN_DUE` due in all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkTrend {
     pub span: Span,
@@ -90,7 +92,8 @@ pub struct LinkTrend {
     pub peak_ms: Option<u32>,
     /// The mean change between round trips one after the other.
     pub jitter_ms: Option<u32>,
-    /// Of the voice due over the span, the share lost.
+    /// Of the voice due over the span, the share lost, rounded: `None`
+    /// under `LOSS_MIN_DUE` due, though each point has less.
     pub loss_avg_permille: Option<u32>,
     /// Each time the link was down.
     pub reconnects: u32,
@@ -178,7 +181,7 @@ impl LinkTrend {
                     0 => Point::Unknown,
                     n => Point::Up {
                         rtt_ms: ((b.rtt_sum + n / 2) / n) as u32,
-                        loss_permille: share(b.lost, b.due),
+                        loss: Loss::of(b.lost, b.due),
                     },
                 }
             })
@@ -194,7 +197,7 @@ impl LinkTrend {
             avg_ms: mean(rtts.iter().copied()),
             peak_ms: rtts.iter().copied().max(),
             jitter_ms: mean(changes.into_iter()),
-            loss_avg_permille: share(lost, due),
+            loss_avg_permille: Loss::of(lost, due).map(Loss::permille),
             reconnects: downs.len() as u32,
             ceiling_ms: rtt_top.div_ceil(grid_ms) * grid_ms,
             grid_ms,
@@ -256,7 +259,7 @@ impl LinkTrend {
     /// The chart for a screen reader: the stats with the peak.
     pub fn summary(&self) -> String {
         let ms = |v: Option<u32>| known(v.map(strings::round_trip));
-        let loss = self.loss_avg_permille.map(percent);
+        let loss = self.loss_avg_permille.map(strings::percent);
         strings::link_summary(
             &ms(self.avg_ms),
             &ms(self.peak_ms),
@@ -279,7 +282,7 @@ impl LinkTrend {
         let at = (self.start_ms + index as u64 * step + step / 2).min(now_ms);
         Tip {
             value,
-            loss: strings::loss_of(&known(point.loss_permille().map(percent))),
+            loss: strings::loss_of(&known(point.loss_permille().map(strings::percent))),
             time: match self.span {
                 Span::TenMinutes => scene::clock_seconds(at),
                 Span::Hour => scene::clock(at),
@@ -293,27 +296,6 @@ fn known(value: Option<String>) -> String {
     value.unwrap_or_else(|| strings::NOT_KNOWN.to_owned())
 }
 
-/// A loss as the panel writes it: a percent with one decimal.
-fn percent(permille: u32) -> String {
-    format!("{}{}", strings::tenths(permille), strings::PERCENT)
-}
-
-/// Whether a round trip is too slow for good voice.
-pub fn poor_latency(ms: u32) -> bool {
-    ms > GOOD_LATENCY_MS
-}
-
-/// Whether a loss is too high for good voice.
-pub fn poor_loss(permille: u32) -> bool {
-    permille > GOOD_LOSS_PERMILLE
-}
-
-/// `part` of `whole` per thousand, rounded to the nearest; `None` of
-/// nothing.
-fn share(part: u64, whole: u64) -> Option<u32> {
-    (whole > 0).then(|| ((part * 1000 + whole / 2) / whole) as u32)
-}
-
 /// Rounded to the nearest.
 fn mean(values: impl Iterator<Item = u32>) -> Option<u32> {
     let (sum, n) = values.fold((0u64, 0u64), |(sum, n), v| (sum + u64::from(v), n + 1));
@@ -323,6 +305,7 @@ fn mean(values: impl Iterator<Item = u32>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::PoorBy;
 
     /// Some time by this device's clock.
     const T0: u64 = 1_765_000_000_000;
@@ -348,11 +331,8 @@ mod tests {
         LinkMark::Dropped { at_ms: at(s) }
     }
 
-    fn up(rtt_ms: u32, loss_permille: Option<u32>) -> Point {
-        Point::Up {
-            rtt_ms,
-            loss_permille,
-        }
+    fn up(rtt_ms: u32, loss: Option<Loss>) -> Point {
+        Point::Up { rtt_ms, loss }
     }
 
     #[test]
@@ -430,7 +410,7 @@ mod tests {
         assert_eq!(t.points.len(), POINTS);
         assert_eq!(
             t.points[0],
-            up(25, Some(2)),
+            up(25, Loss::of(1, 520)),
             "(100 + 5 × 10) / 6 in the first minute; 1 of 520"
         );
         assert_eq!(t.points[30], up(10, None));
@@ -584,6 +564,37 @@ mod tests {
     #[test]
     fn poor_is_above_150_ms_and_above_5_percent() {
         assert!(!poor_latency(150) && poor_latency(151));
-        assert!(!poor_loss(50) && poor_loss(51));
+        let loss = |lost| Loss::of(lost, 1000);
+        assert_eq!(PoorBy::of(150, loss(50)), None);
+        assert_eq!(PoorBy::of(150, None), None);
+        assert_eq!(PoorBy::of(151, loss(0)), Some(PoorBy::Latency));
+        assert_eq!(PoorBy::of(30, loss(51)), Some(PoorBy::Loss(51)));
+        assert_eq!(
+            PoorBy::of(151, loss(51)),
+            Some(PoorBy::Latency),
+            "latency first"
+        );
+        // Over 5 % by a hair is poor, though it shows as 5.0 %.
+        for due in [495, 496] {
+            assert!(Loss::of(25, due).is_some_and(Loss::poor), "25 of {due}");
+        }
+        assert!(!Loss::of(25, 500).is_some_and(Loss::poor));
+    }
+
+    /// A few datagrams in a point, as in a call that is mostly silence,
+    /// tell no loss: one lost of 4 is no 25 % loss. Together the points
+    /// may have enough.
+    #[test]
+    fn a_loss_needs_a_second_of_voice() {
+        let marks: Vec<_> = (0..30).map(|i| heard(i * 10, 30, 4, 1)).collect();
+        let t = LinkTrend::of(&marks, Span::TenMinutes, at(290));
+        assert!(t.points.iter().all(|p| p.loss_permille().is_none()));
+        assert_eq!(t.loss_avg_permille, Some(250), "30 of 120");
+        assert_eq!(t.tip(59, at(290)).loss, "丢包 —");
+        let few = LinkTrend::of(&marks[..12], Span::TenMinutes, at(110));
+        assert_eq!(few.loss_avg_permille, None, "12 of 48");
+        let enough = LinkTrend::of(&[heard(0, 30, 50, 3)], Span::TenMinutes, at(0));
+        assert_eq!(enough.points[59].loss_permille(), Some(60));
+        assert_eq!(Loss::of(0, 49), None);
     }
 }
