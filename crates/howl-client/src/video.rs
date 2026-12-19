@@ -1,7 +1,7 @@
 //! The video device the client shares and watches with, behind a trait so
 //! tests run lanes with no hardware.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use howl_proto::{Codec, Codecs, MAX_FRAGMENT, MAX_FRAGMENTS};
 
@@ -87,8 +87,9 @@ pub type Failed = Box<dyn Fn() + Send + Sync>;
 /// The client's video device. A link's task calls `encodes`, `decodes`,
 /// `watch` and what they return, which must not block for long. Starting
 /// and stopping a capture may: the link calls `share`, and drops what it
-/// returns, on a thread of its own. Each default neither shares nor
-/// watches.
+/// returns, on a thread of its own. So may the first `encodes`, which the
+/// client calls on a thread of its own before a link gets a share. Each
+/// default neither shares nor watches.
 pub trait Video: Send + Sync + 'static {
     /// Shows the system's picker of what to share, from the front end's
     /// UI thread; `done` gets the answer once, later. A newer pick ends
@@ -101,7 +102,8 @@ pub trait Video: Send + Sync + 'static {
     fn camera(&self, _lens: Lens, done: Picked) {
         done(Err(ShareProblem::Unsupported));
     }
-    /// Learning it may take as long as `encodes`.
+    /// Asked as the app starts, so it starts an encoder only where the
+    /// system cannot tell without one.
     fn can_share(&self) -> CanShare {
         CanShare::default()
     }
@@ -134,8 +136,8 @@ pub trait Video: Send + Sync + 'static {
         60
     }
     /// Whether the app lets the user move where a watch plays. Only then
-    /// does a watch keep the last minute, and ask for the keyframes that
-    /// bound what a seek decodes.
+    /// does a watch keep up to the last minute, and ask for the keyframes
+    /// that bound what a seek decodes.
     fn rewinds(&self) -> bool {
         false
     }
@@ -240,10 +242,6 @@ impl DeviceVideo {
         show: impl Fn(Shows, howl_video::Picture) + Send + Sync + 'static,
         clear: impl Fn(Shows) + Send + Sync + 'static,
     ) -> Self {
-        // The first `encodes` starts an encoder of each codec to learn
-        // which this device has, some 200 ms. Done now, it does not hold
-        // up the link that asks first.
-        std::thread::spawn(|| howl_video::encodes(howl_video::Codec::H264));
         Self {
             screens: Screens::new(show, clear),
             only: None,
@@ -511,8 +509,21 @@ fn from_pick(pick: howl_video::Pick) -> Option<Pick> {
     })
 }
 
+/// Starts learning, once, which codecs this device encodes: `encodes`
+/// starts an encoder of each, some 200 ms in all. Started as the user
+/// opens a picker, the share it starts then waits less for it. Not
+/// started before: on a Mac what it starts stays in memory until the app
+/// ends.
+fn learn_encoders() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| Codec::BEST_FIRST.map(|c| howl_video::encodes(to_device(c))));
+    });
+}
+
 impl Video for DeviceVideo {
     fn pick(&self, done: Picked) {
+        learn_encoders();
         howl_video::pick(move |picked| {
             done(
                 picked
@@ -523,6 +534,7 @@ impl Video for DeviceVideo {
     }
 
     fn camera(&self, lens: Lens, done: Picked) {
+        learn_encoders();
         howl_video::allow_camera(move |allowed| {
             done(
                 allowed
@@ -541,7 +553,7 @@ impl Video for DeviceVideo {
     }
 
     fn can_share(&self) -> CanShare {
-        let encodes = howl_video::encodes(howl_video::Codec::H264);
+        let encodes = howl_video::has_encoder(howl_video::Codec::H264);
         // A system without a picker of its own lists what to share.
         let screen = encodes && (howl_video::picks_screen() || howl_video::sources().is_ok());
         CanShare {
@@ -554,6 +566,7 @@ impl Video for DeviceVideo {
 
     /// Where the system has no picker of its own.
     fn sources(&self) -> Option<Result<Vec<Shareable>, ShareProblem>> {
+        learn_encoders();
         let listed = (!howl_video::picks_screen()).then(howl_video::sources)?;
         let all = listed.map_err(|e| problem(e, None)).map(|all| {
             (all.into_iter())
@@ -750,19 +763,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_link_that_asks_what_the_device_encodes_does_not_wait() {
-        use std::time::{Duration, Instant};
-
-        let video = DeviceVideo::new(|_, _| {}, |_| {});
-        // Far longer than the probe takes.
-        std::thread::sleep(Duration::from_secs(2));
-        let asked = Instant::now();
-        video.encodes();
-        let took = asked.elapsed();
-        assert!(took < Duration::from_millis(20), "{took:?}");
-    }
-
-    #[test]
     fn a_still_shrinks_to_fit_its_tile_in_rgba_and_shows_whole() {
         // Four blue pixels across, two down, with the alpha a window's
         // capture may leave at 0.
@@ -782,6 +782,15 @@ mod tests {
         };
         let kept = thumbnail(still, (8, 8));
         assert_eq!((kept.width, kept.height), (3, 1));
+    }
+
+    /// The share button shows from `can_share` as the app starts: no
+    /// button whose share then fails, and none missing.
+    #[test]
+    fn a_device_offers_a_screen_share_at_start_exactly_where_its_encoder_starts() {
+        let video = DeviceVideo::new(|_, _| {}, |_| {});
+        let offered = video.can_share().screen;
+        assert_eq!(offered, video.encodes().has(Codec::H264));
     }
 
     /// It still decodes H.264, without which the server takes no watcher.

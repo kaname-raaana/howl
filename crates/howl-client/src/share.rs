@@ -147,8 +147,9 @@ pub fn relay_quality(bitrate: u32) -> ShareQuality {
 /// again: the request or the keyframe may be lost.
 const KEY_RETRY: Duration = Duration::from_millis(250);
 /// How long of frames since its newest keyframe a watcher that keeps the
-/// share lets come before it wants the next: a seek in what it keeps
-/// decodes at most about this much, and a still picture costs none.
+/// share lets come before it wants the next, unless they reach half of
+/// `rewind::CAP` sooner: a seek in what it keeps decodes at most about
+/// this much, and a still picture costs none.
 const KEY_EVERY: Duration = Duration::from_secs(10);
 /// How much longer that watcher waits before it asks: a 0.1 sharer makes
 /// one unasked at `KEY_EVERY`, and an ask that crossed it would make a
@@ -2178,7 +2179,8 @@ impl Watch {
     /// Gives the decoder the frames due at `now`, the newest to show and
     /// those before it only to decode, and `heard` the sound due.
     fn play(&mut self, now: Instant, heard: &mut Vec<SoundPacket>) {
-        self.rewind.trim(now);
+        let live = (self.playhead == Playhead::Live).then_some((self.cursor, self.sound_cursor));
+        self.rewind.trim(now, live);
         let floor = self.rewind.floor(now);
         let clamped = self.playhead.clamp(now, floor);
         let until = clamped.at(now);
@@ -2324,7 +2326,9 @@ impl Watch {
 
     /// When it asks for a keyframe: at once while the decoder needs one
     /// live or what is kept does, else as a frame comes `KEY_EVERY` and
-    /// `KEY_LATE` after the first since its newest. A share that sends no
+    /// `KEY_LATE` after the first since its newest, or as the frames since
+    /// reach half of `rewind::CAP`: the next keyframe then comes before
+    /// they alone pass it, and a trim keeps those. A share that sends no
     /// frame, paused or still, needs no keyframe to seek, and would make
     /// none.
     /// Not while one is on its way: a newer one would take the sharer's
@@ -2336,8 +2340,11 @@ impl Watch {
         if self.rewind.broken() || self.need_key && self.playhead == Playhead::Live {
             return Some(self.ask_at);
         }
-        let late = (self.rewind.stale_from()? + KEY_EVERY + KEY_LATE).max(self.ask_at);
-        (self.rewind.newest()? >= late).then_some(late)
+        let at = match self.rewind.since_key()? >= rewind::CAP / 2 {
+            true => self.ask_at,
+            false => (self.rewind.stale_from()? + KEY_EVERY + KEY_LATE).max(self.ask_at),
+        };
+        (self.rewind.newest()? >= at).then_some(at)
     }
 
     /// Whether to ask for a keyframe now; if so, the next ask waits. A
@@ -2762,6 +2769,105 @@ mod tests {
         came(&mut w, frame(false, b"p"), false, t + 17_300 * MS);
         assert!(!came(&mut w, frame(false, b"p"), false, t + 29_200 * MS));
         assert!(came(&mut w, frame(false, b"p"), false, t + 29_300 * MS));
+    }
+
+    /// What a minute of a live phone watch did.
+    struct LiveRun {
+        /// Frames that came and were not shown as they came.
+        unshown: u64,
+        asks: u64,
+        /// The most the frames and sound kept held after a frame played.
+        most: usize,
+        /// The frames the sharer sent, in bytes.
+        sent: usize,
+        /// Frames after which the watch read as 0 s behind.
+        at_zero: u64,
+    }
+
+    /// A minute of a live phone watch at 60 frames a second of `mbit` and
+    /// sound each 20 ms, from a sharer that makes a keyframe nine frames
+    /// large `answer` frames after an ask, and none unasked; the user
+    /// steps back after frame `back`, if any.
+    fn live_run(mbit: u64, answer: u64, back: Option<u64>) -> LiveRun {
+        let t = Instant::now();
+        let video = Noted::default();
+        let mut w = Watch::new(&video, UserId([2; 32]), &Arc::default(), t);
+        let per = (mbit * 1_000_000 / 8 / 60) as usize;
+        let mut key_at = Some(0);
+        let mut run = LiveRun {
+            unshown: 0,
+            asks: 0,
+            most: 0,
+            sent: 0,
+            at_zero: 0,
+        };
+        for n in 0..60 * 60u64 {
+            let at = t + Duration::from_micros(n * 1_000_000 / 60);
+            if n % 3 == 0 {
+                w.rewind.hear(n as u32, vec![0; 320], at);
+            }
+            let key = key_at.take_if(|k| n >= *k).is_some();
+            let len = if key { per * 9 } else { per };
+            run.sent += len;
+            let f = VideoFrame {
+                codec: Codec::H264,
+                keyframe: key,
+                data: vec![0; len],
+            };
+            if came(&mut w, f, false, at) {
+                run.asks += 1;
+                key_at.get_or_insert(n + answer);
+            }
+            run.unshown += u64::from(video.shown().is_empty());
+            run.most = run.most.max(w.rewind.bytes());
+            if back == Some(n) {
+                w.transport(Transport::Back, at, &mut Vec::new());
+            }
+            let zero = Playback::Behind {
+                seconds: 0,
+                paused: false,
+            };
+            run.at_zero += u64::from(w.playback(at) == zero);
+        }
+        run
+    }
+
+    /// A phone keeps at most `CAP` to go back in, yet shows each frame
+    /// live, also of a share whose frames between keyframes pass it: it
+    /// asks for a keyframe as they reach half of it, and a keyframe late
+    /// stops no live frame.
+    #[test]
+    fn a_live_phone_watch_shows_every_frame_at_any_bitrate() {
+        for (mbit, answer) in [(8, 6), (12, 6), (16, 6), (30, 6), (30, 300)] {
+            let run = live_run(mbit, answer, None);
+            eprintln!(
+                "{mbit} Mbit/s, keyframe {answer} frames after an ask: {} asks a minute, {} frames unshown, at most {:.1} MiB kept",
+                run.asks,
+                run.unshown,
+                run.most as f64 / f64::from(1 << 20)
+            );
+            assert_eq!(run.unshown, 0, "{mbit} Mbit/s, answered after {answer}");
+            // Answered at once, one ask each half of the cap, besides the
+            // 12 s timer's. Unanswered, it asks again each `KEY_RETRY`.
+            assert!(
+                answer > 6 || run.asks <= (run.sent / (rewind::CAP / 2)) as u64 + 6,
+                "{} asks at {mbit} Mbit/s",
+                run.asks
+            );
+            // What came since the last play, at most a keyframe, on top.
+            assert!(run.most <= rewind::CAP + mbit as usize * 1_000_000 / 8 / 60 * 10);
+        }
+    }
+
+    /// A watch stepped back on a share whose frames since a late keyframe
+    /// pass the cap loses all it kept; as the keyframe comes, it plays
+    /// live again, and never reads as 0 s behind.
+    #[test]
+    fn a_watch_a_trim_moves_up_to_live_plays_live() {
+        for mbit in [16, 30] {
+            let run = live_run(mbit, 600, Some(180));
+            assert_eq!(run.at_zero, 0, "{mbit} Mbit/s");
+        }
     }
 
     /// The desktop has no keys to move where a watch plays: its watch

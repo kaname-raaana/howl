@@ -284,8 +284,15 @@ fn window_of(state: State, what: Memo<Option<Shows>>) -> View {
                 )
             })
             .otherwise(move || {
-                let who = move || what.with(|v| v.as_ref().map(|item| item.member().id));
-                motion::change(view(), who).child(avatar(face, l.float_avatar, speaks, || None))
+                let who = computed(move || what.with(|v| v.as_ref().map(|item| item.member().id)));
+                // Each speaker's face is made anew: the slide draws its
+                // letter at a new fraction of a pixel each frame, and
+                // Android's renderer keeps a copy of a text for each
+                // fraction while the text lives, up to 4 MiB in all.
+                motion::change(view(), move || who.get()).child(dynamic(move || {
+                    who.with(|_| ());
+                    untracked(|| avatar(face, l.float_avatar, speaks, || None))
+                }))
             }),
         )
         .child(when(

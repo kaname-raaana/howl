@@ -140,12 +140,23 @@ impl T {
         Self::with(Store::open(":memory:".as_ref(), ME).unwrap())
     }
 
+    /// On a device that learned it encodes H.264, as after its first
+    /// share.
     fn with(store: Store) -> Self {
         Self::with_me(store, ME)
     }
 
-    /// The model of a device that is `me`, as a start after an import.
+    /// The model of a device that is `me`, as a start after an import,
+    /// that learned it encodes H.264.
     fn with_me(store: Store, me: UserId) -> Self {
+        let mut t = Self::unlearned(store, me);
+        let h264 = [howl_proto::Codec::H264].into_iter().collect();
+        t.m.learned_encodes(h264, t.now);
+        t.m.take_out();
+        t
+    }
+
+    fn unlearned(store: Store, me: UserId) -> Self {
         let mut m = Model::new(me, store.load(me).unwrap(), Cache::empty("/images".into()));
         // This user's shares take 1, 2 and on.
         m.shares.number_from(ShareId(1));

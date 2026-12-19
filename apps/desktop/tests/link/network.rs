@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::support::drive::{Node, named, nodes, start, until};
 use crate::support::path::Path;
-use crate::support::{config, invite, server};
+use crate::support::{Peer, config, invite, server};
 use nsh_core::Checked;
 use nsh_testing::Headless;
 
@@ -26,6 +26,15 @@ fn latency(app: &Headless) -> Option<u32> {
         .strip_suffix(" ms")?
         .parse()
         .ok()
+}
+
+/// The panel's loss over the span, in percent.
+fn loss(app: &Headless) -> Option<f64> {
+    let name = nodes(app)
+        .into_iter()
+        .find(|n| n.name.starts_with("丢包，"))?
+        .name;
+    name.strip_prefix("丢包，")?.strip_suffix('%')?.parse().ok()
 }
 
 fn shows(app: &Headless, selector: &str) -> bool {
@@ -103,14 +112,76 @@ fn the_signal_says_the_link_and_opens_its_panel() {
         signal(a).is_some_and(|n| n.name == "网络详情，正在重连")
     });
 
-    // Back on a slow path: poor, and the panel says 较差 and the drop.
+    // Back on a slow path: one slow ping is no poor link, the second in
+    // a row is, and the panel says 较差 and the drop.
     path.delay(Duration::from_millis(250));
     path.mend();
-    until(&mut app, "a poor link", |a| {
+    until(&mut app, "a slow ping", |a| {
         latency(a).is_some_and(|ms| ms > 150)
     });
     app.press("id:signal").unwrap();
     app.wait_id("id:network");
-    assert!(shows(&app, "id:network-grade >> text:较差"));
+    assert!(shows(&app, "id:network-grade >> text:良好"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !shows(&app, "id:network-grade >> text:较差") {
+        assert!(std::time::Instant::now() < deadline, "no second slow ping");
+        app.wait(Duration::from_millis(50)).unwrap();
+    }
     assert!(named(&app, "重连，1次").is_some());
+}
+
+/// The panel's loss is the share of the voice that the path lost on its
+/// way to the app: the client counts the datagrams the server numbered
+/// for it that never came. The path loses one in 10, then one in 4, so a
+/// panel that kept its first figure fails.
+#[test]
+fn the_loss_is_what_the_path_lost() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key) = server();
+    let path = Path::to(addr);
+    path.lose_one_in(10);
+    let _talker = Peer::join(&dirs.path().join("阿岚"), addr, key, "阿岚", 0, true);
+    let mut app = start(config(
+        dirs.path().join("me"),
+        path.addr,
+        key,
+        Some(invite(addr)),
+    ));
+    until(&mut app, "a link", |a| latency(a).is_some());
+    app.press("id:signal").unwrap();
+    app.wait_id("id:network");
+    // A ping each 10 s marks the loss since the one before, so the panel
+    // covers the voice up to the last ping; the path counts up to now.
+    // Each is read as a new figure shows, within a few datagrams of the
+    // ping. Two marks at one in 4 follow the first, and the probe the
+    // share plane sends from its own socket every 25 s falls among them.
+    let next = |app: &mut Headless, after: Option<f64>| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(shown) = loss(app).filter(|l| Some(*l) != after) {
+                return shown;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no new loss after {after:?}"
+            );
+            app.wait(Duration::from_millis(50)).unwrap();
+        }
+    };
+    let first = next(&mut app, None);
+    path.lose_one_in(4);
+    let mut shown = first;
+    for _ in 0..2 {
+        shown = next(&mut app, Some(shown));
+        let (passed, lost) = path.counts();
+        let path_loss = lost as f64 * 100.0 / passed as f64;
+        assert!(
+            (shown - path_loss).abs() < 1.0,
+            "the panel says {shown}%, the path lost {lost} of {passed}"
+        );
+    }
+    assert!(
+        shown > first + 5.0,
+        "from {first}% at one in 10 to {shown}%"
+    );
 }

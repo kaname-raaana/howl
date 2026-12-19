@@ -523,8 +523,8 @@ pub struct WatchLayers {
 }
 
 /// What the user does to where the watched share plays, as a remote's
-/// keys do. Where the app's `Video::rewinds`, the device keeps the last
-/// minute of the share to go back in; elsewhere it does nothing.
+/// keys do. Where the app's `Video::rewinds`, the device keeps up to the
+/// last minute of the share to go back in; elsewhere it does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
     /// Holds the picture and silences the sound.
