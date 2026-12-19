@@ -465,11 +465,42 @@ async fn a_say_sent_again_gets_back_the_message_taken_before() {
     assert_eq!(ann.answer().await, again, "the database keeps the say_id");
 }
 
-/// The server's queue of writes, which it does not export.
-const WRITES: usize = 1024;
+/// The chat messages the server holds for its database, which it does not
+/// export.
+const WRITES: usize = 128;
 
+/// Sends a `Say` of `text` from `who`, and gives its `say_id`.
+async fn send_say(who: &mut Session, text: &str) -> SayId {
+    let say_id = SayId::generate();
+    who.send(ClientMsg::Say {
+        channel: None,
+        say_id,
+        text: text.into(),
+        mentions: Vec::new(),
+        image: None,
+        file: None,
+    })
+    .await;
+    say_id
+}
+
+/// Reads `who`'s next `n` chat messages, and gives their texts.
+async fn chat_texts(who: &mut Session, n: usize) -> Vec<String> {
+    let mut texts = Vec::new();
+    while texts.len() < n {
+        if let ServerMsg::Chat { chat, .. } = who.next().await {
+            texts.push(chat.text);
+        }
+    }
+    texts
+}
+
+/// While the database stalls, voice still flows and the hub still answers.
+/// It holds `WRITES` chat messages, which no one hears yet, and refuses
+/// the rest with `SayBusy`. Once the database takes them, everyone hears
+/// them in order.
 #[tokio::test(start_paused = true)]
-async fn a_stalled_database_holds_up_neither_chat_nor_voice() {
+async fn a_stalled_database_holds_up_no_voice_and_chat_waits_for_it() {
     held(async {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("chat.db");
@@ -480,34 +511,25 @@ async fn a_stalled_database_holds_up_neither_chat_nor_voice() {
         let lock = Connection::open(&db).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
 
-        // More than the queue holds. SQLite waits 5 s for a lock, so a
-        // server that waits for room in the queue takes longer than this.
+        // More than the hub holds. SQLite waits 5 s for a lock, so a
+        // server that waits for the disk takes longer than this.
         let start = std::time::Instant::now();
         for n in 0..WRITES + RATE_BURST {
-            if n % RATE_BURST == 0 {
+            // A Say and a Ping each: two links send at most four in a
+            // window.
+            if n % 4 == 0 {
                 advance(RATE_WINDOW).await;
             }
             // Each takes turns, so neither link sits idle.
-            let (who, other) = if n % 2 == 0 {
-                (&mut ann, &mut bob)
-            } else {
-                (&mut bob, &mut ann)
-            };
-            if n < WRITES {
-                says(who, LOBBY, &format!("while stalled {n}"), &mut [other]).await;
-            } else {
-                let say_id = SayId::generate();
-                who.send(ClientMsg::Say {
-                    channel: None,
-                    say_id,
-                    text: format!("while stalled {n}"),
-                    mentions: Vec::new(),
-                    image: None,
-                    file: None,
-                })
-                .await;
+            let who = if n % 2 == 0 { &mut ann } else { &mut bob };
+            let say_id = send_say(who, &format!("while stalled {n}")).await;
+            if n >= WRITES {
                 assert_eq!(who.answer().await, ServerMsg::SayBusy(say_id));
             }
+            // The hub took the Say before the Ping, and answered it with
+            // nothing while it waits for the disk.
+            who.send(ClientMsg::Ping).await;
+            assert_eq!(who.answer().await, ServerMsg::Pong);
         }
         // The clock passed the life of Bob's voice address, which a client
         // keeps alive every few seconds.
@@ -519,12 +541,18 @@ async fn a_stalled_database_holds_up_neither_chat_nor_voice() {
         );
         assert!(start.elapsed() < Duration::from_secs(4));
         lock.execute_batch("COMMIT").unwrap();
+        let sent: Vec<_> = (0..WRITES).map(|n| format!("while stalled {n}")).collect();
+        assert_eq!(chat_texts(&mut ann, WRITES).await, sent);
+        assert_eq!(chat_texts(&mut bob, WRITES).await, sent);
     })
     .await;
 }
 
+/// A message the database refuses alone reaches no one: its author hears
+/// `SayBusy`. No session drops, and the next message lands, on the disk
+/// before anyone hears of it.
 #[tokio::test]
-async fn a_failed_write_drops_no_session_and_later_writes_land() {
+async fn a_failed_write_reaches_no_one_drops_no_session_and_later_writes_land() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("chat.db");
     let (addr, key, admin) = start_at(&["Lobby"], &db).await;
@@ -541,20 +569,21 @@ async fn a_failed_write_drops_no_session_and_later_writes_land() {
     )
     .unwrap();
 
-    says(&mut ann, LOBBY, "lost", &mut [&mut bob]).await;
-    says(&mut ann, LOBBY, "saved", &mut [&mut bob]).await;
+    let lost = send_say(&mut ann, "lost").await;
+    assert_eq!(ann.answer().await, ServerMsg::SayBusy(lost));
+    send_say(&mut ann, "saved").await;
+    assert_eq!(chat_texts(&mut ann, 1).await, ["saved"]);
+    assert_eq!(chat_texts(&mut bob, 1).await, ["saved"]);
+    let count = |text: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM chat WHERE text = '{text}'");
+        file.query_row(&sql, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!((count("lost"), count("saved")), (0, 1));
     ann.voice.say("still talking").await;
     assert_eq!(
         bob.voice.hear().await,
         (ann.voice.id, "still talking".into())
     );
-    wait_for(&db, "SELECT count(*) FROM chat WHERE text = 'saved'").await;
-    let lost: i64 = file
-        .query_row("SELECT count(*) FROM chat WHERE text = 'lost'", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(lost, 0);
 }
 
 /// A mention names a member by id, and stays with its message in the
@@ -634,13 +663,22 @@ async fn a_stop_ends_every_link_and_first_saves_the_chat_waiting_for_the_disk() 
     let file = Connection::open(&db).unwrap();
     file.execute_batch("BEGIN IMMEDIATE").unwrap();
     for n in 0..3 {
-        says(&mut ann, LOBBY, &format!("kept {n}"), &mut []).await;
+        send_say(&mut ann, &format!("kept {n}")).await;
     }
+    ann.send(ClientMsg::Ping).await;
+    assert_eq!(ann.answer().await, ServerMsg::Pong, "the hub took them");
     let mut logging_in = handshake(addr, &key, &Keypair::generate()).await;
     file.execute_batch("COMMIT").unwrap();
     server.stop().await.unwrap();
 
-    assert!(ann.link.recv::<ServerMsg>().await.is_err());
+    // The disk may keep them before the stop, and Ann hear of them.
+    loop {
+        match ann.link.recv::<ServerMsg>().await {
+            Ok(ServerMsg::Chat { .. }) => {}
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => break,
+        }
+    }
     // A live link would answer this with `Closed(BadMessage)`.
     let _ = logging_in.send(&ClientMsg::Ping).await;
     assert!(logging_in.recv::<ServerMsg>().await.is_err());

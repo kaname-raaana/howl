@@ -32,7 +32,8 @@ pub async fn held(test: impl Future<Output = ()>) {
     }
 }
 
-/// Writes go to the disk after the chat goes out, so a test waits for them.
+/// Some writes, such as read marks, go to the disk after their news goes
+/// out, so a test waits for them.
 pub async fn wait_for(db: &Path, sql: &str) {
     let file = rusqlite::Connection::open(db).unwrap();
     for _ in 0..500 {

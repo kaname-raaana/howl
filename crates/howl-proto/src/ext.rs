@@ -42,10 +42,11 @@ pub enum ExtEvent {
     /// mentions name this extension. Never one an extension said.
     #[wire(since = 3)]
     Chat { channel: ChannelId, chat: Chat },
-    /// The action `re` is done. `seq` names the message a `Say` stored;
-    /// `None` for a `Move`, and for a `Say` the server could not queue as
-    /// its database is behind, which the extension may say again with the
-    /// same `say_id`.
+    /// The action `re` is done. `seq` names the message a `Say` stored,
+    /// which comes once the database keeps it; `None` for a `Move`, and
+    /// for a `Say` the server could not queue as its database is behind,
+    /// or whose message the database refused, which the extension may say
+    /// again with the same `say_id`.
     #[wire(since = 3)]
     Done { re: u32, seq: Option<u64> },
     /// The action `re` is refused and changes nothing.
@@ -73,7 +74,9 @@ pub enum ExtAct {
     /// `valid_mentions` must hold, or the server closes the link with
     /// `BadMessage`. A `say_id` of one of this extension's last
     /// `KEPT_SAYS` messages since the server started gets that message's
-    /// `Done` again.
+    /// `Done` again. One of a message that still waits for the database
+    /// makes no new one: its `Done` goes to this `re` in place of the
+    /// earlier one's, once the database keeps it.
     #[wire(since = 3)]
     Say {
         re: u32,

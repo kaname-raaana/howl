@@ -817,7 +817,9 @@ pub enum ClientMsg {
     /// members. A `Say` whose `say_id` is that of a message of this user
     /// among the channel's last `HISTORY` gets that message back as a
     /// `Chat` to this user alone, in place of a new one: a client sends a
-    /// message again when its link dropped before the echo.
+    /// message again when its link dropped before the echo. One whose
+    /// message still waits for the database makes no new one: its `Chat`
+    /// comes to everyone once the database keeps it.
     Say {
         say_id: SayId,
         text: String,
@@ -1046,9 +1048,9 @@ pub enum ServerMsg {
         id: UserId,
         state: VoiceState,
     },
-    /// To everyone, the sender included: every member reads every
-    /// channel. To the sender alone for a `Say` of a message the server
-    /// has already.
+    /// To everyone, the sender included, once the server's database keeps
+    /// it: every member reads every channel. To the sender alone for a
+    /// `Say` of a message the server has already.
     Chat {
         channel: ChannelId,
         chat: Chat,
@@ -1188,7 +1190,10 @@ pub enum ServerMsg {
     /// To the sender of a `Say` the server could not queue for its database
     /// because writes are backed up, in place of its `Chat`. Any blobs the
     /// message names stay pinned; the sender retries without re-uploading
-    /// them, or marks the message failed. It holds the `Say`'s `say_id`.
+    /// them, or marks the message failed. Also when the database refused
+    /// the message alone after the server queued it: no one heard of it,
+    /// and its blobs may be gone, so a retry may get `NotSaid`. It holds
+    /// the `Say`'s `say_id`.
     SayBusy(SayId),
     /// The answer to `Extensions`, and to everyone whenever an extension
     /// registers, changes, comes, goes or is removed; in no set order.
