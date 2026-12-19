@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use howl_client::LinkMark;
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Color, Delivery, Denied, Failure, LEVEL_FLOOR,
     MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, Names, Notice, NoticeKind, Older,
@@ -817,14 +818,45 @@ pub fn denied(server: &Server) -> Option<Denied> {
     }
 }
 
-/// The round trip up to which the signal is good.
+/// The round trip up to which the link is good, as far as latency goes.
 pub const GOOD_LATENCY_MS: u32 = 150;
+/// The loss above which a point shows as poor: 5 %.
+pub const GOOD_LOSS_PERMILLE: u32 = 50;
+/// The least voice due that a loss figure needs: a second of it. A call
+/// that is mostly silence brings a few datagrams in 10 s, and one lost of
+/// a few would read as a loss far over 5 %.
+pub const LOSS_MIN_DUE: u64 = 50;
+
+/// Whether a round trip is too slow for good voice.
+pub fn poor_latency(ms: u32) -> bool {
+    ms > GOOD_LATENCY_MS
+}
+
+/// Whether a loss is too high for good voice.
+pub fn poor_loss(permille: u32) -> bool {
+    permille > GOOD_LOSS_PERMILLE
+}
+
+/// Whether a link is too poor for good voice: its round trip too slow,
+/// or its loss, where known, too high. The dock's signal and the panel's
+/// grade follow it; the chart inks each half by its own line.
+pub fn poor(rtt_ms: u32, loss_permille: Option<u32>) -> bool {
+    poor_latency(rtt_ms) || loss_permille.is_some_and(poor_loss)
+}
+
+/// `lost` of `due` per thousand, rounded to the nearest; `None` under
+/// `LOSS_MIN_DUE`.
+pub fn loss_permille(lost: u64, due: u64) -> Option<u32> {
+    (due >= LOSS_MIN_DUE).then(|| ((lost * 1000 + due / 2) / due) as u32)
+}
 
 /// The server's signal: latency belongs to the server, not a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     /// Online, before the first latency sample.
     Measuring,
+    /// The last ping's round trip, graded with the loss since the ping
+    /// before by `poor`.
     Good(u32),
     Poor(u32),
     /// The first connection is on its way.
@@ -841,10 +873,18 @@ pub enum Signal {
 impl Signal {
     pub fn of(server: &Server) -> Signal {
         match &server.status {
-            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()?.rtt_ms()) {
-                Some(ms) if u32::from(ms) <= GOOD_LATENCY_MS => Signal::Good(ms.into()),
-                Some(ms) => Signal::Poor(ms.into()),
-                None => Signal::Measuring,
+            Status::Online => match server.room.as_ref().and_then(|r| r.link.last()) {
+                Some(&LinkMark::Pong {
+                    rtt_ms, due, lost, ..
+                }) => {
+                    let (ms, loss) = (rtt_ms.into(), loss_permille(lost.into(), due.into()));
+                    if poor(ms, loss) {
+                        Signal::Poor(ms)
+                    } else {
+                        Signal::Good(ms)
+                    }
+                }
+                _ => Signal::Measuring,
             },
             Status::Connecting { attempt: 0 } => Signal::Connecting,
             Status::Connecting { .. } | Status::Retrying { .. } => Signal::Reconnecting,
@@ -1957,6 +1997,24 @@ mod tests {
             Signal::Measuring,
             "back before its first ping"
         );
+        // Loss over 5 % since the ping before is poor too, with the
+        // latency for the label; a few datagrams tell no loss.
+        let heard = |s: &mut Server, due: u32, lost: u32| {
+            let mark = howl_client::LinkMark::Pong {
+                at_ms: 1,
+                rtt_ms: 33,
+                due,
+                lost,
+            };
+            s.room.as_mut().unwrap().link = [mark].into();
+        };
+        heard(&mut s, 500, 116);
+        assert_eq!(Signal::of(&s), Signal::Poor(33));
+        assert_eq!(Signal::of(&s).label(), "延迟 33 ms");
+        heard(&mut s, 500, 25);
+        assert_eq!(Signal::of(&s), Signal::Good(33), "5 % is good");
+        heard(&mut s, 4, 2);
+        assert_eq!(Signal::of(&s), Signal::Good(33), "2 of 4");
         s.status = retrying(1, 500);
         assert_eq!(Signal::of(&s).label(), "正在重连");
         s.room = None;

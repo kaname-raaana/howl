@@ -8,11 +8,9 @@ use std::ops::Range;
 use howl_client::LinkMark;
 
 use crate::language::Word;
-pub use crate::scene::GOOD_LATENCY_MS;
+use crate::scene::{loss_permille, poor_latency};
 use crate::{scene, strings};
 
-/// The loss above which a point shows as poor: 5 %.
-pub const GOOD_LOSS_PERMILLE: u32 = 50;
 /// Points on the chart, whatever its span.
 pub const POINTS: usize = 60;
 /// The top of the latency scale at most. One ping can take seconds, as
@@ -178,7 +176,7 @@ impl LinkTrend {
                     0 => Point::Unknown,
                     n => Point::Up {
                         rtt_ms: ((b.rtt_sum + n / 2) / n) as u32,
-                        loss_permille: share(b.lost, b.due),
+                        loss_permille: loss_permille(b.lost, b.due),
                     },
                 }
             })
@@ -194,7 +192,7 @@ impl LinkTrend {
             avg_ms: mean(rtts.iter().copied()),
             peak_ms: rtts.iter().copied().max(),
             jitter_ms: mean(changes.into_iter()),
-            loss_avg_permille: share(lost, due),
+            loss_avg_permille: loss_permille(lost, due),
             reconnects: downs.len() as u32,
             ceiling_ms: rtt_top.div_ceil(grid_ms) * grid_ms,
             grid_ms,
@@ -298,22 +296,6 @@ fn percent(permille: u32) -> String {
     format!("{}{}", strings::tenths(permille), strings::PERCENT)
 }
 
-/// Whether a round trip is too slow for good voice.
-pub fn poor_latency(ms: u32) -> bool {
-    ms > GOOD_LATENCY_MS
-}
-
-/// Whether a loss is too high for good voice.
-pub fn poor_loss(permille: u32) -> bool {
-    permille > GOOD_LOSS_PERMILLE
-}
-
-/// `part` of `whole` per thousand, rounded to the nearest; `None` of
-/// nothing.
-fn share(part: u64, whole: u64) -> Option<u32> {
-    (whole > 0).then(|| ((part * 1000 + whole / 2) / whole) as u32)
-}
-
 /// Rounded to the nearest.
 fn mean(values: impl Iterator<Item = u32>) -> Option<u32> {
     let (sum, n) = values.fold((0u64, 0u64), |(sum, n), v| (sum + u64::from(v), n + 1));
@@ -323,6 +305,7 @@ fn mean(values: impl Iterator<Item = u32>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{poor, poor_loss};
 
     /// Some time by this device's clock.
     const T0: u64 = 1_765_000_000_000;
@@ -585,5 +568,24 @@ mod tests {
     fn poor_is_above_150_ms_and_above_5_percent() {
         assert!(!poor_latency(150) && poor_latency(151));
         assert!(!poor_loss(50) && poor_loss(51));
+        assert!(!poor(150, Some(50)) && !poor(150, None));
+        assert!(poor(151, Some(0)) && poor(30, Some(51)));
+    }
+
+    /// A few datagrams in a point, as in a call that is mostly silence,
+    /// tell no loss: one lost of 4 is no 25 % loss. Together the points
+    /// may have enough.
+    #[test]
+    fn a_loss_needs_a_second_of_voice() {
+        let marks: Vec<_> = (0..30).map(|i| heard(i * 10, 30, 4, 1)).collect();
+        let t = LinkTrend::of(&marks, Span::TenMinutes, at(290));
+        assert!(t.points.iter().all(|p| p.loss_permille().is_none()));
+        assert_eq!(t.loss_avg_permille, Some(250), "30 of 120");
+        assert_eq!(t.tip(59, at(290)).loss, "丢包 —");
+        let few = LinkTrend::of(&marks[..12], Span::TenMinutes, at(110));
+        assert_eq!(few.loss_avg_permille, None, "12 of 48");
+        let enough = LinkTrend::of(&[heard(0, 30, 50, 3)], Span::TenMinutes, at(0));
+        assert_eq!(enough.points[59].loss_permille(), Some(60));
+        assert_eq!(loss_permille(0, 49), None);
     }
 }

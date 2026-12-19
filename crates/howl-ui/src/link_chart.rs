@@ -7,7 +7,7 @@ use nsh_core::canvas::{
 };
 use nsh_core::prelude::*;
 
-use crate::scene::Signal;
+use crate::scene::{GOOD_LATENCY_MS, GOOD_LOSS_PERMILLE, Signal, poor_latency, poor_loss};
 use crate::strings;
 use crate::theme::{
     DURATION_HALO, FONT_NET_AXIS, FONT_NET_HEADING, Font, HALO_FROM, HALO_TO, NET_DASH,
@@ -15,7 +15,7 @@ use crate::theme::{
     OPACITY_AREA, OPACITY_CROSSHAIR, OPACITY_GAP, OPACITY_HALO, OPACITY_LOSS, OPACITY_REFERENCE,
     Palette, colors,
 };
-use crate::trend::{GOOD_LATENCY_MS, GOOD_LOSS_PERMILLE, LinkTrend, Span, poor_latency, poor_loss};
+use crate::trend::{LinkTrend, Span};
 
 /// The y-axis labels' column, left of the plot.
 const AXIS: f32 = 28.0;
