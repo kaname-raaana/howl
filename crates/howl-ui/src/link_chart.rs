@@ -135,9 +135,9 @@ impl Bounds {
     }
 }
 
-/// How wide `text` draws in `font`, at most: a CJK character takes the
-/// font's size, any other well under it. Canvas text has no measure here,
-/// and a wide guess only leaves a label out sooner.
+/// About how wide `text` draws in `font`: a CJK character takes the
+/// font's size, any other 0.62 of it. Canvas text has no measure here.
+/// It is an estimate, not a bound: %, m, w and most capitals draw wider.
 fn text_width(text: &str, font: Font) -> f32 {
     (text.chars())
         .map(|c| if c > '\u{2E80}' { 1.0 } else { 0.62 })
