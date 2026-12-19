@@ -362,6 +362,15 @@ impl LinkChart {
         }
     }
 
+    /// The crosshair's runs, top to bottom: over the curve, then over the
+    /// bars. It skips the row between, which holds 丢包 and each 重连.
+    fn crosshair(&self) -> [(f32, f32); 2] {
+        [
+            (self.top, self.bottom),
+            (self.loss_bottom - NET_LOSS, self.loss_bottom),
+        ]
+    }
+
     /// The top of the area under the curve; the bottom when there is
     /// none.
     fn area_top(&self) -> f32 {
@@ -465,10 +474,11 @@ impl LinkChart {
             painter = painter
                 .stroke_color(p.text_primary.opacity(OPACITY_CROSSHAIR))
                 .line_width(1.0)
-                .begin_path()
-                .move_to(h.x, self.top)
-                .line_to(h.x, self.loss_bottom)
-                .stroke();
+                .begin_path();
+            for (from, to) in self.crosshair() {
+                painter = painter.move_to(h.x, from).line_to(h.x, to);
+            }
+            painter = painter.stroke();
             if let Some(d) = h.dot {
                 painter = dot(painter, d, link_ink(d.poor, p), surface);
             }
@@ -910,7 +920,7 @@ mod tests {
     }
 
     /// The boxes the data takes: the curve's line, the end dot with its
-    /// ring, and the bars.
+    /// ring, the bars, and the crosshair over any point.
     fn marks_of(c: &LinkChart) -> Vec<Bounds> {
         let around = |(x, y): (f32, f32), r: f32| Bounds([x - r, y - r, x + r, y + r]);
         let mut marks = Vec::new();
@@ -932,6 +942,10 @@ mod tests {
         }
         marks.extend(c.end.map(|d| around((d.x, d.y), NET_DOT + NET_LINE / 2.0)));
         marks.extend((c.bars.iter()).map(|b| Bounds([b.x, b.top, b.x + b.width, c.loss_bottom])));
+        for x in (0..c.places.len()).map(|i| c.hover(i).x) {
+            let runs = c.crosshair().into_iter();
+            marks.extend(runs.map(|(from, to)| Bounds([x - 0.5, from, x + 0.5, to])));
+        }
         marks
     }
 
