@@ -1499,7 +1499,9 @@ impl Model {
         if e.conn.session()?.link != link {
             return None;
         }
-        e.health.voice(seq);
+        if e.health.voice(seq) {
+            self.fx.server_changed();
+        }
         self.speaker(key, link, voice)
     }
 
