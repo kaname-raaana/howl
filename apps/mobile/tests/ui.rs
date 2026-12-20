@@ -1413,6 +1413,7 @@ fn flows(os: Os) -> Vec<&'static str> {
             && a.count("id:page-channel") == 1
             && a.count("id:page-chat") == 0
             && title(a).starts_with("游戏开黑，")
+            && named(a, "林舟（你）").is_some()
     });
     one_back_is_the_root(&mut app);
     app.tap(&channel_key(&app, "大厅"));

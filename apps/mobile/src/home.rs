@@ -540,9 +540,9 @@ fn guide() -> impl IntoElement {
 }
 
 /// What a long press on channel `id` offers: 查看消息, where a message may
-/// go. Out of voice it is the one way to a chat, as a tap joins the voice,
-/// so it shows on every channel; in voice, not on the one whose chat
-/// shows.
+/// go. Out of voice it is the tree's one way to a chat, as a tap joins the
+/// voice, so it shows on every channel; in voice, not on the one whose
+/// chat shows.
 fn channel_items(state: State, id: ChannelId) -> Vec<nsh_base::MenuButtonItem> {
     let Some(room) = state.live.room() else {
         return Vec::new();
