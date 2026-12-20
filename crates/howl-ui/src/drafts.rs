@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 
-use howl_client::{ChannelId, Invoke, NotSent, Sent, Server, ServerKey, chat_text, invoked};
+use howl_client::{
+    ChannelId, Invoke, NotSent, Sent, Server, ServerKey, chat_text, command_char, invoked,
+};
 
 use crate::scene::{self, Phase};
 use crate::strings;
@@ -212,8 +214,17 @@ impl Drafts {
 /// starts with, or before it, and the caret after the space. A white
 /// space already after the command serves.
 fn with_command(text: &str, name: &str) -> (String, usize) {
+    // Only a command, whole or begun, gives way: a draft that starts with
+    // a path such as `/tmp/a.txt` keeps it, after the command.
     let rest = match text.strip_prefix('/') {
-        Some(after) => &after[after.find(char::is_whitespace).unwrap_or(after.len())..],
+        Some(after) => {
+            let (word, rest) =
+                after.split_at(after.find(char::is_whitespace).unwrap_or(after.len()));
+            match word.chars().all(command_char) {
+                true => rest,
+                false => text,
+            }
+        }
         None => text,
     };
     let head = format!("/{name}");
@@ -424,5 +435,10 @@ mod tests {
             "before"
         );
         assert_eq!(with_command("", "roll"), ("/roll ".into(), 6));
+        assert_eq!(
+            with_command("/tmp/a.txt 请查收", "roll"),
+            ("/roll /tmp/a.txt 请查收".into(), 6),
+            "a path stays"
+        );
     }
 }

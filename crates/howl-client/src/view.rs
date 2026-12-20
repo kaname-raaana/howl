@@ -15,7 +15,7 @@ pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
     ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
     RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Token, UserId, Version, Via,
-    VoiceQuality, invoked, relay_bitrates,
+    VoiceQuality, command_char, invoked, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 

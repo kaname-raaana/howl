@@ -789,7 +789,8 @@ words! {
     CONFIRM_REMOVE_EXTENSION_DESC: "它的权限将被删除。再次添加需要新的扩展链接。",
         "Its permissions are deleted. To add it again, you need a new extension link.";
     // A bot's card, which every place that shows a bot opens.
-    /// The card's list of what to write to the bot.
+    /// The card's list of what to write to the bot, and the `/` list over
+    /// the field, as a screen reader names it.
     COMMANDS: "命令", "Commands";
     /// Opens the admin's page of the bot's extension.
     MANAGE_EXTENSION: "管理扩展", "Manage extension";
@@ -821,9 +822,6 @@ words! {
     JUST_CONNECTED: "刚刚连接", "Just connected";
 
     // The bot commands.
-    /// The list over the field while the user writes a `/` at the start,
-    /// as a screen reader names it.
-    COMMANDS: "命令", "Commands";
     /// A command in a message whose bot the server no longer lists.
     COMMAND: "命令", "Command";
 }
