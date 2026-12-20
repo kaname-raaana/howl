@@ -764,13 +764,19 @@ pub fn can_join_voice(server: &Server) -> bool {
     Phase::of(Some(server)) == Phase::Online && room.is_some_and(|r| !in_voice(r))
 }
 
-/// Whether a channel's menu offers 查看消息 for `channel`: in voice, where
-/// opening a channel moves the call, on a server that takes a message in
-/// a channel other than this user's, for a chat that does not show yet.
+/// Whether a channel's menu offers 查看消息 for `channel`: its chat shows
+/// with no move, where a message may go. Out of voice it is the channels'
+/// one way to a chat, as opening one joins its voice, so every channel
+/// offers it; in voice, all but the one whose chat shows.
 pub fn can_view_chat(server: &Server, channel: ChannelId) -> bool {
-    let room = server.room.as_ref();
-    can_leave_voice(server)
-        && room.is_some_and(|r| r.channel(channel).is_some() && viewed(r) != Some(channel))
+    let Some(room) = server.room.as_ref() else {
+        return false;
+    };
+    let shows = in_voice(room) && viewed(room) == Some(channel);
+    Phase::of(Some(server)) == Phase::Online
+        && room.channel(channel).is_some()
+        && !shows
+        && can_post(room, channel)
 }
 
 /// Whether the availability and its text show for this user to set: some
@@ -2354,8 +2360,8 @@ mod tests {
         assert!(!can_post(&r, ChannelId(1)), "the server will move them");
     }
 
-    /// 离开语音 and 查看消息 show in voice on a server that knows it, 加入语音
-    /// out of it, and the status only where a server knows it. An admin
+    /// 离开语音 shows in voice on a server that knows it, 加入语音 out of it,
+    /// 查看消息 in both, and the status only where a server knows it. An admin
     /// moves no one out of voice.
     #[test]
     fn the_voice_keys_follow_this_users_voice() {
@@ -2375,7 +2381,8 @@ mod tests {
         let out = server(Status::Online, Some(out));
         assert!(!can_leave_voice(&out));
         assert!(can_join_voice(&out));
-        assert!(!can_view_chat(&out, ChannelId(2)), "a press shows it");
+        assert!(can_view_chat(&out, ChannelId(2)), "a press joins it");
+        assert!(can_view_chat(&out, ChannelId(1)), "out of voice too");
         let mut old = r;
         old.presence = false;
         let old = server(Status::Online, Some(old));

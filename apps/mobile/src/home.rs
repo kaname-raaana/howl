@@ -539,16 +539,11 @@ fn guide() -> impl IntoElement {
         .accessibility_elements_hidden(true)
 }
 
-/// What a long press on channel `id` offers: 查看消息, where a message may
-/// go. Out of voice it is the tree's one way to a chat, as a tap joins the
-/// voice, so it shows on every channel; in voice, not on the one whose
-/// chat shows.
+/// What a long press on channel `id` offers: 查看消息
+/// (`scene::can_view_chat`).
 fn channel_items(state: State, id: ChannelId) -> Vec<nsh_base::MenuButtonItem> {
-    let Some(room) = state.live.room() else {
-        return Vec::new();
-    };
-    let shows = scene::in_voice(&room) && scene::viewed(&room) == Some(id);
-    let peek = !shows && scene::can_post(&room, id);
+    let server = state.live.server();
+    let peek = server.is_some_and(|s| scene::can_view_chat(&s, id));
     let view = nsh_base::MenuButtonItem::new("view-messages", strings::VIEW_CHAT.get());
     peek.then_some(view).into_iter().collect()
 }

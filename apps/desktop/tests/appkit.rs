@@ -19,8 +19,7 @@
 //! settings-identity-export (身份文件's export form), drag (Bob held over
 //! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots), status-menu (the
 //! dock's menu, with the screen whole), status-tooltip (a status text on
-//! hover), voice-off (离开语音) and voice-off-view (another channel's chat
-//! out of voice). The extensions flow saves ext-bot (Dice's 机器人 tag in
+//! hover) and voice-off (离开语音). The extensions flow saves ext-bot (Dice's 机器人 tag in
 //! the tree and the chat), then the server settings: ext-list (扩展, Echo
 //! waiting over Dice approved), ext-page (Echo's page, waiting),
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
@@ -1171,13 +1170,8 @@ mod macos {
         })
         .await;
         shot("voice-off").await;
+        // Out of voice a channel pressed joins its voice.
         assert!(on_main(|| press("游戏开黑")).await, "AXPress on 游戏开黑");
-        until("游戏开黑's chat", |t| {
-            t.iter().any(|e| e.label == "Kai") && has(t, "AXCheckBox", "隐藏聊天")
-        })
-        .await;
-        shot("voice-off-view").await;
-        assert!(on_main(|| press("join-voice")).await, "AXPress on 加入语音");
         until("游戏开黑's voice", |t| {
             has(t, "AXButton", "离开语音")
                 && t.iter()
