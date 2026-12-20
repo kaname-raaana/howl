@@ -2,8 +2,8 @@
 //! the server in view. The card's bar holds the server's name, whose menu
 //! has the server's own items, and the invite key; under it the channel
 //! tree with the people in each channel's voice, then those out of voice.
-//! A tap on a channel joins it and opens its room page, or out of voice
-//! opens its chat; in voice a long press offers 查看消息. A tap on a person
+//! A tap on a channel joins its voice and opens its room page, out of
+//! voice too; a long press offers 查看消息. A tap on a person
 //! opens their volume, a long press an admin's menu, and a tap on the
 //! LIVE tag of a person who shares watches them. Without a room it says
 //! why, with the one thing to do.
@@ -539,14 +539,16 @@ fn guide() -> impl IntoElement {
         .accessibility_elements_hidden(true)
 }
 
-/// What a long press on channel `id` offers: 查看消息, in voice, for a
-/// channel other than this user's, where a message may go.
+/// What a long press on channel `id` offers: 查看消息, where a message may
+/// go. Out of voice it is the tree's one way to a chat, as a tap joins the
+/// voice, so it shows on every channel; in voice, not on the one whose
+/// chat shows.
 fn channel_items(state: State, id: ChannelId) -> Vec<nsh_base::MenuButtonItem> {
     let Some(room) = state.live.room() else {
         return Vec::new();
     };
-    let elsewhere = scene::destination(&room) != Some(id);
-    let peek = scene::in_voice(&room) && elsewhere && scene::can_post(&room, id);
+    let shows = scene::in_voice(&room) && scene::viewed(&room) == Some(id);
+    let peek = !shows && scene::can_post(&room, id);
     let view = nsh_base::MenuButtonItem::new("view-messages", strings::VIEW_CHAT.get());
     peek.then_some(view).into_iter().collect()
 }

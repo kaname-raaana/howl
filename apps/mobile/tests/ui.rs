@@ -1339,11 +1339,12 @@ fn flows(os: Os) -> Vec<&'static str> {
     });
 
     // 离开语音 keeps 杭州 connected: the call bar goes, 加入语音 takes its
-    // place, and this user shows under 不在语音. Out of voice a channel
-    // opens its chat, which takes a message there, and moves no one;
-    // 加入语音 comes back in the voice of the channel shown. In voice,
-    // 查看消息 reads another channel's chat, a message goes there, and
-    // this user stays where they are.
+    // place, and this user shows under 不在语音. Out of voice 查看消息
+    // opens a channel's chat, which takes a message there, and moves no
+    // one; 加入语音 comes back in the voice of the channel shown. Out of
+    // voice a tap on a channel joins its voice and opens its room page
+    // alone. In voice, 查看消息 reads another channel's chat, a message
+    // goes there, and this user stays where they are.
     covered.push(flows::VOICE_OFF);
     open_my_channel(&mut app);
     let cards = |a: &Headless| a.count("id:page-channel >> id:card");
@@ -1362,7 +1363,8 @@ fn flows(os: Os) -> Vec<&'static str> {
             && a.count("id:dock-place") == 0
             && a.count("id:float") == 0
     });
-    app.tap(&channel_key(&app, "大厅"));
+    let hall = channel_key(&app, "大厅");
+    choose_held(&mut app, &hall, "view-messages");
     app.wait_id("id:page-chat");
     app.wait_id("id:message");
     app.type_text("id:message", "我先看看消息").unwrap();
@@ -1383,13 +1385,42 @@ fn flows(os: Os) -> Vec<&'static str> {
         a.count("id:page-chat") == 0 && a.count("id:join-voice") == 1 && named(a, "阿岚").is_some()
     });
     app.tap("id:join-voice");
-    until(&mut app, "back in voice in 大厅", |a| {
+    let back_in_hall = |a: &Headless| {
         a.count("id:call") == 1
             && a.count("id:join-voice") == 0
             && named(a, "林舟（你）").is_some()
             && named(a, "阿岚，正在说话").is_some()
+    };
+    until(&mut app, "back in voice in 大厅", back_in_hall);
+    let title = |a: &Headless| {
+        let title = a.screen().accessibility(Some("id:room-title"));
+        title.ok().flatten().map(|n| n.name).unwrap_or_default()
+    };
+    let one_back_is_the_root = |app: &mut Headless| {
+        app.back().unwrap();
+        until(app, "one back is the root", |a| {
+            a.count("id:page-home") > 0 && PAGES.iter().all(|p| a.count(p) == 0)
+        });
+    };
+    app.tap("role:button[离开语音]");
+    until(&mut app, "out of voice in 大厅", |a| {
+        a.count("id:call") == 0 && a.count("id:join-voice") == 1
     });
     to_channels(&mut app);
+    app.tap(&channel_key(&app, "游戏开黑"));
+    until(&mut app, "in voice in 游戏开黑, its page alone", |a| {
+        a.count("id:call") == 1
+            && a.count("id:page-channel") == 1
+            && a.count("id:page-chat") == 0
+            && title(a).starts_with("游戏开黑，")
+            && named(a, "林舟（你）").is_some()
+    });
+    one_back_is_the_root(&mut app);
+    app.tap(&channel_key(&app, "大厅"));
+    until(&mut app, "in voice in 大厅, its page alone", |a| {
+        back_in_hall(a) && a.count("id:page-channel") == 1 && a.count("id:page-chat") == 0
+    });
+    one_back_is_the_root(&mut app);
     until(&mut app, "no one out of voice", |a| {
         a.count("id:not-in-voice") == 0
     });
@@ -1413,10 +1444,6 @@ fn flows(os: Os) -> Vec<&'static str> {
         "{os:?}: 大厅's message stays in 大厅"
     );
     app.back().unwrap();
-    let title = |a: &Headless| {
-        let title = a.screen().accessibility(Some("id:room-title"));
-        title.ok().flatten().map(|n| n.name).unwrap_or_default()
-    };
     until(&mut app, "this user's own room again", |a| {
         a.count("id:page-chat") == 0
             && title(a).starts_with("大厅，")
