@@ -282,6 +282,7 @@ fn servers(state: State) -> View {
         .child(on(card(state), Layer::Base))
         .child(on(dock::dock(state), Layer::Controls))
         .child(volume::popover(state))
+        .child(crate::bot_card::popover(state, state.bot, || {}))
         .child(drag::chip(state.mover))
         .child(when(
             move || picture.mounted(),

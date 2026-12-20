@@ -1,7 +1,7 @@
 //! 通知, over the dock: who mentioned this user and who started to share,
 //! newest first, under 今天, 昨天 or the date; 全部已读, while there is a
 //! note, clears the dots. A share that runs offers 观看; a press on a
-//! mention opens its chat.
+//! mention opens its chat, and one on a bot's avatar its card.
 
 use howl_ui::core::{ServerKey, ShareId};
 use howl_ui::drafts::Place;
@@ -12,13 +12,16 @@ use howl_ui::scene;
 use howl_ui::theme::{self, colors};
 use howl_ui::widgets::a11y_disabled;
 use howl_ui::{images, strings};
+use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::look::{self, floating};
 use crate::parts::{Typeset, avatar, bot_badge, face, fluent, icon};
-use crate::state::State;
+use crate::state::{BotCardAt, State};
 
 pub fn popover(state: State) -> View {
+    // Inside the notes, so a press on the card leaves them open.
+    let card = signal(None);
     let rows = move || {
         let now = state.live.now.get();
         (state.live.inbox.with(|i| i.grouped(now)).into_iter())
@@ -72,9 +75,12 @@ pub fn popover(state: State) -> View {
                         .pb(px(theme::SPACE_1))
                         .role(AccessibilityRole::Header)
                 }))
-                .child(entry(state, id))
+                .child(entry(state, id, card))
         },
     )))
+    .child(crate::bot_card::popover(state, card, move || {
+        state.dock_popover.set(None)
+    }))
 }
 
 fn small_key(label: Word) -> View {
@@ -139,7 +145,39 @@ fn watch(state: State, server: ServerKey, share: ShareId, e: &Entry) {
     open(state, e);
 }
 
-fn entry(state: State, id: u64) -> impl IntoElement {
+/// The avatar of the note's author: a bot's opens its card, with a
+/// click or a right click; the rest of the row opens the note.
+fn who_is(
+    state: State,
+    e: impl Fn() -> Option<Entry> + Copy + 'static,
+    card: Signal<Option<BotCardAt>>,
+    face: impl IntoElement,
+) -> View {
+    let v = view().child(face);
+    let Some(entry) = untracked(e).filter(|e| e.bot) else {
+        return v;
+    };
+    let at = element_ref();
+    let open = move |anchor: Option<OverlayAnchor>| {
+        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
+        if let Some(anchor) = anchor {
+            state.open_bot_card(card, entry.server, entry.who, anchor);
+        }
+    };
+    v.element_ref(&at)
+        .cursor_pointer()
+        .role(AccessibilityRole::Button)
+        .label(strings::spoken(&[&entry.name, strings::BOT.get()]))
+        .focusable(true)
+        .focus_ring()
+        .test_id("note-bot")
+        .on_press(move || open(None))
+        .on_context_menu(move |ev: &ContextMenuEvent| {
+            open(Some(OverlayAnchor::Point(ev.page_position)))
+        })
+}
+
+fn entry(state: State, id: u64, card: Signal<Option<BotCardAt>>) -> impl IntoElement {
     let e = move || state.live.inbox.with(|i| i.entry(id));
     // 观看 only where this device may watch the share, as every app asks.
     let running = move || {
@@ -183,7 +221,12 @@ fn entry(state: State, id: u64) -> impl IntoElement {
                 open(state, &e);
             }
         })
-        .child(avatar(who, theme::AVATAR_INSPECTOR, || false))
+        .child(who_is(
+            state,
+            e,
+            card,
+            avatar(who, theme::AVATAR_INSPECTOR, || false),
+        ))
         .child(
             view()
                 .flex_1()
