@@ -48,6 +48,13 @@ mod silent {
             self.speaking.remove(&speaker);
         }
 
+        // The client clears the room's speech as it hushes, so a speaker
+        // still marked here would never be reported again when they come
+        // back.
+        fn hush(&mut self, speaker: u32) {
+            self.forget(speaker);
+        }
+
         fn speaking(&mut self, report: &mut dyn FnMut(u32, bool)) {
             let now = Instant::now();
             for (&speaker, &at) in &self.heard {
@@ -84,6 +91,17 @@ mod silent {
             std::thread::sleep(PAUSE);
             assert_eq!(reports(&mut media), [(7, false)]);
             assert_eq!(reports(&mut media), []);
+        }
+
+        #[test]
+        fn a_hushed_speaker_speaks_again_when_packets_come_back() {
+            let mut media = Silent::default();
+            media.deliver(5, 0, &[1]);
+            assert_eq!(reports(&mut media), [(5, true)]);
+            media.hush(5);
+            assert_eq!(reports(&mut media), []);
+            media.deliver(5, 1, &[1]);
+            assert_eq!(reports(&mut media), [(5, true)]);
         }
 
         #[test]
