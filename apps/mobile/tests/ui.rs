@@ -29,8 +29,8 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::{DialogAnswer, DragOptions, Headless};
 use support::video::FakeVideo;
 use support::{
-    Peer, Pipe, System, admin_server, crowded_server, extension_server, join_by_address,
-    open_server, server, staffed_server, stoppable_server,
+    Peer, Pipe, System, admin_server, bot_server, crowded_server, extension_server,
+    join_by_address, open_server, server, staffed_server, stoppable_server,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -2678,6 +2678,8 @@ fn every_flow(os: Os) {
     covered.push(flows::MIC_TEST);
     identity_file(os);
     covered.push(flows::IDENTITY_FILE);
+    mention_list(os);
+    covered.push(flows::MENTION_LIST);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -2695,6 +2697,83 @@ fn every_flow(os: Os) {
         .collect();
     all.sort_unstable();
     assert_eq!(covered, all, "{os:?} runs every flow");
+}
+
+/// The heads and the rows of the mention list, in its order.
+fn mentions(app: &Headless) -> Vec<String> {
+    let root = app
+        .screen()
+        .accessibility(Some("id:mentions"))
+        .ok()
+        .flatten();
+    let mut stack: Vec<_> = root.into_iter().collect();
+    let mut out = Vec::new();
+    while let Some(n) = stack.pop() {
+        let item = matches!(
+            n.role,
+            Some(AccessibilityRole::Header | AccessibilityRole::Button)
+        );
+        if item {
+            out.push(n.name.clone());
+        }
+        stack.extend(n.children.into_iter().rev());
+    }
+    out
+}
+
+/// `@` in the chat's field lists who is online over the composer: the
+/// people in this channel, then the others, then the bots. Typing
+/// filters it, by pinyin too; a tap writes the mention, and the message
+/// mentions the one picked.
+fn mention_list(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let dice = howl_server::Keypair::generate();
+    let scopes = howl_client::Scopes::PRESENCE | howl_client::Scopes::CHAT_WRITE;
+    let (link, key) = bot_server("杭州", (*dice.public(), "Dice", scopes));
+    let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+    let _chen = Peer::join(&dir.join("chen"), &link, "老陈", 1, false);
+    let addr = Invite::parse(&link).unwrap().addr.parse().unwrap();
+    let _dice = Extension::open(addr, key, dice, None, "Dice", scopes);
+    let mut app = start(os, &dir.join("me"));
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    let field = |a: &Headless| {
+        let text = a.screen().input_text("id:message").unwrap();
+        text.unwrap_or_default().to_owned()
+    };
+
+    app.type_text("id:message", "@").unwrap();
+    until(&mut app, "everyone in the list", |a| {
+        mentions(a)
+            == [
+                "这个频道",
+                "阿岚",
+                "其他在线",
+                "老陈",
+                "机器人",
+                "Dice，机器人",
+            ]
+    });
+    app.type_text("id:message", "a").unwrap();
+    until(&mut app, "阿岚 by pinyin", |a| {
+        mentions(a) == ["这个频道", "阿岚"]
+    });
+    app.tap("id:mentions >> role:button[阿岚]");
+    until(&mut app, "the mention written", |a| field(a) == "@阿岚 ");
+    assert_eq!(app.count("id:mentions"), 0, "{os:?}: the list goes");
+    app.type_text("id:message", "八点见").unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "阿岚 mentioned", |_| {
+        lan.mentioned().iter().any(|t| t == "@阿岚 八点见")
+    });
+
+    app.type_text("id:message", "@D").unwrap();
+    until(&mut app, "Dice alone", |a| {
+        mentions(a) == ["机器人", "Dice，机器人"]
+    });
+    app.tap("id:mentions >> role:button[Dice，机器人]");
+    until(&mut app, "the bot's mention", |a| field(a) == "@Dice ");
 }
 
 /// A phone that cannot show a share marks the sharer with 直播, which is

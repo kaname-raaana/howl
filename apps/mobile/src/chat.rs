@@ -12,6 +12,7 @@ use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::core;
+use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Follow, Head, clock, name_tail, spoken_message};
 use howl_ui::strings;
@@ -530,10 +531,12 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
 /// The message field with its send key at its end, then the picture key
 /// and the file key, in the page's flow above the keyboard; the
 /// keyboard's send key sends too. Why a chosen image or file was of no
-/// use floats above them, so nothing moves.
+/// use floats above them, so nothing moves, as does the list of whom a
+/// mention may name while the user writes one.
 pub fn composer(state: State) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
+    let picker = Picker::new(state.live, move || state.chat_place());
     let online = move || state.live.online();
     let draft = move || {
         state
@@ -629,6 +632,10 @@ pub fn composer(state: State) -> impl IntoElement {
             .text_size(px(l.body))
             .placeholder(move || strings::write_to(&channel(state)))
             .value(draft)
+            .element_ref(&picker.field)
+            .on_selection_change(move |s: &Selection| picker.selected(s))
+            .on_focus(move || picker.focus(true))
+            .on_blur(move || picker.focus(false))
             .role(AccessibilityRole::Textbox)
             .label(strings::WRITE)
             .test_id("message")
@@ -646,6 +653,7 @@ pub fn composer(state: State) -> impl IntoElement {
         .relative()
         .px(px(l.room_x))
         .child(unsent(state))
+        .child(mention_list(picker))
         .child(
             view()
                 .min_h(px(l.touch))
@@ -655,6 +663,114 @@ pub fn composer(state: State) -> impl IntoElement {
                 .child(field)
                 .child(image)
                 .child(file),
+        )
+}
+
+/// Whom the `@` before the caret may name, over the composer's row while
+/// the field has the focus: by group, `mention::SHOWN` rows, then it
+/// scrolls.
+/// A tap picks, and the keyboard stays up.
+fn mention_list(picker: Picker) -> impl IntoElement {
+    let l = &PHONE;
+    when(
+        move || picker.shows(),
+        move || {
+            floating(
+                view()
+                    .absolute()
+                    .left(px(l.room_x))
+                    .right(px(l.room_x))
+                    .bottom(px(l.touch + l.bar_stack_gap))
+                    .pt(px(l.mention_top))
+                    .pb(px(l.bar_stack_gap))
+                    .rounded(px(l.mention_radius))
+                    .overflow_hidden(),
+            )
+            .role(AccessibilityRole::List)
+            .label(strings::MENTION)
+            .test_id("mentions")
+            .child(
+                scroll()
+                    .max_h(move || px(list_height(&picker.rows())))
+                    .child(each(
+                        move || picker.rows(),
+                        |r: &mention::Row| r.id,
+                        move |row, _| mention_row(picker, row),
+                    )),
+            )
+        },
+    )
+}
+
+/// The height of the rows the list shows before it scrolls, with the
+/// heads among them.
+fn list_height(rows: &[mention::Row]) -> f32 {
+    let l = &PHONE;
+    let head = l.mention_head_top + l.mention_head_line + l.mention_head_bottom;
+    (rows.iter().take(mention::SHOWN))
+        .map(|r| l.mention_row + if r.opens { head } else { 0.0 })
+        .sum()
+}
+
+/// One person or bot, under its group's head when it opens the group.
+fn mention_row(picker: Picker, row: ReadSignal<mention::Row>) -> View {
+    let l = &PHONE;
+    let get = move || row.get();
+    let id = row.get_untracked().id;
+    let spoken = move || {
+        let r = get();
+        let name = scene::full_name(&r.name, r.suffix.as_deref(), false);
+        match r.bot {
+            true => strings::spoken(&[&name, strings::BOT.get()]),
+            false => name,
+        }
+    };
+    view()
+        .child(when(
+            move || get().opens,
+            move || {
+                label(move || get().group.head().get(), l.section_header)
+                    .font_weight(weight(l.semibold))
+                    .line_height(px(l.mention_head_line))
+                    .text_color(move || colors().text_tertiary)
+                    .pt(px(l.mention_head_top))
+                    .px(px(l.group_x))
+                    .pb(px(l.mention_head_bottom))
+                    .role(AccessibilityRole::Header)
+            },
+        ))
+        .child(
+            view()
+                .h(px(l.mention_row))
+                .px(px(l.group_x))
+                .gap(px(l.mention_gap))
+                .flex_row()
+                .items_center()
+                .row_feedback()
+                .role(AccessibilityRole::Button)
+                .label(spoken)
+                .test_id("mention-row")
+                .on_press(move || picker.pick(id))
+                .child(avatar(
+                    move || get().face,
+                    l.mention_avatar,
+                    || false,
+                    || None,
+                ))
+                .child(
+                    label(move || get().name, l.name)
+                        .font_weight(weight(l.semibold))
+                        .text_color(move || colors().text_primary)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    label(move || get().suffix.unwrap_or_default(), l.name)
+                        .font_weight(weight(l.semibold))
+                        .text_color(move || colors().text_tertiary)
+                        .flex_none(),
+                )
+                .child(when(move || get().bot, bot_tag)),
         )
 }
 

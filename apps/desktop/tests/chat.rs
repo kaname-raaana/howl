@@ -18,6 +18,8 @@ mod history;
 mod link;
 #[path = "chat/mention.rs"]
 mod mention;
+#[path = "chat/mention_list.rs"]
+mod mention_list;
 #[path = "chat/notice.rs"]
 mod notice;
 #[path = "chat/notify.rs"]

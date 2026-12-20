@@ -119,6 +119,7 @@ pub struct Peer {
     invites: mpsc::Receiver<Token>,
     watchers: Arc<Mutex<Vec<UserId>>>,
     sent: Arc<AtomicUsize>,
+    mentioned: Arc<Mutex<Vec<String>>>,
 }
 
 impl Peer {
@@ -145,6 +146,8 @@ impl Peer {
         let watched = watchers.clone();
         let sent = Arc::new(AtomicUsize::new(0));
         let confirmed = sent.clone();
+        let mentioned = Arc::new(Mutex::new(Vec::new()));
+        let mentions = mentioned.clone();
         let sink = move |blocks: Vec<Update>| {
             for b in &blocks {
                 match b {
@@ -169,6 +172,8 @@ impl Peer {
                         };
                         *saw.lock().unwrap() = room.members.clone();
                         *watched.lock().unwrap() = room.watchers.clone();
+                        *mentions.lock().unwrap() =
+                            room.mentions.iter().map(|m| m.text.clone()).collect();
                         saw_open.store(room.open, Ordering::SeqCst);
                         let _ = tx.send(());
                         if room
@@ -219,6 +224,7 @@ impl Peer {
             invites: inv_rx,
             watchers,
             sent,
+            mentioned,
         }
     }
 
@@ -236,6 +242,11 @@ impl Peer {
 
     pub fn sent(&self) -> usize {
         self.sent.load(Ordering::SeqCst)
+    }
+
+    /// The texts of the messages that mention this peer, newest first.
+    pub fn mentioned(&self) -> Vec<String> {
+        self.mentioned.lock().unwrap().clone()
     }
 
     fn member<R>(&self, name: &str, f: impl FnOnce(&Member) -> R) -> Option<R> {

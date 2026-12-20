@@ -240,9 +240,31 @@ pub fn join_by_address(dir: &Path, addr: &str, name: &str) -> Client {
     client
 }
 
+/// An extension the server's operator registers before it starts: its
+/// key, its name and what it may do. Its link needs no extension link.
+pub type Granted = (howl_server::PublicKey, &'static str, howl_server::Scopes);
+
+/// `server`, with `granted` registered, so its program comes in with
+/// `Extension::open` and no link.
+#[allow(dead_code)]
+pub fn bot_server(name: &str, granted: Granted) -> (String, ServerKey) {
+    let (link, key, stop) = serve_granting(name, 6, Some(granted));
+    std::mem::forget(stop);
+    (link, key)
+}
+
 /// A server named `name`, with `invites` member invites: the link's and
 /// `invite`'s.
 fn serve(name: &str, invites: usize) -> (String, ServerKey, tokio::sync::oneshot::Sender<()>) {
+    serve_granting(name, invites, None)
+}
+
+/// `serve`, with `granted` registered.
+fn serve_granting(
+    name: &str,
+    invites: usize,
+    granted: Option<Granted>,
+) -> (String, ServerKey, tokio::sync::oneshot::Sender<()>) {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -258,6 +280,9 @@ fn serve(name: &str, invites: usize) -> (String, ServerKey, tokio::sync::oneshot
             .await
             .unwrap();
             let admin = server.admin_invite(true).unwrap().unwrap();
+            if let Some((id, name, scopes)) = granted {
+                server.grant_extension(id, name, scopes).unwrap();
+            }
             let key = ServerKey(server.public_key());
             tx.send((server.local_addr().unwrap(), key, admin)).unwrap();
             run_or_exit(server, async {

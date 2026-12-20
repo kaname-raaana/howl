@@ -9,12 +9,15 @@ use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::{Shell, core};
+use howl_ui::mention::{self, Picker, Row};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{Follow, Head, NoticeLine};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
+use howl_ui::widgets::a11y_selected;
 use howl_ui::{scene, strings};
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::element::{FileDropEvent, set_clipboard_text};
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
@@ -763,9 +766,11 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
 
 /// The field to write in one frame, which Return sends; the key that
 /// picks photos; and the + that picks files of any type. The core sends
-/// each file as a picture if it can make one, else as a file.
+/// each file as a picture if it can make one, else as a file. Over it,
+/// while the user writes a mention, the list of whom it may name.
 fn composer(state: State) -> impl IntoElement {
     let drafts = state.live.drafts;
+    let picker = Picker::new(state.live, move || state.conversation());
     let draft = move || {
         state
             .conversation()
@@ -823,6 +828,7 @@ fn composer(state: State) -> impl IntoElement {
         field.rounded_full()
     };
     view()
+        .relative()
         .flex_none()
         .px(px(theme::SPACE_6))
         .pt(px(theme::SPACE_6))
@@ -836,7 +842,11 @@ fn composer(state: State) -> impl IntoElement {
             field.child(
                 theme::field()
                     .value(draft)
+                    .element_ref(&picker.field)
                     .on_change(move |v: &str| write(v))
+                    .on_selection_change(move |s: &Selection| picker.selected(s))
+                    .on_focus(move || picker.focus(true))
+                    .on_blur(move || picker.focus(false))
                     .on_submit(move |_: &str| send())
                     .paste_max_size(files::READ_MAX)
                     .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
@@ -861,6 +871,145 @@ fn composer(state: State) -> impl IntoElement {
             key(strings::SEND_FILE, "plus")
                 .test_id("attach")
                 .on_press(attach),
+        )
+        .child(mention_list(picker))
+}
+
+/// Whom the `@` before the caret may name, over the composer, while the
+/// field has the focus: by group, `mention::SHOWN` rows, then it scrolls. A
+/// click picks; Up and Down move the highlight, Return and Tab pick it,
+/// and Escape closes the list until the query changes. While it shows,
+/// Return picks and sends nothing.
+fn mention_list(picker: Picker) -> impl IntoElement {
+    when(
+        move || picker.shows(),
+        move || {
+            // The field has the focus and would take these keys itself.
+            let keys = || KeyOptions {
+                when: When::Always,
+                ..KeyOptions::default()
+            };
+            on_key_with("up", keys(), move |_| picker.step(-1));
+            on_key_with("down", keys(), move |_| picker.step(1));
+            on_key_with("enter", keys(), move |_| picker.choose());
+            on_key_with("tab", keys(), move |_| picker.choose());
+            on_key_with("escape", keys(), move |_| picker.close());
+            crate::controls::popover_surface()
+                .absolute()
+                .left(px(theme::SPACE_6))
+                .right(px(theme::SPACE_6))
+                // Over the composer: its field and its padding, then a gap.
+                .bottom(px(theme::SPACE_6
+                    + theme::INPUT_HEIGHT
+                    + theme::SPACE_8
+                    + theme::SPACE_4))
+                .p(px(theme::SPACE_3))
+                .role(AccessibilityRole::List)
+                .label(strings::MENTION)
+                .test_id("mentions")
+                .child(
+                    scroll()
+                        .max_h(move || px(list_height(&picker.rows())))
+                        .child(each(
+                            move || picker.rows(),
+                            |r: &Row| r.id,
+                            move |row, _| mention_row(picker, row),
+                        )),
+                )
+        },
+    )
+}
+
+/// The height of the rows the list shows before it scrolls, with the
+/// heads among them.
+fn list_height(rows: &[Row]) -> f32 {
+    let head = theme::SPACE_3 + theme::FONT_SECTION.line + theme::SPACE_2;
+    (rows.iter().take(mention::SHOWN))
+        .map(|r| theme::ROW_INSPECTOR + if r.opens { head } else { 0.0 })
+        .sum()
+}
+
+/// One person or bot, under its group's head when it opens the group.
+fn mention_row(picker: Picker, row: ReadSignal<Row>) -> View {
+    let get = move || row.get();
+    let id = row.get_untracked().id;
+    let on = move || picker.on(id);
+    let at = element_ref();
+    effect(move || {
+        if on() {
+            at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
+    let spoken = move || {
+        let r = get();
+        let name = scene::full_name(&r.name, r.suffix.as_deref(), false);
+        match r.bot {
+            true => strings::spoken(&[&name, strings::BOT.get()]),
+            false => name,
+        }
+    };
+    view()
+        .child(when(
+            move || get().opens,
+            move || {
+                text(move || get().group.head().get())
+                    .font(theme::FONT_SECTION)
+                    .text_color(move || colors().text_tertiary)
+                    .pt(px(theme::SPACE_3))
+                    .px(px(theme::SPACE_5))
+                    .pb(px(theme::SPACE_2))
+                    .role(AccessibilityRole::Header)
+            },
+        ))
+        .child(
+            view()
+                .h(px(theme::ROW_INSPECTOR))
+                .px(px(theme::SPACE_5))
+                .gap(px(theme::SPACE_5))
+                .flex_row()
+                .items_center()
+                .rounded(px(theme::RADIUS_ROW))
+                // `fill_selected` is the popover's own color.
+                .bg(move || {
+                    if on() {
+                        colors().fill_key
+                    } else {
+                        colors().clear
+                    }
+                })
+                .hover(move |s| s.bg(move || colors().fill_pressed))
+                .cursor_pointer()
+                .role(AccessibilityRole::Button)
+                .label(spoken)
+                .accessibility_state(move || a11y_selected(on()))
+                .element_ref(&at)
+                .test_id("mention-row")
+                .on_press(move || picker.pick(id))
+                .child(avatar(
+                    move || face(get().face),
+                    theme::AVATAR_INSPECTOR,
+                    || false,
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .child(
+                            text(move || get().name)
+                                .font(theme::FONT_BODY_STRONG)
+                                .text_color(move || colors().text_primary)
+                                .one_line()
+                                .min_w(px(0.0)),
+                        )
+                        .child(
+                            text(move || get().suffix.unwrap_or_default())
+                                .font(theme::FONT_BODY_STRONG)
+                                .text_color(move || colors().text_tertiary)
+                                .flex_none(),
+                        ),
+                )
+                .child(when(move || get().bot, bot_badge)),
         )
 }
 

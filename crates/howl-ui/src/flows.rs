@@ -159,6 +159,11 @@ define_flows! {
     /// and on its chat messages, after the people of its channel; its
     /// coming and going plays no cue and shows no notice.
     BOT_MARK = "bot_mark",
+    /// `@` in the message field lists who is online: the people in the
+    /// chat's channel, then the others, then the bots, filtered as the
+    /// user types. A pick writes the mention, which reaches the one
+    /// picked.
+    MENTION_LIST = "mention_list",
     /// 添加扩展 in the server settings' 扩展 page, an admin's only: makes and
     /// copies a link that registers one extension, once, within 1 day.
     ADD_EXTENSION = "add_extension",
