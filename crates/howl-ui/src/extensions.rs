@@ -11,8 +11,9 @@ use crate::scene::{self, Confirm, Phase};
 use crate::strings;
 
 /// Each scope an admin grants, in the order the sheet lists them.
-const SCOPES: [(Scopes, Word); 4] = [
+const SCOPES: [(Scopes, Word); 5] = [
     (Scopes::PRESENCE, strings::SCOPE_PRESENCE),
+    (Scopes::CHAT_COMMANDS, strings::SCOPE_CHAT_COMMANDS),
     (Scopes::CHAT_MENTIONS, strings::SCOPE_CHAT_MENTIONS),
     (Scopes::CHAT_READ, strings::SCOPE_CHAT_READ),
     (Scopes::CHAT_WRITE, strings::SCOPE_CHAT_WRITE),
@@ -564,6 +565,20 @@ mod tests {
         };
         assert_eq!(extension_page(&off, &list), None);
         assert_eq!(extension_page(&server(false), &[]).unwrap().rows, []);
+    }
+
+    /// A bot that asks to hear its commands shows that ask right after
+    /// appearing in channels.
+    #[test]
+    fn the_sheet_lists_the_commands_scope_after_presence() {
+        let e = ExtensionInfo {
+            wants: Scopes::ALL,
+            ..extension(5, "Dice")
+        };
+        let sheet = extension_sheet(&server(true), std::slice::from_ref(&e), e.id).unwrap();
+        let labels: Vec<_> = sheet.scopes.iter().map(|s| s.label.get()).collect();
+        assert_eq!(labels[..2], ["出现在频道", "接收发给它的命令"]);
+        assert_eq!(labels.len(), 5);
     }
 
     /// The sheet lists each scope asked for or held, marks those asked

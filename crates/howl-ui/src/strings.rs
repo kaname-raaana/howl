@@ -768,6 +768,7 @@ words! {
     // What an extension may do, as an admin grants it.
     PERMISSIONS: "权限", "Permissions";
     SCOPE_PRESENCE: "出现在频道", "Appear in channels";
+    SCOPE_CHAT_COMMANDS: "接收发给它的命令", "Receive its commands";
     SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
     SCOPE_CHAT_READ: "读取所有消息", "Read all messages";
     SCOPE_CHAT_WRITE: "发消息", "Send messages";
