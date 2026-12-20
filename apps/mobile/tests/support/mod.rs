@@ -403,6 +403,10 @@ impl Media for Phone {
         self.silent.forget(speaker);
     }
 
+    fn hush(&mut self, speaker: u32) {
+        self.silent.hush(speaker);
+    }
+
     fn speaking(&mut self, report: &mut dyn FnMut(u32, bool)) {
         self.silent.speaking(report);
     }

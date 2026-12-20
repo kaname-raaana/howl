@@ -48,9 +48,9 @@ mod silent {
             self.speaking.remove(&speaker);
         }
 
-        // The client clears the room's speech as it hushes, so a speaker
-        // still marked here would never be reported again when they come
-        // back.
+        // The client clears the room's speech as it hushes. A speaker still
+        // marked here, whose packets come back within `PAUSE`, as a quick
+        // rejoin brings them, would never be reported again.
         fn hush(&mut self, speaker: u32) {
             self.forget(speaker);
         }

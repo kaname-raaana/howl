@@ -407,7 +407,7 @@ impl Media for Voice {
         }
     }
 
-    /// Nothing captured needs dropping: no server is online, and the next
+    /// Nothing captured needs dropping: no call takes it, and the next
     /// device's first unit crosses the capture boundary. A device that runs
     /// plays on for `TAIL`, the voice silent, for the cue that marks the
     /// end; one still opening never opens.
