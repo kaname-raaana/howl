@@ -314,7 +314,8 @@ impl Media {
             self.audio.mic_denied = false;
             self.audio_changed = true;
             self.settle_test(fx);
-            // Each server that went offline cleared its own rings.
+            // Each server that went offline or out of voice cleared its
+            // own rings.
             fx.out(Out::CloseDevice);
         }
     }

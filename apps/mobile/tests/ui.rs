@@ -1450,6 +1450,17 @@ fn flows(os: Os) -> Vec<&'static str> {
             && named(a, "阿岚，正在说话").is_some()
             && a.count("id:call") == 1
     });
+    // Back into the voice of the channel left, 阿岚 speaks again.
+    app.tap("role:button[离开语音]");
+    until(&mut app, "out of voice in 大厅", |a| {
+        a.count("id:call") == 0 && a.count("id:join-voice") == 1
+    });
+    app.tap("id:join-voice");
+    until(
+        &mut app,
+        "back in voice in 大厅, where 阿岚 speaks",
+        back_in_hall,
+    );
 
     // 状态 on 我 says what this user chose; its page checks one of 在线,
     // 暂离 and 请勿打扰, and takes a status text. The server shows the dot

@@ -426,6 +426,32 @@ fn a_device_that_fails_and_returns_plays_nothing_old_and_shows_new_speech() {
     rig.release_callbacks();
 }
 
+/// A speaker hushed at 离开语音 plays and shows again once their packets
+/// come back, as a rejoin in the same channel brings them.
+#[test]
+fn a_hushed_speaker_plays_and_shows_again() {
+    let (mut voice, rig) = running();
+    let packets = tone_packets(15);
+    let mut out = [0.0; FRAME];
+    for (i, packet) in packets.iter().take(4).enumerate() {
+        voice.deliver(4, i as u32, packet);
+        rig.process(&[0.0; FRAME], &mut out);
+    }
+    assert_eq!(reports(&mut voice), [(4, true)]);
+
+    voice.hush(4);
+    assert!(reports(&mut voice).is_empty(), "the client clears the ring");
+    let mut heard = 0.0_f32;
+    for (i, packet) in packets.iter().enumerate().skip(4) {
+        voice.deliver(4, 100 + i as u32, packet);
+        rig.process(&[0.0; FRAME], &mut out);
+        heard = heard.max(peak(&out));
+    }
+    assert_eq!(reports(&mut voice), [(4, true)], "the ring stayed off");
+    assert!(heard > 0.1, "the speaker stayed silent: {heard}");
+    rig.release_callbacks();
+}
+
 /// Leaving and joining again at once plays nothing that came before the
 /// leave.
 #[test]
