@@ -307,7 +307,10 @@ impl Peer {
     }
 
     pub fn say(&self, text: &str) {
-        drop(self.client.say(self.server, self.channel, text.into()));
+        drop(
+            self.client
+                .say(self.server, self.channel, text.into(), None),
+        );
     }
 
     pub fn say_to(&self, name: &str, text: &str) {

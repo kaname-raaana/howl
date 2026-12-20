@@ -851,7 +851,7 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
     });
     assert_eq!(t.say("hi"), (false, vec![]), "leaving Lobby");
     assert_eq!(
-        t.m.say(A, SIDE, "hi"),
+        t.m.say(A, SIDE, "hi", None),
         Err(NotSent::NotHere),
         "not yet in Side"
     );
@@ -865,9 +865,13 @@ fn a_message_said_while_a_move_is_on_its_way_is_refused() {
             by: None,
         },
     );
-    assert_eq!(t.m.say(A, SIDE, "hi"), Ok(()));
+    assert_eq!(t.m.say(A, SIDE, "hi", None), Ok(()));
     assert_eq!(t.said(A), [s("hi", Delivery::Sending)]);
-    assert_eq!(t.m.say(B, LOBBY, "hi"), Err(NotSent::NotHere), "no room");
+    assert_eq!(
+        t.m.say(B, LOBBY, "hi", None),
+        Err(NotSent::NotHere),
+        "no room"
+    );
 }
 
 /// An id is never given twice, even after the newest message went, so a

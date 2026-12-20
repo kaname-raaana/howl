@@ -380,6 +380,23 @@ fn a_typed_command_goes_to_its_one_bot() {
         [("/roll".into(), None)],
         "two bots: the user picks"
     );
+    let picked = Invoke {
+        bot: UserId([6; 32]),
+        name: "roll".into(),
+    };
+    t.m.say(A, LOBBY, "/roll 3d6", Some(picked.clone()))
+        .unwrap();
+    assert_eq!(
+        say_of(&t.step()),
+        [("/roll 3d6".into(), Some(picked.clone()))],
+        "the one picked"
+    );
+    t.m.say(A, LOBBY, "/rolls", Some(picked)).unwrap();
+    assert_eq!(
+        say_of(&t.step()),
+        [("/rolls".into(), None)],
+        "the text names another command"
+    );
 
     // The server dropped the command (its bot went meanwhile): the line
     // holds what the server kept, not what this client asked for.
