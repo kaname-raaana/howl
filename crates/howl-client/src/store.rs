@@ -1352,11 +1352,11 @@ mod tests {
          PRAGMA user_version = 2;
          COMMIT;";
 
-    /// A store that Howl 0.1.4 wrote moves to schema 3 in one step with
+    /// A store that Howl 0.1.4 wrote moves up to date in one step with
     /// one copy: every table ends as a new store's, each row stays, the
     /// user is online and in the server's voice with only the talk key
-    /// bound, the line is no bot's, and the read mark becomes the opening
-    /// identity's.
+    /// bound, the line is no bot's and invokes no command, and the read
+    /// mark becomes the opening identity's.
     #[test]
     fn a_store_from_0_1_4_moves_up_with_one_copy() {
         let dir = tempfile::tempdir().unwrap();
