@@ -375,13 +375,15 @@ impl Landing {
 }
 
 /// What dropping `who` on `channel` does: this user joins it while the
-/// server is online, and an admin moves anyone else as `can_move` allows.
-/// Nothing onto the channel `who` is in already.
+/// server is online, as a press does, and an admin moves anyone else as
+/// `can_move` allows. Nothing onto the channel `who` is in already; out
+/// of voice this user is in none, so the channel the server holds them
+/// in takes them back into its voice.
 pub fn landing(server: &Server, who: UserId, channel: ChannelId) -> Option<Landing> {
     let room = server.room.as_ref()?;
     room.channels.iter().find(|c| c.id == channel)?;
     let m = room.members.iter().find(|m| m.id == who)?;
-    if m.channel == channel {
+    if m.channel == channel && (who != room.me || in_voice(room)) {
         return None;
     }
     if who == room.me {
@@ -764,13 +766,19 @@ pub fn can_join_voice(server: &Server) -> bool {
     Phase::of(Some(server)) == Phase::Online && room.is_some_and(|r| !in_voice(r))
 }
 
-/// Whether a channel's menu offers 查看消息 for `channel`: in voice, where
-/// opening a channel moves the call, on a server that takes a message in
-/// a channel other than this user's, for a chat that does not show yet.
+/// Whether a channel's menu offers 查看消息 for `channel`: its chat shows
+/// with no move, where a message may go. Out of voice it is the channels'
+/// one way to a chat, as opening one joins its voice, so every channel
+/// offers it; in voice, all but the one whose chat shows.
 pub fn can_view_chat(server: &Server, channel: ChannelId) -> bool {
-    let room = server.room.as_ref();
-    can_leave_voice(server)
-        && room.is_some_and(|r| r.channel(channel).is_some() && viewed(r) != Some(channel))
+    let Some(room) = server.room.as_ref() else {
+        return false;
+    };
+    let shows = in_voice(room) && viewed(room) == Some(channel);
+    Phase::of(Some(server)) == Phase::Online
+        && room.channel(channel).is_some()
+        && !shows
+        && can_post(room, channel)
 }
 
 /// Whether the availability and its text show for this user to set: some
@@ -1436,7 +1444,8 @@ pub fn needs_user(server: &Server) -> bool {
 /// server the window shows. Another server this user is on, as one the
 /// core reconnects at start, holds no call until 加入 brings it there: the
 /// microphone goes only where the user took it. Out of voice the core
-/// closes the microphone, so no call shows until 加入语音.
+/// closes the microphone, so no call shows until this user joins a voice
+/// again: 加入语音, or a channel opened.
 pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'a Server> {
     let active = settings?.active?;
     servers
@@ -2354,8 +2363,8 @@ mod tests {
         assert!(!can_post(&r, ChannelId(1)), "the server will move them");
     }
 
-    /// 离开语音 and 查看消息 show in voice on a server that knows it, 加入语音
-    /// out of it, and the status only where a server knows it. An admin
+    /// 离开语音 shows in voice on a server that knows it, 加入语音 out of it,
+    /// 查看消息 in both, and the status only where a server knows it. An admin
     /// moves no one out of voice.
     #[test]
     fn the_voice_keys_follow_this_users_voice() {
@@ -2375,7 +2384,8 @@ mod tests {
         let out = server(Status::Online, Some(out));
         assert!(!can_leave_voice(&out));
         assert!(can_join_voice(&out));
-        assert!(!can_view_chat(&out, ChannelId(2)), "a press shows it");
+        assert!(can_view_chat(&out, ChannelId(2)), "a press joins it");
+        assert!(can_view_chat(&out, ChannelId(1)), "out of voice too");
         let mut old = r;
         old.presence = false;
         let old = server(Status::Online, Some(old));
@@ -3526,6 +3536,14 @@ mod tests {
         assert_eq!(landing(&s, bob.id, nowhere), None, "no such channel");
         assert_eq!(landing(&s, ann.id, games), Some(Landing::Join(games)));
         assert_eq!(landing(&s, ann.id, lobby), None, "this user's own channel");
+        let mut out = r.clone();
+        out.members[0].in_voice = false;
+        let out = server(Status::Online, Some(out));
+        assert_eq!(
+            landing(&out, ann.id, lobby),
+            Some(Landing::Join(lobby)),
+            "out of voice, the channel held joins its voice"
+        );
         assert!(can_drag(&s, bob.id) && can_drag(&s, ann.id));
         assert!(!can_drag(&s, UserId([9; 32])), "offline");
 

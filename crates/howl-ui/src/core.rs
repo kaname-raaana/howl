@@ -456,18 +456,10 @@ impl Core {
         Ok(joined)
     }
 
-    /// Opening a channel: in voice, this user moves to `channel` on
-    /// `server`, the call comes with them, and the chat shows it. Out of
-    /// voice, the chat shows it and nothing moves. Only while `server` is
-    /// online.
+    /// Opening a channel: this user goes into the voice of `channel` on
+    /// `server`, from out of voice too, the call comes with them, and the
+    /// chat shows it. Only while `server` is online.
     pub fn join(&self, server: &Server, channel: ChannelId) {
-        self.run(plan::join_channel(server, channel));
-    }
-
-    /// A tap on a channel on a phone: this user goes into the voice of
-    /// `channel` on `server`, from out of voice too, and the call comes
-    /// with them.
-    pub fn enter_channel(&self, server: &Server, channel: ChannelId) {
         self.run(plan::enter_channel(server, channel));
     }
 
@@ -486,9 +478,9 @@ impl Core {
         Ok(())
     }
 
-    /// Opens `place`, a pressed note's conversation, as opening its
-    /// channel would, unless its chat shows already: in voice, the call
-    /// comes to its server, and this user moves to the channel. Only while
+    /// Opens `place`, a pressed note's conversation, unless its chat shows
+    /// already: in voice, the call comes to its server, and this user
+    /// moves to the channel; out of voice, only its chat shows. Only while
     /// its server is online, as `notify::open` tells.
     pub fn open_note(&self, servers: &[Server], place: &Place) {
         self.run(plan::open_note(servers, place));
@@ -930,8 +922,8 @@ mod plan {
         }
     }
 
-    /// Out of voice the call stays where it is: the microphone would go
-    /// nowhere here.
+    /// A note's channel opened: out of voice the call stays where it is,
+    /// as the microphone would go nowhere here, and only the chat shows.
     pub fn join_channel(server: &Server, channel: ChannelId) -> Vec<Action> {
         if !scene::Phase::of(Some(server)).can_join_channel() {
             return Vec::new();
@@ -952,9 +944,8 @@ mod plan {
         out
     }
 
-    /// As `join_channel`, but out of voice it joins `channel`'s voice and
-    /// shows no chat alone: a phone's room page is the voice, and 查看消息
-    /// reads a chat without it.
+    /// As `join_channel`, but out of voice it joins `channel`'s voice: an
+    /// open channel is its voice, and 查看消息 reads a chat without it.
     pub fn enter_channel(server: &Server, channel: ChannelId) -> Vec<Action> {
         if !scene::can_join_voice(server) {
             return join_channel(server, channel);
@@ -1330,11 +1321,11 @@ mod tests {
         s
     }
 
-    /// In voice, opening a channel moves there with the call; out of it,
+    /// In voice, a note's channel moves there with the call; out of it,
     /// it shows the channel's chat and takes no call, and 加入语音 comes
     /// back in that channel with the call.
     #[test]
-    fn out_of_voice_a_channel_opens_its_chat_and_join_voice_comes_back_there() {
+    fn out_of_voice_a_notes_channel_opens_its_chat_and_join_voice_comes_back_there() {
         let online = server(A, Status::Online, true);
         let join = Action::Join {
             server: A,
@@ -1364,10 +1355,10 @@ mod tests {
         assert_eq!(plan::join_voice(&down), []);
     }
 
-    /// A phone's channel tap goes into that channel's voice, out of voice
-    /// too, with the call; in voice it moves there as any open does.
+    /// Opening a channel goes into its voice, out of voice too, with the
+    /// call; in voice it moves there as a note's channel does.
     #[test]
-    fn a_phone_tap_goes_into_the_channels_voice() {
+    fn opening_a_channel_goes_into_its_voice() {
         let online = server(A, Status::Online, true);
         assert_eq!(
             plan::enter_channel(&online, ChannelId(2)),

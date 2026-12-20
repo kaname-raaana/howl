@@ -587,7 +587,7 @@ impl State {
         };
         let here = server.room.as_ref().and_then(scene::destination);
         if Phase::of(Some(&server)).can_join_channel() {
-            core(|c| c.enter_channel(&server, channel));
+            core(|c| c.join(&server, channel));
         } else if here != Some(channel) {
             return;
         }

@@ -1,9 +1,9 @@
 //! The card's first column: the shown server's name with its menu, 加入语音
 //! out of voice, and the invite key, then every channel with the people
 //! in its voice, and last 不在语音 with the people online in no voice. A
-//! press on a channel joins it, or out of voice shows its chat; a
-//! right-click opens its menu: 查看消息 in voice, and for an admin 重命名
-//! and 新建频道, which edit the name in place, and 删除频道.
+//! press on a channel joins its voice, out of voice too; a right-click
+//! opens its menu: 查看消息, and for an admin 重命名 and 新建频道, which
+//! edit the name in place, and 删除频道.
 //! A person in voice dragged onto another channel moves there (`drag`);
 //! the channel that would take them shows an accent outline.
 
@@ -168,8 +168,8 @@ fn update_banner(state: State, update: AvailableUpdate) -> View {
         )
 }
 
-/// A channel's menu: 查看消息 in voice, which shows its chat and moves
-/// nothing; for an admin 重命名 and 新建频道, which edit in the column,
+/// A channel's menu: 查看消息, which shows its chat and moves nothing
+/// (`scene::can_view_chat`); for an admin 重命名 and 新建频道, which edit in the column,
 /// and 删除频道, which asks first.
 fn channel_menu(state: State, channel: ChannelId, name: String, editing: Signal<Option<Editing>>) {
     let Some(server) = state.server_untracked() else {
@@ -393,9 +393,9 @@ fn server_title(state: State, s: ReadSignal<Server>) -> impl IntoElement {
 /// the name, which say whether anyone is in its voice and whether its
 /// chat shows, on the selected fill; in the accent while this user's
 /// voice is there. A neutral dot while the channel has a message not
-/// read. The people in its voice hang under it. A press joins it; on a
-/// server out of the call, the call moves there too. Out of voice a press
-/// shows its chat, and opens the chat panel.
+/// read. The people in its voice hang under it. A press joins its voice,
+/// out of voice too; on a server out of the call, the call moves there
+/// too.
 fn channel(
     state: State,
     c: ReadSignal<(ChannelId, Channel)>,
@@ -482,9 +482,6 @@ fn channel(
                     return;
                 };
                 core(|c| c.join(&server, id));
-                if !server.room.as_ref().is_some_and(scene::in_voice) {
-                    state.chat_open.set(true);
-                }
             })
             .on_context_menu(move |_: &ContextMenuEvent| {
                 channel_menu(state, id, untracked(name), editing);

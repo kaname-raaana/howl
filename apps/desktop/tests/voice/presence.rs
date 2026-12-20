@@ -1,8 +1,8 @@
 //! Voice apart from being online, and the status. 离开语音 keeps the link:
-//! the call bar goes, this user shows under 不在语音, a channel pressed
-//! shows its chat and moves nothing, and 加入语音 joins the voice of the
+//! the call bar goes, this user shows under 不在语音, 查看消息 shows a
+//! channel's chat and moves nothing, and 加入语音 joins the voice of the
 //! channel shown. In voice, 查看消息 shows another channel's chat and the
-//! call stays. The dock's avatar sets 在线, 暂离 or 请勿打扰 and opens the
+//! call stays. Out of voice a channel pressed joins its voice. The dock's avatar sets 在线, 暂离 or 请勿打扰 and opens the
 //! status text; a person's row shows the dot and, on hover, the text.
 
 use crate::support::drive::{named, nodes, packed, palette, start, until};
@@ -68,9 +68,14 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
     assert_eq!(app.screen().count("id:people >> text:阿岚").unwrap(), 1);
     assert!(named(&app, "不在语音").is_some());
 
-    // A channel pressed shows its chat, and the stage its voice; nothing
+    // 查看消息 shows a channel's chat, and the stage its voice; nothing
     // moves, and a message goes there.
-    app.press("id:tree >> role:button[游戏开黑]").unwrap();
+    app.right_click("id:tree >> role:button[游戏开黑]").unwrap();
+    let items: Vec<_> = (app.menu().expect("the channel's menu").into_iter())
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(items, ["查看消息"]);
+    app.choose_menu_item("查看消息").unwrap();
     until(&mut app, "游戏开黑's chat", |a| {
         selected(a, "游戏开黑")
             && a.screen().layout("id:chat-panel").unwrap().is_some()
@@ -113,6 +118,30 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
         nodes(a).iter().any(|n| n.name.ends_with("：给大厅"))
     });
     assert_eq!(alan.sees_in("林舟"), Some(games), "the voice stays");
+
+    // Out of voice, a channel pressed joins its voice, with the call, and
+    // leaves the chat panel as it was.
+    app.press("role:button[离开语音]").unwrap();
+    until(&mut app, "out of voice again", |a| {
+        a.screen().layout("id:call").unwrap().is_none() && named(a, "加入语音").is_some()
+    });
+    app.press("id:chat-toggle").unwrap();
+    until(&mut app, "the chat closed", |a| {
+        a.screen().layout("id:chat-panel").unwrap().is_none()
+    });
+    app.press("id:tree >> role:button[大厅]").unwrap();
+    until(&mut app, "in 大厅's voice", |a| {
+        named(a, "离开语音").is_some()
+            && named(a, "已连接，大厅 / 杭州").is_some()
+            && a.screen().count("id:not-in-voice").unwrap() == 0
+    });
+    assert!(
+        app.screen().layout("id:chat-panel").unwrap().is_none(),
+        "the chat stays closed"
+    );
+    until(&mut app, "阿岚 sees the move", |_| {
+        alan.sees_in("林舟") == Some(hall)
+    });
 }
 
 /// Drives `flows::STATUS`.
