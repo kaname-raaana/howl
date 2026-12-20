@@ -2613,6 +2613,11 @@ mod tests {
         assert_eq!(heard_by(&mut dice), [roll]);
         assert_eq!(heard_by(&mut reader), [("/roll 2d20".into(), None), flip]);
         assert_eq!(heard_by(&mut deaf), []);
+        // The grant is gone by the time the disk keeps the message.
+        hub.act(ann.id, 1, command_say("/roll", [9; 32], "roll"));
+        hub.book.extensions.get_mut(&UserId([9; 32])).unwrap().grant = Scopes::NONE;
+        land(&mut hub);
+        assert_eq!(heard_by(&mut dice), []);
     }
 
     /// A member's `Invoke` stays on the message only when its bot is
@@ -2677,6 +2682,30 @@ mod tests {
             assert_eq!(chat.text, text);
             assert_eq!(chat.command.is_some(), kept, "{text} to {}", bot[0]);
         }
+        // A message with a file is plain chat.
+        let file = ChatFile {
+            hash: Hash([5; 32]),
+            name: "a.txt".into(),
+            size: 10,
+        };
+        let meta = Meta {
+            width: 0,
+            height: 0,
+            size: 10,
+            used: 0,
+        };
+        hub.index.add(file.hash, meta);
+        let mut say = command_say("/roll", [9; 32], "roll");
+        if let Act::Msg(ClientMsg::Say { file: f, .. }) = &mut say {
+            *f = Some(file);
+        }
+        hub.act(ann.id, 1, say);
+        land(&mut hub);
+        let got = ann.received();
+        let [(_, chat)] = chats(&got)[..] else {
+            panic!("{got:?}")
+        };
+        assert!(chat.file.is_some() && chat.command.is_none());
     }
 
     /// The answer to a `Say` from an extension's link that ended goes to
