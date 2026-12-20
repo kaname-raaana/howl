@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use howl_proto::{
-    Ban, BanTarget, ChannelId, CloseReason, Color, Denied, EXTENSION_LINK_TIME, ExtensionInfo,
-    Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS, MAX_MEMBERS,
-    MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
+    Ban, BanTarget, ChannelId, CloseReason, Color, Command, Denied, EXTENSION_LINK_TIME,
+    ExtensionInfo, Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS,
+    MAX_MEMBERS, MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -69,12 +69,21 @@ pub struct Extension {
     pub by: Option<UserId>,
     /// When the grant was last set, or the extension registered.
     pub at: u64,
+    /// What its last link said it does, and its commands, within
+    /// `check_commands`; they need no admin.
+    pub about: String,
+    pub commands: Vec<Command>,
 }
 
 impl Extension {
     /// What its link may see and do: the grant, within what the link asks.
     pub fn scopes(&self) -> Scopes {
         self.grant & self.wants
+    }
+
+    /// Whether it declares the command `name`.
+    pub fn declares(&self, name: &str) -> bool {
+        self.commands.iter().any(|c| c.name == name)
     }
 }
 
@@ -84,6 +93,9 @@ pub struct Decision<'a> {
     pub enabled: bool,
     pub wants: Scopes,
     pub name: &'a str,
+    /// The scopes the admin's app shows, as `Scopes::shown_at` its
+    /// revision: the others keep their grant and decision.
+    pub shown: Scopes,
 }
 
 /// `name` as a reader may take it: compatibility forms, such as full-width
@@ -563,7 +575,8 @@ impl Book {
     /// known extension comes back without a link while enabled, and keeps
     /// its grant whatever it wants now. An unknown key registers with a
     /// link still open, which it uses up, while the server keeps fewer
-    /// than `MAX_EXTENSIONS`; it starts with no grant.
+    /// than `MAX_EXTENSIONS`; it starts with no grant. It takes what
+    /// `wants` says it does, which its link bounded, with no admin.
     #[allow(clippy::too_many_arguments)]
     pub fn admit_extension(
         &mut self,
@@ -616,6 +629,8 @@ impl Book {
                 enabled: true,
                 by: None,
                 at: now,
+                about: String::new(),
+                commands: Vec::new(),
             };
             self.extensions.insert(id, extension);
             self.changed = true;
@@ -626,6 +641,8 @@ impl Book {
         e.avatar = avatar;
         e.version.clone_from(&wants.version);
         e.wants = wants.scopes.known();
+        e.about.clone_from(&wants.about);
+        e.commands.clone_from(&wants.commands);
         self.changed |= *e != was;
         Ok(())
     }
@@ -686,8 +703,9 @@ impl Book {
     ) -> Result<bool, Denied> {
         self.require_admin(by)?;
         let e = self.extensions.get_mut(&id).ok_or(Denied::NotMember)?;
-        let decided = d.wants.known() & e.wants;
-        let grant = d.scopes.known() & decided;
+        let hidden = Scopes::ALL - d.shown;
+        let decided = (d.wants.known() & e.wants & d.shown) | (e.decided & hidden);
+        let grant = (d.scopes.known() & decided & d.shown) | (e.grant & hidden);
         let renamed = e.new_name.as_deref() == Some(d.name);
         let approved = e.by.is_some();
         let same = e.grant == grant && e.enabled == d.enabled && e.decided == decided;
@@ -730,6 +748,8 @@ impl Book {
             enabled: true,
             by: None,
             at: now,
+            about: String::new(),
+            commands: Vec::new(),
         };
         self.extensions.insert(id, extension);
         self.changed = true;
@@ -751,6 +771,8 @@ impl Book {
                 by: e.by,
                 at: e.at,
                 new_name: e.new_name.clone(),
+                about: e.about.clone(),
+                commands: e.commands.clone(),
             })
             .collect()
     }
@@ -1353,6 +1375,8 @@ mod tests {
             api: 1,
             version: "0.1.0".into(),
             scopes,
+            about: String::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -1375,6 +1399,7 @@ mod tests {
             enabled,
             wants,
             name: &name,
+            shown: Scopes::ALL,
         };
         book.set_extension(by, id, seen, now)
     }
@@ -1606,6 +1631,7 @@ mod tests {
             enabled: true,
             wants: Scopes::ALL,
             name: "Dice",
+            shown: Scopes::ALL,
         };
         book.set_extension(ANN, DICE, stale, NOW).unwrap();
         assert_eq!(book.extensions[&DICE].new_name.as_deref(), Some("Dice 2"));
@@ -1632,11 +1658,49 @@ mod tests {
             enabled: true,
             wants: few,
             name: "Dice",
+            shown: Scopes::ALL,
         };
         book.set_extension(ANN, DICE, seen, NOW).unwrap();
         let e = &book.extensions[&DICE];
         assert_eq!((e.grant, e.decided), (few, few));
         let listed = &book.list_extensions(|_| false)[0];
         assert!(!listed.decided.contains(listed.wants), "still asks");
+    }
+
+    /// An admin's app of revision 3 shows no switch for `CHAT_COMMANDS`
+    /// and hands its bit back as it got it: its approval leaves that
+    /// scope as it was, never granted unseen, never taken away unseen.
+    #[test]
+    fn an_older_app_decides_only_the_scopes_it_shows() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        let old = |scopes| Decision {
+            scopes,
+            enabled: true,
+            wants: Scopes::ALL,
+            name: "Dice",
+            shown: Scopes::shown_at(3),
+        };
+        book.set_extension(ANN, DICE, old(Scopes::ALL), NOW)
+            .unwrap();
+        let e = &book.extensions[&DICE];
+        assert!(
+            !e.grant.contains(Scopes::CHAT_COMMANDS),
+            "not granted unseen"
+        );
+        assert!(!e.decided.contains(Scopes::CHAT_COMMANDS), "still asks");
+        assert!(e.grant.contains(Scopes::CHAT_WRITE), "the shown ones apply");
+
+        decide(&mut book, ANN, DICE, Scopes::ALL, true, NOW).unwrap();
+        assert!(book.extensions[&DICE].grant.contains(Scopes::CHAT_COMMANDS));
+        book.set_extension(ANN, DICE, old(Scopes::PRESENCE), NOW)
+            .unwrap();
+        let e = &book.extensions[&DICE];
+        assert!(e.grant.contains(Scopes::CHAT_COMMANDS), "not taken unseen");
+        assert!(
+            !e.grant.contains(Scopes::CHAT_WRITE),
+            "the shown ones apply"
+        );
     }
 }

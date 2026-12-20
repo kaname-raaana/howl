@@ -13,9 +13,12 @@ use crate::look;
 use crate::parts::{Typeset, fluent, icon};
 
 pub fn popover(width: f32) -> View {
+    popover_surface().w(px(width)).test_id("popover")
+}
+
+/// A popover's surface, for one its place sizes.
+pub fn popover_surface() -> View {
     view()
-        .w(px(width))
-        .test_id("popover")
         .rounded(px(theme::RADIUS_POPOVER))
         .bg(move || colors().surface_popover)
         .border(px(theme::SPACE_HAIRLINE))

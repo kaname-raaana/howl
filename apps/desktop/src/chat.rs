@@ -9,12 +9,17 @@ use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::{Shell, core};
+use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
+use howl_ui::picker::{self, Field};
 use howl_ui::scene::{Follow, Head, NoticeLine};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
-use howl_ui::{scene, strings};
+use howl_ui::widgets::a11y_selected;
+use howl_ui::{scene, slash, strings};
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::element::{FileDropEvent, set_clipboard_text};
+use nsh_core::keymap::When;
+use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
@@ -326,7 +331,9 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 }))
                 .child(
                     when(author, move || {
-                        avatar(author_face, theme::AVATAR_CHAT, || false)
+                        let face =
+                            move || view().child(avatar(author_face, theme::AVATAR_CHAT, || false));
+                        opens_card(state, get, face, true)
                     })
                     .otherwise(move || {
                         view()
@@ -352,20 +359,29 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                         .min_w(px(0.0))
                         .gap(px(theme::SPACE_1))
                         .child(when(author, move || {
+                            let who = move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_w(px(0.0))
+                                    .flex_shrink(1.0)
+                                    .gap(px(theme::SPACE_4))
+                                    .child(name_line(
+                                        move || get().name,
+                                        move || get().suffix,
+                                        false,
+                                        theme::FONT_MESSAGE_AUTHOR,
+                                        move || colors().text_primary,
+                                        || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
+                                    ))
+                                    .child(when(move || get().bot, bot_badge))
+                            };
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(theme::SPACE_4))
                                 .test_id("author")
-                                .child(name_line(
-                                    move || get().name,
-                                    move || get().suffix,
-                                    false,
-                                    theme::FONT_MESSAGE_AUTHOR,
-                                    move || colors().text_primary,
-                                    || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
-                                ))
-                                .child(when(move || get().bot, bot_badge))
+                                .child(opens_card(state, get, who, false))
                                 .child(when(sending, spinner).otherwise(move || clock(get)))
                         }))
                         .child(when(
@@ -384,16 +400,18 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                                         }
                                     })
                                     .child(
-                                        said_text(move || scene::text_runs(&get()))
-                                            .font(theme::FONT_MESSAGE_BODY)
-                                            .text_color(move || {
-                                                if mention() {
-                                                    colors().text_primary
-                                                } else {
-                                                    colors().text_body
-                                                }
-                                            })
-                                            .flex_shrink(1.0),
+                                        said_text(move || {
+                                            state.live.text_runs(Shell::chat_shown(state), &get())
+                                        })
+                                        .font(theme::FONT_MESSAGE_BODY)
+                                        .text_color(move || {
+                                            if mention() {
+                                                colors().text_primary
+                                            } else {
+                                                colors().text_body
+                                            }
+                                        })
+                                        .flex_shrink(1.0),
                                     )
                                     .child(when(move || sending() && !author(), spinner))
                                     .child(when(failed, move || {
@@ -413,6 +431,56 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 )
                 .child(when(move || hovered.get(), move || tools(state, get))),
         )
+}
+
+/// A bot's avatar or name, as `make` builds it, opens its card at it,
+/// with a click or a right click; a person's stays as it is. The row is
+/// reused for other messages, so which it is follows the message shown.
+/// `spoken` makes it the one of the two that assistive technology and
+/// the keyboard reach.
+fn opens_card(
+    state: State,
+    get: impl Fn() -> Message + Copy + 'static,
+    make: impl Fn() -> View + Copy + 'static,
+    spoken: bool,
+) -> impl IntoElement {
+    when(
+        move || get().bot,
+        move || bot_opens_card(state, get, make(), spoken),
+    )
+    .otherwise(make)
+}
+
+fn bot_opens_card(
+    state: State,
+    get: impl Fn() -> Message + Copy + 'static,
+    v: View,
+    spoken: bool,
+) -> View {
+    let at = element_ref();
+    let open = move |anchor: Option<OverlayAnchor>| {
+        let server = state.server_untracked();
+        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
+        if let (Some(server), Some(anchor)) = (server, anchor) {
+            let id = untracked(get).author;
+            state.open_bot_card(state.bot, server.key, id, anchor);
+        }
+    };
+    let v = v
+        .element_ref(&at)
+        .cursor_pointer()
+        .on_press(move || open(None))
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            open(Some(OverlayAnchor::Point(e.page_position)))
+        });
+    if !spoken {
+        return v.accessibility_elements_hidden(true);
+    }
+    v.role(AccessibilityRole::Button)
+        .label(move || strings::spoken(&[&get().name, strings::BOT.get()]))
+        .focusable(true)
+        .focus_ring()
+        .test_id("bot-author")
 }
 
 /// The day between two days' messages, between hairlines.
@@ -763,9 +831,15 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
 
 /// The field to write in one frame, which Return sends; the key that
 /// picks photos; and the + that picks files of any type. The core sends
-/// each file as a picture if it can make one, else as a file.
+/// each file as a picture if it can make one, else as a file. Over it,
+/// while the user writes a mention, the list of whom it may name, and
+/// while they write a command, the list of the bots' commands.
 fn composer(state: State) -> impl IntoElement {
     let drafts = state.live.drafts;
+    let input = Field::new();
+    let picker = Picker::new(state.live, input, move || state.conversation());
+    let commands = slash::Picker::new(state.live, input, move || state.conversation());
+    howl_ui::bot_card::follow_fill(state.live, input, move || state.conversation());
     let draft = move || {
         state
             .conversation()
@@ -781,6 +855,11 @@ fn composer(state: State) -> impl IntoElement {
     // field focused as the link dropped still takes Return, and the draft
     // stays then too.
     let send = move || {
+        // A name two bots declare goes nowhere until the user picks one:
+        // the / list shows again, after Escape too.
+        if commands.holds() {
+            return;
+        }
         if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
             drafts.update(|d| {
                 core(|c| c.send(d, &at));
@@ -823,6 +902,7 @@ fn composer(state: State) -> impl IntoElement {
         field.rounded_full()
     };
     view()
+        .relative()
         .flex_none()
         .px(px(theme::SPACE_6))
         .pt(px(theme::SPACE_6))
@@ -836,7 +916,11 @@ fn composer(state: State) -> impl IntoElement {
             field.child(
                 theme::field()
                     .value(draft)
+                    .element_ref(&input.at)
                     .on_change(move |v: &str| write(v))
+                    .on_selection_change(move |s: &Selection| input.selected(s))
+                    .on_focus(move || input.focus(true))
+                    .on_blur(move || input.focus(false))
                     .on_submit(move |_: &str| send())
                     .paste_max_size(files::READ_MAX)
                     .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
@@ -861,6 +945,292 @@ fn composer(state: State) -> impl IntoElement {
             key(strings::SEND_FILE, "plus")
                 .test_id("attach")
                 .on_press(attach),
+        )
+        .child(mention_list(picker))
+        .child(command_list(commands))
+}
+
+/// Whom the `@` before the caret may name, over the composer, while the
+/// field has the focus: by group, `picker::SHOWN` rows, then it scrolls. A
+/// click picks; Up and Down move the highlight, Return and Tab pick it,
+/// and Escape closes the list until the query changes. While it shows,
+/// Return picks and sends nothing.
+fn mention_list(picker: Picker) -> impl IntoElement {
+    when(
+        move || picker.shows(),
+        move || {
+            list_keys(
+                move |by| picker.step(by),
+                move || picker.choose(),
+                move || picker.close(),
+            );
+            list_surface()
+                .label(strings::MENTION)
+                .test_id("mentions")
+                .child(
+                    scroll()
+                        .max_h(move || px(list_height(&picker.rows())))
+                        .child(each(
+                            move || picker.rows(),
+                            |r: &Row| r.id,
+                            move |row, _| mention_row(picker, row),
+                        )),
+                )
+        },
+    )
+}
+
+/// The keys a list over the composer takes from the field while it shows:
+/// Up and Down, held too, move the highlight; Return and Tab pick it;
+/// Escape closes the list.
+fn list_keys(
+    step: impl Fn(isize) + Copy + 'static,
+    choose: impl Fn() + Copy + 'static,
+    close: impl Fn() + Copy + 'static,
+) {
+    // The field has the focus and would take these keys itself.
+    let keys = || KeyOptions {
+        when: When::Always,
+        ..KeyOptions::default()
+    };
+    let held = || KeyOptions {
+        repeat: true,
+        ..keys()
+    };
+    on_key_with("up", held(), move |_| step(-1));
+    on_key_with("down", held(), move |_| step(1));
+    on_key_with("enter", keys(), move |_| choose());
+    on_key_with("tab", keys(), move |_| choose());
+    on_key_with("escape", keys(), move |_| close());
+}
+
+/// A list's surface over the composer.
+fn list_surface() -> View {
+    crate::controls::popover_surface()
+        .absolute()
+        .left(px(theme::SPACE_6))
+        .right(px(theme::SPACE_6))
+        // Over the composer: its field and its padding, then a gap.
+        .bottom(px(theme::SPACE_6
+            + theme::INPUT_HEIGHT
+            + theme::SPACE_8
+            + theme::SPACE_4))
+        .p(px(theme::SPACE_3))
+        // A press on a row would end the field's editing first, its blur
+        // would hide the list, and the click would pick nothing.
+        .focusable(false)
+        .role(AccessibilityRole::List)
+}
+
+/// The commands of the bots that hear them, over the composer, while the
+/// draft starts with `/` and a name the caret is in, or names a command
+/// two bots declare and no pick was made: `picker::SHOWN` rows, then it
+/// scrolls. Keys and clicks as in the mention list.
+fn command_list(picker: slash::Picker) -> impl IntoElement {
+    when(
+        move || picker.shows(),
+        move || {
+            list_keys(
+                move |by| picker.step(by),
+                move || picker.choose(),
+                move || picker.close(),
+            );
+            list_surface()
+                .label(strings::COMMANDS)
+                .test_id("commands")
+                .child(
+                    scroll()
+                        .max_h(move || {
+                            let shown = picker.rows().len().min(picker::SHOWN);
+                            px(shown as f32 * theme::ROW_TWO_LINE)
+                        })
+                        .child(each(
+                            move || picker.rows(),
+                            |r: &slash::Row| r.invoke.clone(),
+                            move |row, _| command_row(picker, row),
+                        )),
+                )
+        },
+    )
+}
+
+/// One command: `/` and its name, its arguments, what it does under them,
+/// and its bot at the end.
+fn command_row(picker: slash::Picker, row: ReadSignal<slash::Row>) -> View {
+    let get = move || row.get();
+    let invoke = row.get_untracked().invoke;
+    let on = {
+        let invoke = invoke.clone();
+        move || picker.on(&invoke)
+    };
+    let at = element_ref();
+    effect({
+        let on = on.clone();
+        move || {
+            if on() {
+                at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+            }
+        }
+    });
+    let selected = on.clone();
+    view()
+        .h(px(theme::ROW_TWO_LINE))
+        .px(px(theme::SPACE_5))
+        .gap(px(theme::SPACE_5))
+        .flex_row()
+        .items_center()
+        .rounded(px(theme::RADIUS_ROW))
+        // `fill_selected` is the popover's own color.
+        .bg(move || {
+            if on() {
+                colors().fill_key
+            } else {
+                colors().clear
+            }
+        })
+        .hover(move |s| s.bg(move || colors().fill_pressed))
+        .cursor_pointer()
+        .role(AccessibilityRole::Button)
+        .label(move || get().spoken())
+        .accessibility_state(move || a11y_selected(selected()))
+        .element_ref(&at)
+        .test_id("command-row")
+        .on_press(move || picker.pick(invoke.clone()))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    text(move || get().title())
+                        .font(theme::FONT_BODY_STRONG)
+                        .text_color(move || colors().text_primary)
+                        .one_line()
+                        .child(
+                            text(move || match get().args.is_empty() {
+                                true => String::new(),
+                                false => format!(" {}", get().args),
+                            })
+                            .font(theme::FONT_BODY)
+                            .text_color(move || colors().text_tertiary),
+                        ),
+                )
+                .child(
+                    text(move || get().about)
+                        .font(theme::FONT_META)
+                        .text_color(move || colors().text_secondary)
+                        .one_line(),
+                ),
+        )
+        .child(
+            view()
+                .flex_none()
+                .flex_row()
+                .items_center()
+                .gap(px(theme::SPACE_2))
+                .child(avatar(
+                    move || face(get().face),
+                    theme::AVATAR_COMMAND,
+                    || false,
+                ))
+                .child(
+                    text(move || get().bot_name())
+                        .font(theme::FONT_META)
+                        .text_color(move || colors().text_tertiary)
+                        .one_line(),
+                ),
+        )
+}
+
+/// The height of the rows the list shows before it scrolls, with the
+/// heads among them.
+fn list_height(rows: &[Row]) -> f32 {
+    let head = theme::SPACE_3 + theme::FONT_SECTION.line + theme::SPACE_2;
+    (rows.iter().take(picker::SHOWN))
+        .map(|r| theme::ROW_INSPECTOR + if r.opens { head } else { 0.0 })
+        .sum()
+}
+
+/// One person or bot, under its group's head when it opens the group.
+fn mention_row(picker: Picker, row: ReadSignal<Row>) -> View {
+    let get = move || row.get();
+    let id = row.get_untracked().id;
+    let on = move || picker.on(id);
+    let at = element_ref();
+    effect(move || {
+        if on() {
+            at.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
+    let spoken = move || {
+        let r = get();
+        let name = scene::full_name(&r.name, r.suffix.as_deref(), false);
+        match r.bot {
+            true => strings::spoken(&[&name, strings::BOT.get()]),
+            false => name,
+        }
+    };
+    view()
+        .child(when(
+            move || get().opens,
+            move || {
+                text(move || get().group.head().get())
+                    .font(theme::FONT_SECTION)
+                    .text_color(move || colors().text_tertiary)
+                    .pt(px(theme::SPACE_3))
+                    .px(px(theme::SPACE_5))
+                    .pb(px(theme::SPACE_2))
+                    .role(AccessibilityRole::Header)
+            },
+        ))
+        .child(
+            view()
+                .h(px(theme::ROW_INSPECTOR))
+                .px(px(theme::SPACE_5))
+                .gap(px(theme::SPACE_5))
+                .flex_row()
+                .items_center()
+                .rounded(px(theme::RADIUS_ROW))
+                // `fill_selected` is the popover's own color.
+                .bg(move || {
+                    if on() {
+                        colors().fill_key
+                    } else {
+                        colors().clear
+                    }
+                })
+                .hover(move |s| s.bg(move || colors().fill_pressed))
+                .cursor_pointer()
+                .role(AccessibilityRole::Button)
+                .label(spoken)
+                .accessibility_state(move || a11y_selected(on()))
+                .element_ref(&at)
+                .test_id("mention-row")
+                .on_press(move || picker.pick(id))
+                .child(avatar(
+                    move || face(get().face),
+                    theme::AVATAR_INSPECTOR,
+                    || false,
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .child(
+                            text(move || get().name)
+                                .font(theme::FONT_BODY_STRONG)
+                                .text_color(move || colors().text_primary)
+                                .one_line()
+                                .min_w(px(0.0)),
+                        )
+                        .child(
+                            text(move || get().suffix.unwrap_or_default())
+                                .font(theme::FONT_BODY_STRONG)
+                                .text_color(move || colors().text_tertiary)
+                                .flex_none(),
+                        ),
+                )
+                .child(when(move || get().bot, bot_badge)),
         )
 }
 
@@ -978,13 +1348,15 @@ fn invite_copied(state: State) -> bool {
         .is_some_and(|(key, until)| key == shown && state.live.now.get() < until)
 }
 
-/// A message's text, each mention bold on its own fill and each link
-/// underlined, as `scene::text_runs` cuts it for the phone too.
+/// A message's text, each mention and the bot command bold on its own
+/// fill, the command's bot in its tooltip, and each link underlined, as
+/// `scene::text_runs` cuts it for the phone too.
 fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
     howl_ui::widgets::text_spans(
         runs,
         theme::weight(theme::WEIGHT_STRONG),
         theme::RADIUS_MENTION,
         theme::SPACE_2,
+        |span, whose| span.tooltip(tip(whose)),
     )
 }

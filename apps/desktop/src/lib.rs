@@ -1,6 +1,7 @@
 //! The Howl desktop app: NSH views over the shared client core.
 
 mod app;
+mod bot_card;
 mod call;
 mod chat;
 mod column;

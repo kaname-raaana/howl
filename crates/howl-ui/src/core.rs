@@ -490,12 +490,18 @@ impl Core {
     /// unless this version of it is on its way already. The core answers
     /// once it has read it, as `Event::Answer`: it kept the message, and
     /// the draft goes; or it says why not, and the draft stays. The core
-    /// decides what of the text goes, as `drafts::sendable` tells.
+    /// decides what of the text goes, as `drafts::sendable` tells, and a
+    /// command the user picked goes to its bot.
     pub fn send(&self, drafts: &mut Drafts, at: &Place) {
         let Some(sent) = drafts.submit(at) else {
             return;
         };
-        let kept = (self.client).say(at.server, at.channel, sent.text.clone());
+        let kept = (self.client).say(
+            at.server,
+            at.channel,
+            sent.text.clone(),
+            sent.command.clone(),
+        );
         let _ = self.sending.send((sent, Box::pin(kept)));
     }
 
@@ -1236,6 +1242,8 @@ mod tests {
             by,
             at: 0,
             new_name: None,
+            about: String::new(),
+            commands: Vec::new(),
         };
         let mut admin = server(A, Status::Online, true);
         admin.room.as_mut().unwrap().members[0].admin = true;

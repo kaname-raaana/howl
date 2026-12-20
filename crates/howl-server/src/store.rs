@@ -14,9 +14,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use howl_proto::{
-    Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, DEFAULT_RELAY_BITRATE, HISTORY,
-    Hash, KEPT_MENTIONS, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES, SayId, Scopes,
-    ServerInfo, Token, UserId, VoiceQuality, now_ms,
+    Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, Command, DEFAULT_RELAY_BITRATE,
+    HISTORY, Hash, Invoke, KEPT_MENTIONS, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES,
+    SayId, Scopes, ServerInfo, Token, UserId, VoiceQuality, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -30,14 +30,14 @@ use crate::reads::Reads;
 /// The wait before a batch the disk refused is tried again.
 pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// The oldest schema `open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// `STEPS[i]` brings schema `OLDEST + i` to the next. Each takes the seed
 /// channels that `open` takes. A new database takes schema `OLDEST` and
 /// every step, so it ends as a migrated one does.
 type Step = fn(&Transaction, &[String]) -> io::Result<()>;
-const STEPS: [Step; (VERSION - OLDEST) as usize] = [extensions];
+const STEPS: [Step; (VERSION - OLDEST) as usize] = [extensions, commands];
 /// How many copies from before a migration stay beside the database.
 const KEPT_COPIES: usize = 3;
 
@@ -735,6 +735,27 @@ fn extensions(db: &Transaction, _: &[String]) -> io::Result<()> {
     .map_err(io::Error::other)
 }
 
+/// Schema 3: what each extension says it does, its commands, and the
+/// command a message invokes.
+fn commands(db: &Transaction, _: &[String]) -> io::Result<()> {
+    db.execute_batch(
+        "ALTER TABLE extension ADD COLUMN about TEXT NOT NULL DEFAULT '';
+         -- Each extension's commands, in their order from 0.
+         CREATE TABLE extension_command (
+             user BLOB NOT NULL,
+             position INTEGER NOT NULL,
+             name TEXT NOT NULL,
+             args TEXT NOT NULL,
+             about TEXT NOT NULL,
+             PRIMARY KEY (user, position)
+         ) STRICT, WITHOUT ROWID;
+         -- Both NULL for a message that invokes no command.
+         ALTER TABLE chat ADD COLUMN command_bot BLOB;
+         ALTER TABLE chat ADD COLUMN command_name TEXT;",
+    )
+    .map_err(io::Error::other)
+}
+
 fn put_channel(db: &Connection, position: usize, c: &ChannelInfo) -> rusqlite::Result<usize> {
     db.prepare_cached(
         "INSERT OR REPLACE INTO channel (id, position, name, icon, voice)
@@ -840,10 +861,26 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
             };
             Ok((target, ban))
         })?;
+        let mut commands: HashMap<UserId, Vec<Command>> = HashMap::new();
+        let listed: Vec<(UserId, Command)> = query_all(
+            db,
+            "SELECT user, name, args, about FROM extension_command ORDER BY user, position",
+            |row| {
+                let command = Command {
+                    name: row.get(1)?,
+                    args: row.get(2)?,
+                    about: row.get(3)?,
+                };
+                Ok((UserId(row.get(0)?), command))
+            },
+        )?;
+        for (id, command) in listed {
+            commands.entry(id).or_default().push(command);
+        }
         let extensions = query_all(
             db,
             "SELECT user, name, avatar, version, wants, granted, decided, enabled, approver, at,
-                 new_name
+                 new_name, about
              FROM extension",
             |row| {
                 let extension = Extension {
@@ -857,6 +894,8 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
                     by: row.get::<_, Option<[u8; 32]>>(8)?.map(UserId),
                     at: row.get::<_, i64>(9)? as u64,
                     new_name: row.get(10)?,
+                    about: row.get(11)?,
+                    commands: commands.remove(&UserId(row.get(0)?)).unwrap_or_default(),
                 };
                 Ok((UserId(row.get(0)?), extension))
             },
@@ -900,7 +939,7 @@ pub fn recent(db: &Connection) -> io::Result<HashMap<ChannelId, VecDeque<Chat>>>
 /// The columns `chat_row` reads, in its order.
 const CHAT_COLUMNS: &str = "chat.id, chat.sender, chat.name, chat.at, chat.text, chat.image,
     chat.thumb, chat.width, chat.height, chat.file, chat.file_name, chat.file_size, chat.color,
-    chat.say_id, chat.bot";
+    chat.say_id, chat.bot, chat.command_bot, chat.command_name";
 
 /// A message from the columns `CHAT_COLUMNS` names, from the column `i`
 /// on, without its mentions.
@@ -939,6 +978,13 @@ fn chat_row(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Chat> {
         image,
         file,
         bot: row.get(i + 14)?,
+        command: match (row.get(i + 15)?, row.get(i + 16)?) {
+            (Some(bot), Some(name)) => Some(Invoke {
+                bot: UserId(bot),
+                name,
+            }),
+            _ => None,
+        },
     })
 }
 
@@ -1346,15 +1392,22 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
     )?;
     tx.execute_batch(
         "DELETE FROM member; DELETE FROM invite; DELETE FROM ban;
-         DELETE FROM extension; DELETE FROM extension_link;",
+         DELETE FROM extension; DELETE FROM extension_command; DELETE FROM extension_link;",
     )?;
     let mut extension = tx.prepare_cached(
         "INSERT INTO extension
              (user, name, avatar, version, wants, granted, decided, enabled, approver, at,
-              new_name)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+              new_name, about)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+    )?;
+    let mut command = tx.prepare_cached(
+        "INSERT INTO extension_command (user, position, name, args, about)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     for (id, e) in &book.extensions {
+        for (i, c) in e.commands.iter().enumerate() {
+            command.execute(params![id.0, i as u32, c.name, c.args, c.about])?;
+        }
         extension.execute(params![
             id.0,
             e.name,
@@ -1366,7 +1419,8 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
             e.enabled,
             e.by.map(|b| b.0),
             e.at as i64,
-            e.new_name
+            e.new_name,
+            e.about
         ])?;
     }
     let mut link = tx.prepare_cached(
@@ -1420,8 +1474,9 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
     let (image, file) = (chat.image, chat.file.as_ref());
     tx.prepare_cached(
         "INSERT INTO chat (id, channel, sender, name, color, at, text, image, thumb, width,
-             height, file, file_name, file_size, say_id, bot)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             height, file, file_name, file_size, say_id, bot, command_bot, command_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+             ?18)",
     )?
     .execute(params![
         chat.seq as i64,
@@ -1439,7 +1494,9 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
         file.map(|f| &f.name),
         file.map(|f| f.size),
         chat.say_id.0,
-        chat.bot
+        chat.bot,
+        chat.command.as_ref().map(|c| c.bot.0),
+        chat.command.as_ref().map(|c| &c.name)
     ])?;
     let mut mention =
         tx.prepare_cached("INSERT INTO mention (seq, user, start, end) VALUES (?1, ?2, ?3, ?4)")?;
@@ -1476,6 +1533,7 @@ mod tests {
             image: None,
             file: None,
             bot: false,
+            command: None,
         }
     }
 
@@ -2129,38 +2187,98 @@ mod tests {
                 .map(|row| {
                     let mut row = row.clone();
                     if table == "chat" {
-                        row.push(rusqlite::types::Value::Integer(0));
+                        use rusqlite::types::Value::{Integer, Null};
+                        row.extend([Integer(0), Null, Null]);
                     }
                     row
                 })
                 .collect();
-            assert_eq!(*new, old, "{table}, a message not marked as an extension's");
+            assert_eq!(
+                *new, old,
+                "{table}, a message not an extension's, of no command"
+            );
         }
         let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
         assert_eq!(chats[0], chat(7, "old"));
-        let columns = |db: &Connection| -> Vec<(String, String)> {
-            let tables: Vec<String> = query_all(
-                db,
-                "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
-                |row| row.get(0),
-            )
-            .unwrap();
-            let mut all = Vec::new();
-            for table in tables {
-                let sql = format!("SELECT name, type FROM pragma_table_info('{table}')");
-                let cols: Vec<(String, String)> =
-                    query_all(db, &sql, |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-                all.extend(cols.into_iter().map(|(c, t)| (format!("{table}.{c}"), t)));
-            }
-            all
-        };
         let (fresh, _fresh_lock) =
             super::open(&dir.path().join("new.db"), &["Lobby".into()]).unwrap();
         assert_eq!(columns(&db), columns(&fresh));
     }
 
-    /// Extensions, their links still open and a message's bot mark read
-    /// back as the hub kept them.
+    /// Each table's columns and their types, by name.
+    fn columns(db: &Connection) -> Vec<(String, String)> {
+        let tables: Vec<String> = query_all(
+            db,
+            "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+            |row| row.get(0),
+        )
+        .unwrap();
+        let mut all = Vec::new();
+        for table in tables {
+            let sql = format!("SELECT name, type FROM pragma_table_info('{table}')");
+            let cols: Vec<(String, String)> =
+                query_all(db, &sql, |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            all.extend(cols.into_iter().map(|(c, t)| (format!("{table}.{c}"), t)));
+        }
+        all
+    }
+
+    /// A database of schema 2 keeps its extensions and its messages, each
+    /// extension saying nothing of what it does until its next link, and
+    /// keeps a copy of itself; it ends as a new one.
+    #[test]
+    fn a_schema_2_database_keeps_its_extensions_and_ends_as_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        let dice = UserId([5; 32]);
+        {
+            let mut db = Connection::open(&path).unwrap();
+            let tx = db.transaction().unwrap();
+            create(&tx, &["Lobby".into()]).unwrap();
+            extensions(&tx, &[]).unwrap();
+            tx.pragma_update(None, "user_version", 2).unwrap();
+            tx.commit().unwrap();
+            // As a schema 2 server wrote them.
+            db.execute(
+                "INSERT INTO chat (id, channel, sender, name, color, at, text, say_id, bot)
+                 VALUES (7, 1, ?1, 'Ann', 6, 0, '4', ?2, 1)",
+                params![[1u8; 32], [0u8; 6]],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO extension
+                     (user, name, version, wants, granted, decided, enabled, at)
+                 VALUES (?1, '骰子', '0.1.0', 15, 1, 15, 1, 9)",
+                [dice.0],
+            )
+            .unwrap();
+        }
+        let (db, _lock) = super::open(&path, &[]).unwrap();
+        let book = book(&db, 0).unwrap();
+        let e = &book.extensions[&dice];
+        assert_eq!(
+            (e.name.as_str(), e.wants, e.grant),
+            ("骰子", Scopes(15), Scopes(1))
+        );
+        assert_eq!((e.about.as_str(), e.commands.len()), ("", 0));
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
+        let said = Chat {
+            bot: true,
+            ..chat(7, "4")
+        };
+        assert_eq!(chats, [said]);
+        let copies = fs::read_dir(dir.path()).unwrap().filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_str().unwrap().starts_with("server.db.schema-2.")
+        });
+        assert_eq!(copies.count(), 1);
+        let (fresh, _fresh_lock) =
+            super::open(&dir.path().join("new.db"), &["Lobby".into()]).unwrap();
+        assert_eq!(columns(&db), columns(&fresh));
+    }
+
+    /// Extensions with what they say they do, their links still open, and
+    /// a message's bot mark and command read back as the hub kept them.
     #[test]
     fn extensions_and_the_bot_mark_read_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -2178,6 +2296,14 @@ mod tests {
             enabled: false,
             by: Some(UserId([1; 32])),
             at: 9,
+            about: "掷骰子".into(),
+            commands: ["roll", "flip"]
+                .map(|name| Command {
+                    name: name.into(),
+                    args: "[NdM]".into(),
+                    about: "掷".into(),
+                })
+                .into(),
         };
         live.extensions.insert(UserId([5; 32]), extension.clone());
         let link = |expires| ExtensionLink {
@@ -2190,9 +2316,19 @@ mod tests {
             bot: true,
             ..chat(3, "4")
         };
+        let invoking = Chat {
+            command: Some(Invoke {
+                bot: UserId([5; 32]),
+                name: "roll".into(),
+            }),
+            ..chat(4, "/roll 2d20")
+        };
         let mut batch = Batch {
             book: Some(live),
-            chats: VecDeque::from([(ChannelId(1), said.clone())]),
+            chats: VecDeque::from([
+                (ChannelId(1), said.clone()),
+                (ChannelId(1), invoking.clone()),
+            ]),
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
@@ -2203,8 +2339,8 @@ mod tests {
         );
         let open: Vec<_> = book.extension_links.keys().collect();
         assert_eq!(open, [&Token([2; 16])], "the expired one is gone");
-        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
-        assert_eq!(chats, [said]);
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 2).unwrap();
+        assert_eq!(chats, [said, invoking]);
     }
 
     /// A new operator invite replaces the old one on the disk too.

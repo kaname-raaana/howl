@@ -17,6 +17,10 @@ use crate::{
     Token, Update, UserId, Video, VideoFrame,
 };
 
+/// What an extension's link asks for, which `Extension::open_with` takes:
+/// the apps' tests reach the wire only through this crate.
+pub use howl_proto::{Command, Wants};
+
 /// Media that sends an Opus silence-like frame every 20 ms, as a speaking peer.
 #[derive(Default)]
 pub struct Talking {
@@ -119,6 +123,7 @@ pub struct Peer {
     invites: mpsc::Receiver<Token>,
     watchers: Arc<Mutex<Vec<UserId>>>,
     sent: Arc<AtomicUsize>,
+    mentioned: Arc<Mutex<Vec<String>>>,
 }
 
 impl Peer {
@@ -145,6 +150,8 @@ impl Peer {
         let watched = watchers.clone();
         let sent = Arc::new(AtomicUsize::new(0));
         let confirmed = sent.clone();
+        let mentioned = Arc::new(Mutex::new(Vec::new()));
+        let mentions = mentioned.clone();
         let sink = move |blocks: Vec<Update>| {
             for b in &blocks {
                 match b {
@@ -169,6 +176,8 @@ impl Peer {
                         };
                         *saw.lock().unwrap() = room.members.clone();
                         *watched.lock().unwrap() = room.watchers.clone();
+                        *mentions.lock().unwrap() =
+                            room.mentions.iter().map(|m| m.text.clone()).collect();
                         saw_open.store(room.open, Ordering::SeqCst);
                         let _ = tx.send(());
                         if room
@@ -219,6 +228,7 @@ impl Peer {
             invites: inv_rx,
             watchers,
             sent,
+            mentioned,
         }
     }
 
@@ -236,6 +246,11 @@ impl Peer {
 
     pub fn sent(&self) -> usize {
         self.sent.load(Ordering::SeqCst)
+    }
+
+    /// The texts of the messages that mention this peer, newest first.
+    pub fn mentioned(&self) -> Vec<String> {
+        self.mentioned.lock().unwrap().clone()
     }
 
     fn member<R>(&self, name: &str, f: impl FnOnce(&Member) -> R) -> Option<R> {
@@ -296,7 +311,10 @@ impl Peer {
     }
 
     pub fn say(&self, text: &str) {
-        drop(self.client.say(self.server, self.channel, text.into()));
+        drop(
+            self.client
+                .say(self.server, self.channel, text.into(), None),
+        );
     }
 
     pub fn say_to(&self, name: &str, text: &str) {
@@ -315,6 +333,8 @@ impl Peer {
 /// server ends the link, as when an admin disables or removes it.
 pub struct Extension {
     acts: tokio::sync::mpsc::UnboundedSender<howl_proto::ExtAct>,
+    /// Each command it hears: the name and the whole text.
+    commands: Mutex<mpsc::Receiver<(String, String)>>,
 }
 
 impl Extension {
@@ -330,18 +350,35 @@ impl Extension {
         name: &str,
         scopes: crate::Scopes,
     ) -> Extension {
-        use howl_proto::{ExtAct, ExtEvent, LinkError, Open, Wants};
+        let wants = howl_proto::Wants {
+            api: 1,
+            version: "1.0".into(),
+            scopes,
+            about: String::new(),
+            commands: Vec::new(),
+        };
+        Self::open_with(addr, server, me, link, name, wants)
+    }
+
+    /// As `open`, with all its link asks for: what it says it does and
+    /// its commands, too.
+    pub fn open_with(
+        addr: SocketAddr,
+        server: ServerKey,
+        me: howl_proto::Keypair,
+        link: Option<Token>,
+        name: &str,
+        wants: howl_proto::Wants,
+    ) -> Extension {
+        use howl_proto::{ExtAct, ExtEvent, LinkError, Open};
         let (acts, mut told) = tokio::sync::mpsc::unbounded_channel::<ExtAct>();
         let (welcome_tx, welcome_rx) = mpsc::channel();
+        let (command_tx, commands) = mpsc::channel();
         let open = Open::Extension {
             name: name.into(),
             avatar: None,
             link,
-            wants: Wants {
-                api: 1,
-                version: "1.0".into(),
-                scopes,
-            },
+            wants,
         };
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -369,6 +406,12 @@ impl Extension {
                             None => break,
                         },
                         heard = link.recv::<ExtEvent>() => match heard {
+                            Ok(ExtEvent::Chat { chat, .. }) => {
+                                if let Some(c) = chat.command {
+                                    let _ = command_tx.send((c.name, chat.text));
+                                }
+                                continue;
+                            }
                             Ok(_) | Err(LinkError::Unknown(_)) => continue,
                             Err(_) => break,
                         },
@@ -384,17 +427,42 @@ impl Extension {
         if let Err(why) = welcomed.expect("the server's answer") {
             panic!("{name} not welcomed: {why}");
         }
-        Extension { acts }
+        Extension {
+            acts,
+            commands: Mutex::new(commands),
+        }
+    }
+
+    /// The next command it hears within 10 s, as its name and the
+    /// message's text; `None` when none comes.
+    pub fn command(&self) -> Option<(String, String)> {
+        let commands = self.commands.lock().unwrap();
+        commands.recv_timeout(Duration::from_secs(10)).ok()
     }
 
     /// Says `text` in `channel`, as `CHAT_WRITE` lets it.
     pub fn say(&self, channel: ChannelId, text: &str) {
+        self.say_with(channel, text, Vec::new());
+    }
+
+    /// Says `text` in `channel`, its `@name` naming `user`.
+    pub fn mention(&self, channel: ChannelId, text: &str, user: UserId, name: &str) {
+        let at = text.find(&format!("@{name}")).expect("the text names them");
+        let mention = howl_proto::Mention {
+            user,
+            start: u16::try_from(at).unwrap(),
+            end: u16::try_from(at + 1 + name.len()).unwrap(),
+        };
+        self.say_with(channel, text, vec![mention]);
+    }
+
+    fn say_with(&self, channel: ChannelId, text: &str, mentions: Vec<howl_proto::Mention>) {
         let _ = self.acts.send(howl_proto::ExtAct::Say {
             re: 0,
             channel,
             say_id: howl_proto::SayId::generate(),
             text: text.into(),
-            mentions: Vec::new(),
+            mentions,
         });
     }
 }

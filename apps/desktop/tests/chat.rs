@@ -2,10 +2,14 @@ mod support;
 
 #[path = "chat/bot.rs"]
 mod bot;
+#[path = "chat/bot_card.rs"]
+mod bot_card;
 #[path = "chat/chat_follow.rs"]
 mod chat_follow;
 #[path = "chat/chat_move.rs"]
 mod chat_move;
+#[path = "chat/command_list.rs"]
+mod command_list;
 #[path = "chat/failed.rs"]
 mod failed;
 #[path = "chat/file.rs"]
@@ -18,6 +22,8 @@ mod history;
 mod link;
 #[path = "chat/mention.rs"]
 mod mention;
+#[path = "chat/mention_list.rs"]
+mod mention_list;
 #[path = "chat/notice.rs"]
 mod notice;
 #[path = "chat/notify.rs"]

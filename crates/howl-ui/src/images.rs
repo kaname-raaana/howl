@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use howl_client::{
     Channel, ChannelId, Color, Hash, ImageError, Img, ImgState, Member, Message, MessageImage,
-    Server, ServerKey, Settings,
+    Server, ServerKey, Settings, UserId,
 };
 use nsh_core::picker::{PickRequest, PickedFile};
 
@@ -109,7 +109,13 @@ pub fn author_face(m: &Message, settings: Option<&Settings>, server: Option<&Ser
 /// initial on the color its key picks, the color the server gives its
 /// bot.
 pub fn extension_face(row: &ExtensionRow) -> Face {
-    Face::of(None, row.initial(), Color::of(&row.id.0))
+    bot_face(row.id, &row.name)
+}
+
+/// The face of bot `id` named `name` where the room does not list it, as
+/// `extension_face`.
+pub fn bot_face(id: UserId, name: &str) -> Face {
+    Face::of(None, scene::initial(name), Color::of(&id.0))
 }
 
 /// The server's icon, else the initial of its label on the color its key

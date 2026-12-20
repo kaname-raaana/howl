@@ -241,7 +241,7 @@ impl T {
     /// Says `text` in Lobby on A: whether the model kept it, and what it
     /// sent.
     fn say(&mut self, text: &str) -> (bool, Vec<Out>) {
-        let kept = self.m.say(A, LOBBY, text) == Ok(());
+        let kept = self.m.say(A, LOBBY, text, None) == Ok(());
         (kept, self.step())
     }
 
@@ -433,6 +433,7 @@ fn chat(from: UserId, at: u64, text: &str) -> howl_proto::Chat {
         image: None,
         file: None,
         bot: false,
+        command: None,
     }
 }
 

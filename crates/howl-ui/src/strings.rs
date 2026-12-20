@@ -310,6 +310,12 @@ words! {
     /// The message field, as a screen reader names it on every app.
     WRITE: "发消息", "Message";
     SEND: "发送", "Send";
+    /// The list over the field while the user writes an `@`, as a screen
+    /// reader names it, and its groups.
+    MENTION: "提到", "Mention";
+    MENTION_HERE: "这个频道", "This channel";
+    MENTION_ONLINE: "其他在线", "Online";
+    MENTION_BOTS: "机器人", "Bots";
     /// Puts a message's text on the clipboard.
     COPY: "复制", "Copy";
     /// Under a message the server did not take, only on the desktop; a
@@ -762,6 +768,7 @@ words! {
     // What an extension may do, as an admin grants it.
     PERMISSIONS: "权限", "Permissions";
     SCOPE_PRESENCE: "出现在频道", "Appear in channels";
+    SCOPE_CHAT_COMMANDS: "接收发给它的命令", "Receive its commands";
     SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
     SCOPE_CHAT_READ: "读取所有消息", "Read all messages";
     SCOPE_CHAT_WRITE: "发消息", "Send messages";
@@ -781,6 +788,12 @@ words! {
     REMOVE_EXTENSION: "移除扩展", "Remove extension";
     CONFIRM_REMOVE_EXTENSION_DESC: "它的权限将被删除。再次添加需要新的扩展链接。",
         "Its permissions are deleted. To add it again, you need a new extension link.";
+    // A bot's card, which every place that shows a bot opens.
+    /// The card's list of what to write to the bot, and the `/` list over
+    /// the field, as a screen reader names it.
+    COMMANDS: "命令", "Commands";
+    /// Opens the admin's page of the bot's extension.
+    MANAGE_EXTENSION: "管理扩展", "Manage extension";
     // The network panel: the voice link of the call's server.
     NETWORK: "网络", "Network";
     /// The dock's signal button, which opens the network panel.
@@ -807,6 +820,10 @@ words! {
     NOW: "现在", "Now";
     /// Online for less than a minute.
     JUST_CONNECTED: "刚刚连接", "Just connected";
+
+    // The bot commands.
+    /// A command in a message whose bot the server no longer lists.
+    COMMAND: "命令", "Command";
 }
 
 /// `zh` in Chinese, `en` in English: a formatter's two forms.
@@ -987,6 +1004,11 @@ formatters! {
     /// A loss: a point's on its tip, `—` when no voice came, or the
     /// signal's when the loss makes the link poor.
     loss_of(loss: &str => "1.2%") => "丢包 {loss}", "Loss {loss}";
+    /// The admin who last approved a bot, at the foot of its card.
+    added_by(name: &str => "Ann") => "由 {name} 添加", "Added by {name}";
+    /// A command row of a bot's card, which writes it into the message
+    /// field and sends nothing.
+    fill_command(usage: &str => "/roll") => "填入 {usage}", "Insert {usage}";
 }
 
 /// Version string prefixed with `v`.
@@ -1286,6 +1308,15 @@ pub fn dotted(parts: &[&str]) -> String {
     parts.join(" · ")
 }
 
+/// Whose a command in a message is, on a hover or a long press: its bot's
+/// name, while the server lists the bot.
+pub fn command_of(bot: Option<&str>) -> String {
+    match bot {
+        Some(bot) => by(|| format!("{bot}的命令"), || format!("{bot}'s command")),
+        None => COMMAND.get().to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1340,6 +1371,7 @@ mod tests {
                 reconnecting(Some(FAILED_TIMEOUT), Some("3 s")),
             ),
             ("dotted", dotted(&["a", "", "b"])),
+            ("command_of", command_of(Some("Dice"))),
             ("version_tag", version_tag("0.3.0")),
             (
                 "downloading_update",

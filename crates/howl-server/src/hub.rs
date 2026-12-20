@@ -5,10 +5,11 @@
 use howl_proto::{
     Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
     ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
-    ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, KEPT_MENTIONS, KEPT_SAYS, LaneId,
-    MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL, Picture,
-    Posted, Purpose, RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal,
-    Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, now_ms,
+    ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, Invoke, KEPT_MENTIONS, KEPT_SAYS,
+    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL,
+    Picture, Posted, Purpose, RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd,
+    ShareRefusal, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV,
+    Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -16,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::index::Index;
-use crate::members::{Book, Decision};
+use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
@@ -700,6 +701,7 @@ impl Hub {
                 image,
                 file,
                 channel,
+                command,
             } => {
                 // Any member may post in any channel, as each is open to
                 // all: a message sent again lands where it was written,
@@ -730,6 +732,8 @@ impl Hub {
                     return self.send(To::User(id), ServerMsg::NotSaid(say_id));
                 }
                 self.keep_known(&mut mentions);
+                let plain = image.is_none() && file.is_none();
+                let command = command.filter(|c| plain && self.invokes(c, &text));
                 let chat = Chat {
                     seq: self.next_seq,
                     from: id,
@@ -742,6 +746,7 @@ impl Hub {
                     image,
                     file,
                     bot: false,
+                    command,
                 };
                 if !self.say(channel, chat, None) {
                     return self.send(To::User(id), ServerMsg::SayBusy(say_id));
@@ -995,11 +1000,13 @@ impl Hub {
                 name,
             } => {
                 let before = self.scopes(id);
+                let rev = self.online.get(&by).map_or(WIRE_REV, |s| s.rev);
                 let d = Decision {
                     scopes,
                     enabled,
                     wants,
                     name: &name,
+                    shown: Scopes::shown_at(rev),
                 };
                 (self.book.set_extension(by, id, d, now)).map(|changed| {
                     if changed {
@@ -1679,6 +1686,18 @@ impl Hub {
         ServerMsg::Extensions(self.book.list_extensions(online))
     }
 
+    /// Whether `text` invokes the command `c` names: `invoked` gives its
+    /// name, and its bot is online and enabled with `CHAT_COMMANDS`, and
+    /// declares it.
+    fn invokes(&self, c: &Invoke, text: &str) -> bool {
+        let heard = |e: &Extension| {
+            e.enabled && e.scopes().contains(Scopes::CHAT_COMMANDS) && e.declares(&c.name)
+        };
+        invoked(text).is_some_and(|(name, _)| name == c.name)
+            && self.online.contains_key(&c.bot)
+            && self.book.extensions.get(&c.bot).is_some_and(heard)
+    }
+
     /// Keeps the mentions of members and extensions: one of anyone else,
     /// as a member removed since, marks nothing.
     fn keep_known(&self, mentions: &mut Vec<howl_proto::Mention>) {
@@ -1893,6 +1912,7 @@ impl Hub {
                         image: None,
                         file: None,
                         bot: true,
+                        command: None,
                     };
                     if self.say(channel, chat, Some((conn, re))) {
                         return;
@@ -1916,7 +1936,9 @@ impl Hub {
 /// What an extension with `scopes` hears of `msg`, as `me`: the online
 /// list and the server as every user does, and the chat its scopes let
 /// through, but never a message an extension said, so no two answer each
-/// other forever.
+/// other forever. A message that invokes its command it hears with
+/// `CHAT_COMMANDS` alone, once, with the `command`; any other extension
+/// hears it as plain chat.
 fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
     Some(match msg {
         ServerMsg::Joined(user) => ExtEvent::Joined(user.clone()),
@@ -1932,15 +1954,22 @@ fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
         ServerMsg::Server(info) => ExtEvent::Server(info.clone()),
         ServerMsg::Pong => ExtEvent::Pong,
         ServerMsg::Chat { channel, chat } if !chat.bot => {
+            let mine = chat.command.as_ref().is_some_and(|c| c.bot == me);
+            let invoked = mine && scopes.contains(Scopes::CHAT_COMMANDS);
             let mentioned = chat.mentions.iter().any(|m| m.user == me);
-            let heard = scopes.contains(Scopes::CHAT_READ)
+            let heard = invoked
+                || scopes.contains(Scopes::CHAT_READ)
                 || (mentioned && scopes.contains(Scopes::CHAT_MENTIONS));
             if !heard {
                 return None;
             }
+            let chat = Chat {
+                command: chat.command.clone().filter(|_| invoked),
+                ..chat.clone()
+            };
             ExtEvent::Chat {
                 channel: *channel,
-                chat: chat.clone(),
+                chat,
             }
         }
         _ => return None,
@@ -2150,6 +2179,7 @@ mod tests {
             mentions: Vec::new(),
             image: None,
             file: None,
+            command: None,
         });
         hub.act(first.id, 2, late);
         hub.leave(2, Ending::Lost);
@@ -2174,6 +2204,7 @@ mod tests {
             mentions: Vec::new(),
             image: None,
             file: None,
+            command: None,
         });
         hub.act(author.id, 2, say);
         hub.settle();
@@ -2218,6 +2249,7 @@ mod tests {
             }],
             image: None,
             file: None,
+            command: None,
         });
         hub.act(ann.id, 1, at_bob);
         hub.unpark(Vec::new());
@@ -2250,6 +2282,7 @@ mod tests {
             }],
             image: None,
             file: None,
+            command: None,
         })
     }
 
@@ -2415,18 +2448,40 @@ mod tests {
     /// Registers and logs in an extension of `key` that may write chat, on
     /// the link `conn`.
     fn join_bot(hub: &mut Hub, key: [u8; 32], conn: u64) -> mpsc::Receiver<ExtEvent> {
+        let write = Scopes::CHAT_WRITE;
+        join_ext(hub, (key, conn), "dice", (write, write), &[])
+    }
+
+    /// Registers and logs in the extension `key`, named `name`, on the
+    /// link `conn`: granted the first scopes, its link wants the second
+    /// and declares `commands`.
+    fn join_ext(
+        hub: &mut Hub,
+        (key, conn): ([u8; 32], u64),
+        name: &str,
+        (grant, wants): (Scopes, Scopes),
+        commands: &[&str],
+    ) -> mpsc::Receiver<ExtEvent> {
         let id = UserId(key);
-        hub.book
-            .grant_extension(id, "dice", Scopes::CHAT_WRITE, now_ms());
+        hub.book.grant_extension(id, name, grant, now_ms());
         let (tx, mut rx) = mpsc::channel(64);
+        let commands = (commands.iter())
+            .map(|c| howl_proto::Command {
+                name: (*c).into(),
+                args: String::new(),
+                about: String::new(),
+            })
+            .collect();
         let wants = Wants {
             api: 1,
             version: "1".into(),
-            scopes: Scopes::CHAT_WRITE,
+            scopes: wants,
+            about: String::new(),
+            commands,
         };
         hub.join_extension(ExtLogin {
             id,
-            name: "dice".into(),
+            name: name.into(),
             avatar: None,
             link: None,
             wants,
@@ -2492,6 +2547,169 @@ mod tests {
         assert!(ann.received().is_empty());
     }
 
+    fn command_say(text: &str, bot: [u8; 32], name: &str) -> Act {
+        Act::Msg(ClientMsg::Say {
+            say_id: SayId::generate(),
+            text: text.into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            channel: None,
+            command: Some(Invoke {
+                bot: UserId(bot),
+                name: name.into(),
+            }),
+        })
+    }
+
+    fn heard(ext: &mut mpsc::Receiver<ExtEvent>) -> Vec<Chat> {
+        (std::iter::from_fn(|| ext.try_recv().ok()))
+            .filter_map(|e| match e {
+                ExtEvent::Chat { chat, .. } => Some(chat),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A message that invokes a bot's command reaches that bot with
+    /// `CHAT_COMMANDS` alone, once, as its command, even with `CHAT_READ`
+    /// too. Another bot hears it by its own scopes, as plain chat, and
+    /// every member sees it with its command.
+    #[test]
+    fn a_command_reaches_its_bot_once_and_others_as_plain_chat() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let commands = Scopes::CHAT_COMMANDS;
+        let mut dice = join_ext(
+            &mut hub,
+            ([9; 32], 9),
+            "dice",
+            (commands, commands),
+            &["roll"],
+        );
+        let read = Scopes::CHAT_READ | Scopes::CHAT_COMMANDS;
+        let mut reader = join_ext(&mut hub, ([8; 32], 8), "reader", (read, read), &["flip"]);
+        let all = Scopes::ALL - Scopes::CHAT_READ;
+        let mut deaf = join_ext(&mut hub, ([7; 32], 7), "deaf", (all, all), &["roll"]);
+        ann.received();
+        hub.act(ann.id, 1, command_say("/roll 2d20", [9; 32], "roll"));
+        hub.act(ann.id, 1, command_say("/flip", [8; 32], "flip"));
+        land(&mut hub);
+        let invoke = |bot, name: &str| {
+            Some(Invoke {
+                bot: UserId(bot),
+                name: name.into(),
+            })
+        };
+        let said = |chats: Vec<&Chat>| -> Vec<(String, Option<Invoke>)> {
+            (chats.into_iter())
+                .map(|c| (c.text.clone(), c.command.clone()))
+                .collect()
+        };
+        let roll = ("/roll 2d20".to_owned(), invoke([9; 32], "roll"));
+        let flip = ("/flip".to_owned(), invoke([8; 32], "flip"));
+        let got = ann.received();
+        let seen = said(chats(&got).into_iter().map(|(_, c)| c).collect());
+        assert_eq!(seen, [roll.clone(), flip.clone()]);
+        let heard_by = |ext: &mut mpsc::Receiver<ExtEvent>| said(heard(ext).iter().collect());
+        assert_eq!(heard_by(&mut dice), [roll]);
+        assert_eq!(heard_by(&mut reader), [("/roll 2d20".into(), None), flip]);
+        assert_eq!(heard_by(&mut deaf), []);
+        // The grant is gone by the time the disk keeps the message.
+        hub.act(ann.id, 1, command_say("/roll", [9; 32], "roll"));
+        hub.book.extensions.get_mut(&UserId([9; 32])).unwrap().grant = Scopes::NONE;
+        land(&mut hub);
+        assert_eq!(heard_by(&mut dice), []);
+    }
+
+    /// A member's `Invoke` stays on the message only when its bot is
+    /// online and enabled with `CHAT_COMMANDS`, declares the name, and the
+    /// text starts with `/` and the name; else the message is plain chat.
+    #[test]
+    fn an_invoke_stays_only_under_the_rules() {
+        let (mut hub, _voice) = hub();
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let commands = Scopes::CHAT_COMMANDS;
+        let _dice = join_ext(
+            &mut hub,
+            ([9; 32], 9),
+            "dice",
+            (commands, commands),
+            &["roll"],
+        );
+        let (none, want) = (Scopes::NONE, Scopes::CHAT_COMMANDS | Scopes::CHAT_WRITE);
+        let _asks = join_ext(&mut hub, ([8; 32], 8), "asks", (none, want), &["roll"]);
+        let _gone = join_ext(
+            &mut hub,
+            ([7; 32], 7),
+            "gone",
+            (commands, commands),
+            &["roll"],
+        );
+        hub.leave(7, Ending::Lost);
+        let _off = join_ext(
+            &mut hub,
+            ([6; 32], 6),
+            "off",
+            (commands, commands),
+            &["roll"],
+        );
+        hub.book
+            .extensions
+            .get_mut(&UserId([6; 32]))
+            .unwrap()
+            .enabled = false;
+        ann.received();
+        let cases = [
+            ("/roll 2d20", [9; 32], "roll", true),
+            ("/roll", [9; 32], "roll", true),
+            ("/roll\n2d20", [9; 32], "roll", true),
+            ("/rolls 2d20", [9; 32], "roll", false),
+            ("/roll2d20", [9; 32], "roll", false),
+            (" /roll", [9; 32], "roll", false),
+            ("roll", [9; 32], "roll", false),
+            ("/flip", [9; 32], "flip", false),
+            ("/roll", [8; 32], "roll", false),
+            ("/roll", [7; 32], "roll", false),
+            ("/roll", [6; 32], "roll", false),
+            ("/roll", [1; 32], "roll", false),
+        ];
+        for (text, bot, name, kept) in cases {
+            hub.act(ann.id, 1, command_say(text, bot, name));
+            land(&mut hub);
+            let got = ann.received();
+            let [(_, chat)] = chats(&got)[..] else {
+                panic!("{got:?}")
+            };
+            assert_eq!(chat.text, text);
+            assert_eq!(chat.command.is_some(), kept, "{text} to {}", bot[0]);
+        }
+        // A message with a file is plain chat.
+        let file = ChatFile {
+            hash: Hash([5; 32]),
+            name: "a.txt".into(),
+            size: 10,
+        };
+        let meta = Meta {
+            width: 0,
+            height: 0,
+            size: 10,
+            used: 0,
+        };
+        hub.index.add(file.hash, meta);
+        let mut say = command_say("/roll", [9; 32], "roll");
+        if let Act::Msg(ClientMsg::Say { file: f, .. }) = &mut say {
+            *f = Some(file);
+        }
+        hub.act(ann.id, 1, say);
+        land(&mut hub);
+        let got = ann.received();
+        let [(_, chat)] = chats(&got)[..] else {
+            panic!("{got:?}")
+        };
+        assert!(chat.file.is_some() && chat.command.is_none());
+    }
+
     /// The answer to a `Say` from an extension's link that ended goes to
     /// no newer link, which may use the same `re` for another request.
     #[test]
@@ -2551,6 +2769,7 @@ mod tests {
                 mentions: Vec::new(),
                 image: None,
                 file: None,
+                command: None,
             })
         };
         let (lost, kept) = (SayId::generate(), SayId::generate());
@@ -2599,6 +2818,7 @@ mod tests {
                 mentions: Vec::new(),
                 image: None,
                 file: None,
+                command: None,
             })
         };
         // Its transaction holds no read mark, so it lands. Its post queues
@@ -3170,6 +3390,7 @@ mod tests {
             mentions: Vec::new(),
             image: Some(picture),
             file: None,
+            command: None,
         });
         hub.act(ann.id, 1, say);
         hub.settle();
@@ -3382,6 +3603,7 @@ mod tests {
                 }],
                 image: None,
                 file: None,
+                command: None,
             }),
         );
         land(&mut hub);
@@ -3452,6 +3674,7 @@ mod tests {
                 }],
                 image: None,
                 file: None,
+                command: None,
             }),
         );
         assert_eq!(ann.received(), vec![ServerMsg::SayBusy(say_id)]);
@@ -3496,6 +3719,7 @@ mod tests {
             mentions: Vec::new(),
             image: None,
             file: None,
+            command: None,
         })
     }
 

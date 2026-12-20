@@ -10,9 +10,11 @@ use crate::language::Word;
 use crate::scene::{self, Confirm, Phase};
 use crate::strings;
 
-/// Each scope an admin grants, in the order the sheet lists them.
-const SCOPES: [(Scopes, Word); 4] = [
+/// Each scope an admin grants, in the order the sheet and a bot's card
+/// list them.
+pub(crate) const SCOPES: [(Scopes, Word); 5] = [
     (Scopes::PRESENCE, strings::SCOPE_PRESENCE),
+    (Scopes::CHAT_COMMANDS, strings::SCOPE_CHAT_COMMANDS),
     (Scopes::CHAT_MENTIONS, strings::SCOPE_CHAT_MENTIONS),
     (Scopes::CHAT_READ, strings::SCOPE_CHAT_READ),
     (Scopes::CHAT_WRITE, strings::SCOPE_CHAT_WRITE),
@@ -77,10 +79,15 @@ pub struct ExtensionRow {
     pub state: ExtensionState,
     /// Its program is connected now.
     pub online: bool,
+    /// What it says it does; may be empty.
+    pub about: String,
+    /// The user manages extensions: the row opens the admin's sheet, and
+    /// else the bot's card.
+    pub manage: bool,
 }
 
 impl ExtensionRow {
-    fn of(e: &ExtensionInfo) -> Self {
+    fn of(e: &ExtensionInfo, manage: bool) -> Self {
         Self {
             id: e.id,
             name: e.name.clone(),
@@ -90,6 +97,8 @@ impl ExtensionRow {
             },
             state: ExtensionState::of(e),
             online: e.online,
+            about: e.about.clone(),
+            manage,
         }
     }
 
@@ -101,23 +110,38 @@ impl ExtensionRow {
     /// The line under the name, which a tooltip may show whole: the
     /// version, the state, and whether it is online.
     pub fn detail(&self) -> String {
-        let online = match self.online {
-            true => strings::ONLINE,
-            false => strings::OFFLINE,
-        };
+        let online = self.online_word();
         strings::dotted(&[&self.version, self.state.label().get(), online.get()])
     }
 
+    /// The line under the name in a list: an admin's `detail`; for
+    /// anyone else what it does, or whether it is online while it says
+    /// nothing.
+    pub fn line(&self) -> String {
+        match (self.manage, self.about.as_str()) {
+            (true, _) => self.detail(),
+            (false, "") => self.online_word().get().to_owned(),
+            (false, about) => about.to_owned(),
+        }
+    }
+
+    fn online_word(&self) -> Word {
+        match self.online {
+            true => strings::ONLINE,
+            false => strings::OFFLINE,
+        }
+    }
+
     pub fn spoken(&self) -> String {
-        strings::spoken(&[&self.name, strings::BOT.get(), &self.detail()])
+        strings::spoken(&[&self.name, strings::BOT.get(), &self.line()])
     }
 }
 
 /// The extensions in the order every list shows them: those an admin
 /// has to decide on first, then active, then disabled ones, each by name
-/// as people sort, and id.
-pub fn extension_rows(list: &[ExtensionInfo]) -> Vec<ExtensionRow> {
-    let mut rows: Vec<_> = list.iter().map(ExtensionRow::of).collect();
+/// as people sort, and id. `manage` as `ExtensionRow::manage`.
+pub fn extension_rows(list: &[ExtensionInfo], manage: bool) -> Vec<ExtensionRow> {
+    let mut rows: Vec<_> = list.iter().map(|e| ExtensionRow::of(e, manage)).collect();
     rows.sort_by_cached_key(|r| {
         let rank = match r.state {
             ExtensionState::Pending | ExtensionState::WantsMore | ExtensionState::WantsName => 0,
@@ -143,9 +167,10 @@ pub struct ExtensionPage {
 pub fn extension_page(server: &Server, list: &[ExtensionInfo]) -> Option<ExtensionPage> {
     let room = server.room.as_ref().filter(|r| r.extensions)?;
     (Phase::of(Some(server)) == Phase::Online).then_some(())?;
+    let add = scene::is_admin(room);
     Some(ExtensionPage {
-        rows: extension_rows(list),
-        add: scene::is_admin(room),
+        rows: extension_rows(list, add),
+        add,
     })
 }
 
@@ -245,7 +270,7 @@ pub fn extension_sheet(
 ) -> Option<ExtensionSheet> {
     let page = extension_page(server, list)?;
     let e = list.iter().find(|e| e.id == id)?;
-    let row = ExtensionRow::of(e);
+    let row = ExtensionRow::of(e, page.add);
     let undecided = e.wants - e.decided;
     let scopes = (SCOPES.into_iter())
         .filter(|(scope, _)| (e.wants | e.grant).contains(*scope))
@@ -426,6 +451,8 @@ mod tests {
             by: None,
             at: 0,
             new_name: None,
+            about: String::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -523,7 +550,7 @@ mod tests {
                 ..extension(5, "骰子")
             },
         ];
-        let rows = extension_rows(&list);
+        let rows = extension_rows(&list, true);
         let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["Moon", "骰子", "Echo", "Narrow", "Zed", "Alarm"]);
         let details: Vec<_> = rows.iter().map(ExtensionRow::detail).collect();
@@ -542,6 +569,34 @@ mod tests {
         assert_eq!(rows[1].initial(), "骰");
     }
 
+    /// A member's row says what the bot does, or whether it is online
+    /// while it says nothing; an admin's keeps the version and the state.
+    #[test]
+    fn a_members_row_says_what_the_bot_does() {
+        let dice = ExtensionInfo {
+            about: "掷骰子".into(),
+            online: true,
+            ..approved(5, "Dice", WANTS)
+        };
+        let quiet = approved(6, "Echo", WANTS);
+        let list = [dice, quiet];
+        let lines = |manage| -> Vec<String> {
+            (extension_rows(&list, manage).iter())
+                .map(ExtensionRow::line)
+                .collect()
+        };
+        assert_eq!(lines(false), ["掷骰子", "离线"]);
+        assert_eq!(
+            lines(true),
+            ["v1.2 · 已启用 · 在线", "v1.2 · 已启用 · 离线"]
+        );
+        let member = extension_page(&server(false), &list).unwrap();
+        assert!(member.rows.iter().all(|r| !r.manage));
+        assert_eq!(member.rows[0].spoken(), "Dice，机器人，掷骰子");
+        let admin = extension_page(&server(true), &list).unwrap();
+        assert!(admin.rows.iter().all(|r| r.manage));
+    }
+
     /// Every member sees the page; only an online admin adds. A server
     /// before extensions, or one not online, shows none.
     #[test]
@@ -552,7 +607,7 @@ mod tests {
         assert_eq!(admin.rows.len(), 1);
         let member = extension_page(&server(false), &list).unwrap();
         assert!(!member.add);
-        assert_eq!(member.rows, admin.rows);
+        assert_eq!(member.rows.len(), admin.rows.len());
         let mut older = server(true);
         older.room.as_mut().unwrap().extensions = false;
         assert_eq!(extension_page(&older, &list), None);
@@ -562,6 +617,20 @@ mod tests {
         };
         assert_eq!(extension_page(&off, &list), None);
         assert_eq!(extension_page(&server(false), &[]).unwrap().rows, []);
+    }
+
+    /// A bot that asks to hear its commands shows that ask right after
+    /// appearing in channels.
+    #[test]
+    fn the_sheet_lists_the_commands_scope_after_presence() {
+        let e = ExtensionInfo {
+            wants: Scopes::ALL,
+            ..extension(5, "Dice")
+        };
+        let sheet = extension_sheet(&server(true), std::slice::from_ref(&e), e.id).unwrap();
+        let labels: Vec<_> = sheet.scopes.iter().map(|s| s.label.get()).collect();
+        assert_eq!(labels[..2], ["出现在频道", "接收发给它的命令"]);
+        assert_eq!(labels.len(), 5);
     }
 
     /// The sheet lists each scope asked for or held, marks those asked

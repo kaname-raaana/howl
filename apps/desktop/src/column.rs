@@ -581,9 +581,9 @@ fn out_of_voice(state: State) -> impl IntoElement {
 /// ring, the name, which a speaker shows strong in the accent, 你 after
 /// this user's, 机器人 after a bot's, then the 直播 tag and the mic or
 /// sound mark. A press or a right click opens their popover beside the
-/// row; this user's own row opens nothing. On a server that knows a
-/// status, the avatar shows its dot, and the hover the status and its
-/// text. A drag takes them to another channel, as `drag` allows.
+/// row, or a bot's card; this user's own row opens nothing. On a server
+/// that knows a status, the avatar shows its dot, and the hover the
+/// status and its text. A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     let status = move || {
@@ -595,10 +595,9 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let speaking = move || mark() == Mark::Speaking;
     let mine = move || state.live.room().is_some_and(|r| r.me == m.get().id);
     let open = move || {
-        state
-            .volume
-            .get()
-            .is_some_and(|(u, _)| u == m.with(|m| m.id))
+        let id = m.with(|m| m.id);
+        state.volume.get().is_some_and(|(u, _)| u == id)
+            || state.bot.get().is_some_and(|(_, u, _)| u == id)
     };
     let label = move || scene::spoken_person(&m.get(), mine(), mark());
     let ink = move || {
@@ -696,11 +695,13 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .map(|v| drag::draggable(v, state.mover, at, move || m.with(|m| m.id)))
                 .on_press(move || {
                     if let Some(node) = at.node() {
-                        state.open_volume(&m.get(), OverlayAnchor::Node(node));
+                        state.open_member(&m.get(), OverlayAnchor::Node(node));
                     }
                 })
-                .on_context_menu(move |e: &ContextMenuEvent| {
-                    crate::volume::context_menu(state, &m.get(), e.page_position);
+                // A bot has no admin menu: its card is all there is.
+                .on_context_menu(move |e: &ContextMenuEvent| match m.get() {
+                    m if m.bot => state.open_member(&m, OverlayAnchor::Point(e.page_position)),
+                    m => crate::volume::context_menu(state, &m, e.page_position),
                 })
                 .child(avatar(
                     move || face_of(&m.get()),

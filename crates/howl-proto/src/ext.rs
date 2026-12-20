@@ -39,7 +39,10 @@ pub enum ExtEvent {
     #[wire(since = 3)]
     Server(ServerInfo),
     /// A chat message with `CHAT_READ`, or with `CHAT_MENTIONS` one whose
-    /// mentions name this extension. Never one an extension said.
+    /// mentions name this extension. With `CHAT_COMMANDS`, one that
+    /// invokes a command of this extension, whatever its other scopes:
+    /// its `command` is set then, and only then, so the extension hears it
+    /// once, as its command. Never one an extension said.
     #[wire(since = 3)]
     Chat { channel: ChannelId, chat: Chat },
     /// The action `re` is done. `seq` names the message a `Say` stored,

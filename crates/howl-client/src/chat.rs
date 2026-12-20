@@ -5,9 +5,12 @@
 
 use std::collections::HashMap;
 
-use howl_proto::{ChannelId, ChatFile, Hash, MAX_MENTIONS, Mention, Picture, SayId};
+use howl_proto::{
+    ChannelId, ChatFile, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture, SayId,
+    Scopes, invoked,
+};
 
-use crate::view::{Color, Delivery, UserId, id_suffix};
+use crate::view::{Color, Delivery, Names, UserId, id_suffix};
 
 /// The numbered lines kept for each channel of each server; older ones go.
 /// As many as the Chat block carries in about a millisecond.
@@ -35,6 +38,8 @@ pub struct Line {
     pub delivery: Delivery,
     /// An extension's program said it, as `Chat::bot`.
     pub bot: bool,
+    /// The bot command it invokes, as `Chat::command`.
+    pub command: Option<Invoke>,
     /// News to this run: it came as `ServerMsg::Chat`, or in a `History`
     /// that caught up after the link dropped; not in the first `History` of
     /// a channel, a page, or from disk.
@@ -109,6 +114,59 @@ pub fn mentions(text: &str, people: &[Person]) -> Vec<Mention> {
     }
     found.truncate(MAX_MENTIONS);
     found
+}
+
+/// The mention of `id` that `mentions` resolves to `id` alone among
+/// `people`: "@" and their name, with their suffix when someone else has
+/// the same name, as `Names` compares names, when a longer name starts
+/// with theirs and a space, or when the name alone names someone else
+/// too. `None` when `id` is not in `people`, or when no text
+/// names it alone: a bot whose name spells a person's name and suffix.
+pub fn mention_text(id: UserId, people: &[Person]) -> Option<String> {
+    let person = people.iter().find(|p| p.id == id)?;
+    let alone = |text: &String| {
+        // A space ends the name, as the field holds it once picked.
+        let found = mentions(&format!("{text} "), people);
+        found.len() == 1 && found[0].user == id
+    };
+    let names = Names::of(people.iter().map(|p| (p.id, p.name)));
+    let plain = format!("@{}", person.name);
+    let suffixed = plain.clone() + &id_suffix(id);
+    // A longer name that starts with this one and a space, as "Ann Lee"
+    // after "Ann", would take the plain mention once the user writes on.
+    let longer = format!("{} ", person.name);
+    let shared = names.suffix(id, person.name).is_some()
+        || people
+            .iter()
+            .any(|p| p.id != id && p.name.starts_with(&longer));
+    let plain = (!shared).then_some(plain);
+    plain.into_iter().chain([suffixed]).find(alone)
+}
+
+/// Whether bot `b` hears its commands now: it is online, and its grant
+/// within what it wants holds `CHAT_COMMANDS`.
+pub fn hears_commands(b: &ExtensionInfo) -> bool {
+    b.online && (b.grant & b.wants).contains(Scopes::CHAT_COMMANDS)
+}
+
+/// The command of a bot's that `text` invokes, by the name `invoked`
+/// gives: `picked`, the one the user picked, while it has that name; else
+/// the one bot that `hears_commands` and declares the name. `None` when no
+/// bot or several do, so the user picks one.
+pub fn command(text: &str, picked: Option<Invoke>, bots: &[ExtensionInfo]) -> Option<Invoke> {
+    let (name, _) = invoked(text)?;
+    if let Some(picked) = picked.filter(|p| p.name == name) {
+        return Some(picked);
+    }
+    let hears = |b: &&ExtensionInfo| hears_commands(b) && b.commands.iter().any(|c| c.name == name);
+    let mut owners = bots.iter().filter(hears);
+    match (owners.next(), owners.next()) {
+        (Some(bot), None) => Some(Invoke {
+            bot: bot.id,
+            name: name.into(),
+        }),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -374,11 +432,134 @@ mod tests {
         );
     }
 
+    /// The text that mentions one person names them alone: their name
+    /// while no one else has it, else with their suffix too, as the
+    /// members show it; a person and a bot of one name each get their
+    /// suffix. A bot posing as a person's suffixed name has none.
+    #[test]
+    fn a_mention_text_names_its_person_alone() {
+        let ann = person(0x3f, "Ann");
+        let anne = person(0x10, "Anne");
+        let twin = person(0x2a, "Ann");
+        let bot = Person {
+            bot: true,
+            ..person(8, "Ann")
+        };
+        let suffixed = format!("Ann{}", id_suffix(ann.id));
+        let posing = Person {
+            bot: true,
+            ..person(9, &suffixed)
+        };
+        let text = |id: u8, people: &[Person]| mention_text(UserId([id; 32]), people);
+        assert_eq!(text(0x3f, &[ann, anne]).as_deref(), Some("@Ann"));
+        assert_eq!(text(0x10, &[ann, anne]).as_deref(), Some("@Anne"));
+        assert_eq!(text(0x3f, &[ann, twin]).as_deref(), Some("@Ann#3f3f"));
+        assert_eq!(text(0x3f, &[ann, bot]).as_deref(), Some("@Ann#3f3f"));
+        assert_eq!(text(8, &[ann, bot]).as_deref(), Some("@Ann#0808"));
+        let composed = person(4, "Jos\u{e9}");
+        let decomposed = person(5, "Jose\u{301}");
+        let both = [composed, decomposed];
+        assert_eq!(
+            text(4, &both).as_deref(),
+            Some("@Jos\u{e9}#0404"),
+            "as shown"
+        );
+        assert_eq!(text(9, &[ann, posing]), None);
+        let lee = person(0x11, "Ann Lee");
+        assert_eq!(
+            text(0x3f, &[ann, lee]).as_deref(),
+            Some("@Ann#3f3f"),
+            "a longer name goes on with a space"
+        );
+        let written = "@Ann#3f3f Lee, here";
+        assert_eq!(mentions(written, &[ann, lee])[0].user, ann.id);
+        assert_eq!(text(0x11, &[ann, lee]).as_deref(), Some("@Ann Lee"));
+        assert_eq!(text(7, &[ann]), None, "not among the people");
+    }
+
     fn person(n: u8, name: &str) -> Person<'_> {
         Person {
             id: UserId([n; 32]),
             name,
             bot: false,
         }
+    }
+
+    fn bot(n: u8, grant: Scopes, online: bool, commands: &[&str]) -> ExtensionInfo {
+        let commands = (commands.iter())
+            .map(|c| howl_proto::Command {
+                name: (*c).into(),
+                args: String::new(),
+                about: String::new(),
+            })
+            .collect();
+        ExtensionInfo {
+            id: UserId([n; 32]),
+            name: format!("bot{n}"),
+            avatar: None,
+            version: "1".into(),
+            wants: Scopes::ALL,
+            grant,
+            decided: Scopes::ALL,
+            enabled: true,
+            online,
+            by: None,
+            at: 0,
+            new_name: None,
+            about: String::new(),
+            commands,
+        }
+    }
+
+    /// A typed command goes to its one bot online that may hear it: none
+    /// or two such bots leave the choice to the user.
+    #[test]
+    fn a_command_resolves_to_its_one_bot() {
+        let hears = Scopes::CHAT_COMMANDS;
+        let dice = bot(1, hears, true, &["roll", "flip"]);
+        let to =
+            |text: &str, bots: &[ExtensionInfo]| command(text, None, bots).map(|i| (i.bot, i.name));
+        let roll = Some((dice.id, "roll".to_owned()));
+        assert_eq!(to("/roll 2d20", std::slice::from_ref(&dice)), roll);
+        assert_eq!(to("/roll", std::slice::from_ref(&dice)), roll);
+        assert_eq!(
+            to("/flip\nnow", std::slice::from_ref(&dice)),
+            Some((dice.id, "flip".into()))
+        );
+        for text in ["roll", "/rolls", "/roll2d20", " /roll", "/", "hi /roll"] {
+            assert_eq!(to(text, std::slice::from_ref(&dice)), None, "{text}");
+        }
+        let unheard = bot(2, Scopes::CHAT_WRITE, true, &["roll"]);
+        let offline = bot(3, hears, false, &["roll"]);
+        assert_eq!(to("/roll", &[dice.clone(), unheard, offline]), roll);
+        let wants_less = ExtensionInfo {
+            wants: Scopes::CHAT_WRITE,
+            ..bot(4, hears, true, &["roll"])
+        };
+        assert_eq!(to("/roll", &[dice.clone(), wants_less]), roll);
+        assert_eq!(to("/roll", &[]), None);
+        let twin = bot(5, hears, true, &["roll"]);
+        assert_eq!(
+            to("/roll", &[dice.clone(), twin.clone()]),
+            None,
+            "two bots: the user picks"
+        );
+        let picked = Invoke {
+            bot: twin.id,
+            name: "roll".into(),
+        };
+        let both = [dice.clone(), twin];
+        let with = |text| command(text, Some(picked.clone()), &both);
+        assert_eq!(with("/roll 2d20"), Some(picked.clone()), "the one picked");
+        assert_eq!(with("/rolls"), None, "the text names another");
+        assert_eq!(
+            with("/flip").map(|i| i.bot),
+            Some(dice.id),
+            "the typed name"
+        );
+        assert_eq!(
+            to("/flip", &[dice, bot(6, hears, true, &["roll"])]),
+            Some((UserId([1; 32]), "flip".into()))
+        );
     }
 }

@@ -13,7 +13,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use howl_client::harness::Extension;
+use howl_client::harness::{Extension, Wants};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, Choice, Client, Cue, DeviceName, Media, ShareKind,
     host_of,
@@ -29,8 +29,8 @@ use nsh_engine::{EngineConfig, Root};
 use nsh_testing::{DialogAnswer, DragOptions, Headless};
 use support::video::FakeVideo;
 use support::{
-    Peer, Pipe, System, admin_server, crowded_server, extension_server, join_by_address,
-    open_server, server, staffed_server, stoppable_server,
+    Peer, Pipe, System, admin_bot_server, admin_server, bot_server, crowded_server,
+    extension_server, join_by_address, open_server, server, staffed_server, stoppable_server,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -1721,7 +1721,7 @@ fn close_sheet(app: &mut Headless, depth: usize, root: &str) {
 /// server marks it 机器人 after the people of its channel and on its
 /// messages. 停用 and 启用 follow, and 移除扩展 once confirmed. As a member
 /// of another server: the members page lists an extension apart from the
-/// members, and its page shows its permissions to read, with no buttons.
+/// members, and it opens the bot's card, with nothing to manage.
 fn extensions(app: &mut Headless, os: Os) {
     let west = admin_server();
     let key = Invite::parse(&west).unwrap().key;
@@ -1869,18 +1869,17 @@ fn extensions(app: &mut Headless, os: Os) {
         a.count("role:button[林舟（你）]") == 1
     });
     server_menu(app, "成员");
-    let echo = "role:button[Echo，机器人，待批准 · 离线]";
+    let echo = "role:button[Echo，机器人，离线]";
     until(app, "Echo apart from the members", |a| {
         a.count(echo) == 1 && a.count("label:林舟（你），在线") == 1
     });
     app.tap(echo);
-    until(app, "Echo's permissions to read", |a| {
-        named(a, "出现在频道").is_some_and(|n| n.disabled)
-            && named(a, "读取提到它的消息").is_some_and(|n| n.disabled)
+    until(app, "Echo's card", |a| {
+        a.count("role:header[Echo，机器人，离线]") == 1
     });
     assert!(
-        named(app, "批准").is_none() && named(app, "移除扩展").is_none(),
-        "{os:?}: a member has no buttons"
+        named(app, "管理扩展").is_none() && named(app, "出现在频道").is_none(),
+        "{os:?}: a member reads the card, with nothing to manage"
     );
     close_sheet(app, 1, echo);
 }
@@ -2678,6 +2677,12 @@ fn every_flow(os: Os) {
     covered.push(flows::MIC_TEST);
     identity_file(os);
     covered.push(flows::IDENTITY_FILE);
+    mention_list(os);
+    covered.push(flows::MENTION_LIST);
+    command_list(os);
+    covered.push(flows::COMMAND_LIST);
+    bot_card(os);
+    covered.push(flows::BOT_CARD);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -2695,6 +2700,290 @@ fn every_flow(os: Os) {
         .collect();
     all.sort_unstable();
     assert_eq!(covered, all, "{os:?} runs every flow");
+}
+
+/// The heads and the rows of the mention list, in its order.
+fn mentions(app: &Headless) -> Vec<String> {
+    listed(app, "id:mentions")
+}
+
+/// The heads and the rows of the list `list`, in its order.
+fn listed(app: &Headless, list: &str) -> Vec<String> {
+    let root = app.screen().accessibility(Some(list)).ok().flatten();
+    let mut stack: Vec<_> = root.into_iter().collect();
+    let mut out = Vec::new();
+    while let Some(n) = stack.pop() {
+        let item = matches!(
+            n.role,
+            Some(AccessibilityRole::Header | AccessibilityRole::Button)
+        );
+        if item {
+            out.push(n.name.clone());
+        }
+        stack.extend(n.children.into_iter().rev());
+    }
+    out
+}
+
+/// `@` in the chat's field lists who is online over the composer: the
+/// people in this channel, then the others, then the bots. Typing
+/// filters it, by pinyin too; a tap writes the mention, and the message
+/// mentions the one picked.
+fn mention_list(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let dice = howl_server::Keypair::generate();
+    let scopes = howl_client::Scopes::PRESENCE | howl_client::Scopes::CHAT_WRITE;
+    let (link, key) = bot_server("杭州", vec![(*dice.public(), "Dice", scopes)]);
+    let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
+    let _chen = Peer::join(&dir.join("chen"), &link, "老陈", 1, false);
+    let addr = Invite::parse(&link).unwrap().addr.parse().unwrap();
+    let _dice = Extension::open(addr, key, dice, None, "Dice", scopes);
+    let mut app = start(os, &dir.join("me"));
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    let field = |a: &Headless| {
+        let text = a.screen().input_text("id:message").unwrap();
+        text.unwrap_or_default().to_owned()
+    };
+
+    app.type_text("id:message", "@").unwrap();
+    until(&mut app, "everyone in the list", |a| {
+        mentions(a)
+            == [
+                "这个频道",
+                "阿岚",
+                "其他在线",
+                "老陈",
+                "机器人",
+                "Dice，机器人",
+            ]
+    });
+    app.type_text("id:message", "a").unwrap();
+    until(&mut app, "阿岚 by pinyin", |a| {
+        mentions(a) == ["这个频道", "阿岚"]
+    });
+    app.tap("id:mentions >> role:button[阿岚]");
+    until(&mut app, "the mention written", |a| field(a) == "@阿岚 ");
+    assert_eq!(app.count("id:mentions"), 0, "{os:?}: the list goes");
+    app.type_text("id:message", "八点见").unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "阿岚 mentioned", |_| {
+        lan.mentioned().iter().any(|t| t == "@阿岚 八点见")
+    });
+
+    app.type_text("id:message", "@D").unwrap();
+    until(&mut app, "Dice alone", |a| {
+        mentions(a) == ["机器人", "Dice，机器人"]
+    });
+    app.tap("id:mentions >> role:button[Dice，机器人]");
+    until(&mut app, "the bot's mention", |a| field(a) == "@Dice ");
+}
+
+/// `/` at the start of the chat's field lists the commands of the bots
+/// that hear them, each with its bot. A tap writes the command, and the
+/// message goes to the bot picked, though another declares the name too.
+/// The command shows as a chip, and a long press on it says whose it is.
+fn command_list(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (dice, toss) = (
+        howl_server::Keypair::generate(),
+        howl_server::Keypair::generate(),
+    );
+    let scopes = howl_client::Scopes::PRESENCE
+        | howl_client::Scopes::CHAT_COMMANDS
+        | howl_client::Scopes::CHAT_WRITE;
+    let (link, key) = bot_server(
+        "杭州",
+        vec![
+            (*dice.public(), "Dice", scopes),
+            (*toss.public(), "Toss", scopes),
+        ],
+    );
+    let addr = Invite::parse(&link).unwrap().addr.parse().unwrap();
+    let wants = || Wants {
+        api: 1,
+        version: "1.0".into(),
+        scopes,
+        about: String::new(),
+        commands: vec![howl_client::Command {
+            name: "roll".into(),
+            args: "[NdM]".into(),
+            about: "掷骰子".into(),
+        }],
+    };
+    let dice = Extension::open_with(addr, key, dice, None, "Dice", wants());
+    let toss = Extension::open_with(addr, key, toss, None, "Toss", wants());
+    let mut app = start(os, &dir.join("me"));
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    let field = |a: &Headless| {
+        let text = a.screen().input_text("id:message").unwrap();
+        text.unwrap_or_default().to_owned()
+    };
+    let roll = |a: &mut Headless, bot: usize, args: &str| {
+        a.type_text("id:message", "/ro").unwrap();
+        until(a, "each bot's /roll", |a| {
+            listed(a, "id:commands") == ["/roll [NdM]，掷骰子，Dice", "/roll [NdM]，掷骰子，Toss"]
+        });
+        a.tap(&format!("id:command-row >> nth={bot}"));
+        until(a, "the command written", |a| field(a) == "/roll ");
+        assert_eq!(a.count("id:commands"), 0, "{os:?}: the list goes");
+        a.type_text("id:message", args).unwrap();
+        a.submit("id:message").unwrap();
+    };
+
+    roll(&mut app, 1, "2d20");
+    let heard = Some(("roll".to_owned(), "/roll 2d20".to_owned()));
+    assert_eq!(toss.command(), heard, "{os:?}: the bot picked hears it");
+    until(&mut app, "the command's chip", |a| {
+        let chip = a.screen().span_style("id:command");
+        chip.is_ok_and(|c| c.background.is_some())
+    });
+    // The chip's padding is characters of its span, so no exact text
+    // names it.
+    app.long_press(r"text:/\/roll/").unwrap();
+    until(&mut app, "whose the command is", |a| {
+        a.screen().shows("Toss的命令")
+    });
+
+    // A name two bots declare, typed whole, waits for a pick: send sends
+    // nothing, and the list stays.
+    app.type_text("id:message", "/roll 3d6").unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "the pick waits", |a| {
+        field(a) == "/roll 3d6" && listed(a, "id:commands").len() == 2
+    });
+    app.tap("id:command-row >> nth=0");
+    until(&mut app, "the pick kept the args", |a| {
+        field(a) == "/roll 3d6"
+    });
+    app.submit("id:message").unwrap();
+    // What Dice hears first is the one sent to it: the first went to
+    // Toss alone.
+    let heard = Some(("roll".to_owned(), "/roll 3d6".to_owned()));
+    assert_eq!(dice.command(), heard, "{os:?}: the pick decides");
+    roll(&mut app, 0, "1d6");
+    let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
+    assert_eq!(dice.command(), heard, "{os:?}: Dice heard its own");
+}
+
+/// The dice bot, which says what it does and has `/roll`, on the server
+/// at `addr`, whose operator granted it `dice_scopes`.
+fn open_dice(addr: &str, key: howl_client::ServerKey, me: howl_server::Keypair) -> Extension {
+    let wants = howl_client::harness::Wants {
+        api: 1,
+        version: "1.0".into(),
+        scopes: dice_scopes(),
+        about: "掷骰子，结果发在频道里".into(),
+        commands: vec![howl_client::Command {
+            name: "roll".into(),
+            args: "[NdM]".into(),
+            about: "掷骰子，默认 1d6".into(),
+        }],
+    };
+    Extension::open_with(addr.parse().unwrap(), key, me, None, "Dice", wants)
+}
+
+/// What the dice bot asks for and the operator grants it.
+fn dice_scopes() -> howl_client::Scopes {
+    use howl_client::Scopes;
+    Scopes::PRESENCE | Scopes::CHAT_COMMANDS | Scopes::CHAT_WRITE
+}
+
+/// The card of the dice bot, by its header.
+const DICE_CARD: &str = "role:header[Dice，机器人，在线]";
+
+/// A tap on a bot opens its card, never the volume: what it does, its
+/// command, what it may do. The command opens the chat with `/roll ` in
+/// the field, the caret after it, and sends nothing. The room page gives
+/// a bot no card; a bot's face in the chat opens its card too. Only an
+/// admin has 管理扩展, which opens the extension's page.
+fn bot_card(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let key = howl_server::Keypair::generate();
+    let (link, server) = bot_server("杭州", vec![(*key.public(), "Dice", dice_scopes())]);
+    let addr = Invite::parse(&link).unwrap().addr;
+    let dice = open_dice(&addr, server, key);
+    let mut app = start(os, &dir.join("me"));
+    welcome(&mut app, &link);
+
+    let row = "role:button[Dice，机器人]";
+    until(&mut app, "Dice in the tree", |a| a.count(row) == 1);
+    app.tap(row);
+    let roll = "role:button[填入 /roll [NdM]，掷骰子，默认 1d6]";
+    until(&mut app, "the card", |a| {
+        a.count(DICE_CARD) == 1
+            && a.screen().shows("掷骰子，结果发在频道里")
+            && a.count(roll) == 1
+            && a.screen().shows("接收发给它的命令")
+            && a.screen().shows("发消息")
+    });
+    assert_eq!(app.count("id:volume"), 0, "{os:?}: no volume for a bot");
+    assert!(
+        named(&app, "管理扩展").is_none(),
+        "{os:?}: a member does not manage it"
+    );
+
+    app.tap(roll);
+    app.wait_for_within("id:page-chat", WAIT).unwrap();
+    let field = |a: &Headless| {
+        let text = a.screen().input_text("id:message").unwrap();
+        text.unwrap_or_default().to_owned()
+    };
+    until(&mut app, "the command in the field", |a| {
+        field(a) == "/roll " && a.count(DICE_CARD) == 0
+    });
+    // The field has the focus with the caret at its end: keys go after
+    // the command. The first command the bot hears is this one, so the
+    // card sent nothing.
+    app.press_keys(&["2", "d", "6"]).unwrap();
+    until(&mut app, "the arguments typed", |a| field(a) == "/roll 2d6");
+    app.submit("id:message").unwrap();
+    assert_eq!(
+        dice.command(),
+        Some(("roll".to_owned(), "/roll 2d6".to_owned())),
+        "{os:?}"
+    );
+
+    app.back().unwrap();
+    app.wait_gone("id:page-chat");
+    until(&mut app, "the room page with this user alone", |a| {
+        a.count("id:card") == 1
+    });
+
+    dice.say(support::id_of(0), "掷出 6 点");
+    open_chat(&mut app);
+    until(&mut app, "Dice's message", |a| {
+        a.screen().shows("掷出 6 点")
+    });
+    app.tap("id:author-bot");
+    until(&mut app, "the card from the chat", |a| {
+        a.count(DICE_CARD) == 1
+    });
+    app.back().unwrap();
+    app.wait_gone(DICE_CARD);
+
+    let key = howl_server::Keypair::generate();
+    let (link, server) = admin_bot_server((*key.public(), "Dice", dice_scopes()));
+    let addr = Invite::parse(&link).unwrap().addr;
+    let _admins = open_dice(&addr, server, key);
+    to_channels(&mut app);
+    add_server(&mut app, &link);
+    until(&mut app, "Dice on the admin's server", |a| {
+        a.count(row) == 1
+    });
+    app.tap(row);
+    until(&mut app, "the admin's card", |a| {
+        a.count(DICE_CARD) == 1 && named(a, "管理扩展").is_some()
+    });
+    app.tap("role:button[管理扩展]");
+    until(&mut app, "the extension's page", |a| {
+        a.count("id:extension-fingerprint") == 1
+    });
+    close_sheet(&mut app, 1, DICE_CARD);
 }
 
 /// A phone that cannot show a share marks the sharer with 直播, which is

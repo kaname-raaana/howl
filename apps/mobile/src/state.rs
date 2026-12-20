@@ -54,6 +54,8 @@ pub fn configure(config: Config) {
 pub enum Sheet {
     Join,
     Volume(ServerKey, UserId),
+    /// A bot's card, on the server shown.
+    Bot(ServerKey, UserId),
     ServerSettings(ServerKey),
     /// Every member, offline ones too, for a member who is no admin.
     Members(ServerKey),
@@ -291,6 +293,9 @@ pub struct State {
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
     /// The last invite link the clipboard took, while the phone says so.
     pub copied: Signal<Option<Copied>>,
+    /// Whose the command the user held in a message is, and which hold,
+    /// so only the newest one's while ends it.
+    pub whose: Signal<Option<(String, u64)>>,
     /// A link opened outside the app, until the card that adds a server
     /// takes it into its field.
     pub opened: Signal<Option<String>>,
@@ -369,6 +374,21 @@ impl Shell for State {
 }
 
 impl State {
+    /// Says for a while whose a command in a message is, as
+    /// `strings::command_of` puts it; a later hold keeps it up for its own
+    /// while.
+    pub fn show_whose(self, whose: String) {
+        static HOLDS: AtomicU64 = AtomicU64::new(0);
+        let hold = HOLDS.fetch_add(1, Ordering::Relaxed);
+        self.whose.set(Some((whose, hold)));
+        outlive(async move {
+            timer(Duration::from_millis(DURATION_NOTICE as u64)).await;
+            if self.whose.get_untracked().is_some_and(|(_, h)| h == hold) {
+                self.whose.set(None);
+            }
+        });
+    }
+
     #[cfg(test)]
     fn new() -> State {
         State::with_dir(PathBuf::new())
@@ -386,6 +406,7 @@ impl State {
             corner: signal(Corner::default()),
             watch_asked: signal(None),
             copied: signal(None),
+            whose: signal(None),
             opened: signal(None),
             stats: signal(false),
             updater: Updater::new(dir),
@@ -447,6 +468,30 @@ impl State {
     /// Opens `setting`'s page over 我.
     pub fn open_setting(&self, setting: Setting) {
         self.reroute(|r| r.with_setting(setting));
+    }
+
+    /// Opens the card of the bot `id` on `server`, the server shown.
+    pub fn open_bot(&self, server: ServerKey, id: UserId) {
+        self.sheet.set(Some(Sheet::Bot(server, id)));
+    }
+
+    /// A command on the card of `bot` on `server`, the server shown: the
+    /// chat this user writes to there opens over its room page, with
+    /// `/name ` in its field and the caret after it. Nothing is sent.
+    pub fn fill_command(&self, server: ServerKey, bot: UserId, name: &str) {
+        let shown = untracked(|| self.live.server()).filter(|s| s.key == server);
+        let Some(place) = shown.as_ref().and_then(Place::of) else {
+            return;
+        };
+        let page = RoomPage {
+            server,
+            channel: place.channel,
+        };
+        self.live.fill_command(place, bot, name);
+        batch(|| {
+            self.sheet.set(None);
+            self.reroute(|_| Route::Room(page, Some(Over::Chat)));
+        });
     }
 
     /// Opens the chat page over the room page.
@@ -895,6 +940,8 @@ fn settle(state: State) {
     let empty = state.live.servers.with(Vec::is_empty);
     let shown = state.live.server();
     let kept = state.live.kept_open();
+    // A bot out of the room leaves its card when it leaves the list alone.
+    state.live.extensions.with(|_| ());
     let watching = state.watch_shown().is_some();
     let in_view = state.live.watch().is_some();
     let sharing = state.live.sharing().is_some();
@@ -959,6 +1006,11 @@ fn settle(state: State) {
             Some(Sheet::Volume(server, user)) => {
                 shown.as_ref().is_none_or(|s| s.key != server)
                     || state.member_on(server, user).is_none()
+            }
+            // Gone from the room and from the extension list.
+            Some(Sheet::Bot(server, id)) => {
+                shown.as_ref().is_none_or(|s| s.key != server)
+                    || state.live.bot_card(server, id).is_none()
             }
             Some(Sheet::ServerSettings(server)) => {
                 shown.as_ref().is_none_or(|s| s.key != server) || !kept.server_settings

@@ -5,7 +5,7 @@ A plugin is a program in any language.
 It reads one JSON object per line on stdin and writes one JSON object per line on stdout.
 Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`.
 
-`examples/dice` is a complete plugin: it answers each message that mentions it with a roll of a die.
+`examples/dice` is a complete plugin: it answers `/roll 2d20` with the rolls and their sum, and each message that mentions it with a roll of a die.
 
 ## Run a plugin
 
@@ -32,6 +32,7 @@ The default state directory sits inside the plugin directory, which the plugin c
 
 `howl-bot dev <plugin dir>` runs the plugin on a server of its own, in memory on loopback, with every scope of the manifest granted.
 Each line you type is a chat message of a member named `dev`, and `@<name>` in it mentions the bot.
+A line that starts with `/` and a command's name invokes that command.
 Other users' messages print as `name: text`.
 
 `--trace` logs each line to the plugin as `-> <line>` and each line from it as `<- <line>`, on stderr.
@@ -40,8 +41,10 @@ It works with `run` and `dev`.
 ## plugin.json
 
 ```json
-{"api": 1, "name": "骰子", "version": "0.1.0", "run": ["python3", "dice.py"],
- "scopes": ["presence", "chat.mentions", "chat.write"], "gates": []}
+{"api": 1, "name": "骰子", "version": "0.2.0", "run": ["python3", "dice.py"],
+ "about": "掷骰子，结果发在频道里",
+ "commands": [{"name": "roll", "args": "[NdM]", "about": "掷骰子，默认 1d6"}],
+ "scopes": ["presence", "chat.mentions", "chat.commands", "chat.write"], "gates": []}
 ```
 
 - `api`: the plugin API version. This runner supports 1 and refuses to start any other.
@@ -51,6 +54,15 @@ It works with `run` and `dev`.
 - `version`: the plugin's own version, as admins see it.
 - `run`: the program and its arguments. The runner starts it in the plugin directory.
   On Windows, `python3` is often only the Microsoft Store shortcut, which prints "Python was not found" and exits. The runner then restarts the plugin again and again, and the bot never answers. Install Python from the Microsoft Store, or set `run` to `["py", "dice.py"]` for the python.org installer.
+- `about`: optional. What the bot does, at most 60 characters, on one line. Members see it.
+- `commands`: optional. At most 16 commands that members type as `/name`, such as `/roll 2d20`.
+  - `name`: 1 to 24 of `a-z`, `0-9`, `_` and `-`. Each command of the bot has its own.
+  - `args`: optional. What the arguments look like, at most 32 characters, on one line.
+  - `about`: optional. What the command does, at most 30 characters, on one line.
+
+  `about` and every command's `name`, `args` and `about` take at most 3072 bytes of UTF-8 in all.
+  The runner refuses to start when one of these limits is broken, and names the field.
+  `about` and `commands` change without an admin's approval. Only a new name waits for one.
 - `scopes`: what the plugin asks the server for. Admins grant some or all of them.
 - `gates`: must be empty in api 1.
 
@@ -62,6 +74,7 @@ It works with `run` and `dev`.
 | `chat.mentions` | hear each chat message that mentions it |
 | `chat.read` | hear every chat message in every channel |
 | `chat.write` | `say` in any channel |
+| `chat.commands` | hear each chat message that invokes one of its commands |
 
 Without a scope the bot still gets `hello`, `joined`, `left`, `moved`, `renamed` and `server`.
 An action without its scope gets `denied` with `why` `no_scope`.
@@ -89,6 +102,15 @@ It holds the whole state: drop what you kept before it.
 
 ```json
 {"t":"chat","channel":1,"seq":1766000000123,"at":1766000000123,"from":{"id":"41ab…","name":"阿青","bot":false},"text":"@骰子 来一个","mentions":[{"user":"9f2c…","start":0,"end":7}],"mentions_me":true}
+```
+
+`command`: a message that invokes one of the bot's commands, with `chat.commands`.
+It comes in place of `chat`, once, even when the bot also has `chat.read`.
+`args` is the text after `/name`, without white space at either end.
+Everyone in the channel sees the message.
+
+```json
+{"t":"command","channel":1,"seq":1766000000125,"at":1766000000125,"from":{"id":"41ab…","name":"阿青","bot":false},"name":"roll","args":"2d20"}
 ```
 
 The online list and the server:

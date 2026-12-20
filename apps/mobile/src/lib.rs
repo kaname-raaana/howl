@@ -5,6 +5,7 @@ mod admin;
 #[cfg(target_os = "android")]
 mod android;
 mod app;
+mod bot;
 mod call;
 mod channel;
 mod chat;

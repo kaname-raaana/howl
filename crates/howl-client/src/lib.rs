@@ -23,6 +23,9 @@ mod view;
 pub use audio::Voice;
 #[cfg(feature = "cli")]
 pub use audio::VoiceControl;
+// How a message's text names people, so a front end's mention list
+// writes the text the core reads back as the one it picked.
+pub use chat::{Person, hears_commands, mention_text, mentions};
 pub use client::{Chime, Client, IDENTITY_FILE, Media};
 pub use howl_audio::trigger;
 pub use howl_audio::{CallNotice, Choice, set_call_notice};

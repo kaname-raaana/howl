@@ -26,7 +26,7 @@ use crate::core::{
     Volume, address_answer, invite_to_copy, now_ms,
 };
 use crate::cues::{self, Heard};
-use crate::drafts::{self, Drafts, Place};
+use crate::drafts::{self, Drafts, Fill, Place};
 use crate::extensions::{
     self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet, Scopes,
 };
@@ -298,6 +298,9 @@ pub struct Live {
     pub extensions: Signal<HashMap<ServerKey, Vec<ExtensionInfo>>>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
+    /// A command a bot's card wrote into a draft, until its composer
+    /// takes the focus and the caret.
+    pub fill: Signal<Option<Fill>>,
     /// Now in ms since the Unix epoch: as each change lands, and a few
     /// times a second while [`Shell::shows_time`]. Else it stands still,
     /// so a deadline counts from `now_ms`, not from it.
@@ -370,6 +373,7 @@ impl Default for Live {
             invites: signal(HashMap::new()),
             extensions: signal(HashMap::new()),
             extension_link: signal(None),
+            fill: signal(None),
             now: signal(now_ms()),
             loaded: signal(false),
             decodes: signal(false),
@@ -763,6 +767,15 @@ impl Live {
     /// it shows.
     pub fn chat_problem_line(&self) -> Option<String> {
         active_notice(self.now, self.chat_problem).map(ChatProblem::line)
+    }
+
+    /// The runs of message `m` in the chat of `server`, as
+    /// `scene::text_runs` cuts them by the bots the server lists.
+    pub fn text_runs(&self, server: Option<ServerKey>, m: &Message) -> Vec<scene::TextRun> {
+        self.extensions.with(|all| {
+            let bots = server.and_then(|s| all.get(&s));
+            scene::text_runs(m, bots.map_or(&[], Vec::as_slice))
+        })
     }
 
     /// The line under the chat's field at `at`: why the last message or
@@ -1636,6 +1649,8 @@ mod tests {
                 by: None,
                 at: 0,
                 new_name: None,
+                about: String::new(),
+                commands: Vec::new(),
             };
             let told = |extensions| Update::Extensions {
                 server: A,
