@@ -13,7 +13,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use howl_client::harness::Extension;
+use howl_client::harness::{Extension, Wants};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, Choice, Client, Cue, DeviceName, Media, ShareKind,
     host_of,
@@ -2680,6 +2680,8 @@ fn every_flow(os: Os) {
     covered.push(flows::IDENTITY_FILE);
     mention_list(os);
     covered.push(flows::MENTION_LIST);
+    command_list(os);
+    covered.push(flows::COMMAND_LIST);
     covered.sort_unstable();
     // The phone has no windows, no tray and no login item. Once it
     // drives one of these, this fails until the exception goes.
@@ -2701,11 +2703,12 @@ fn every_flow(os: Os) {
 
 /// The heads and the rows of the mention list, in its order.
 fn mentions(app: &Headless) -> Vec<String> {
-    let root = app
-        .screen()
-        .accessibility(Some("id:mentions"))
-        .ok()
-        .flatten();
+    listed(app, "id:mentions")
+}
+
+/// The heads and the rows of the list `list`, in its order.
+fn listed(app: &Headless, list: &str) -> Vec<String> {
+    let root = app.screen().accessibility(Some(list)).ok().flatten();
     let mut stack: Vec<_> = root.into_iter().collect();
     let mut out = Vec::new();
     while let Some(n) = stack.pop() {
@@ -2730,7 +2733,7 @@ fn mention_list(os: Os) {
     let dir = dirs.path();
     let dice = howl_server::Keypair::generate();
     let scopes = howl_client::Scopes::PRESENCE | howl_client::Scopes::CHAT_WRITE;
-    let (link, key) = bot_server("杭州", (*dice.public(), "Dice", scopes));
+    let (link, key) = bot_server("杭州", vec![(*dice.public(), "Dice", scopes)]);
     let lan = Peer::join(&dir.join("lan"), &link, "阿岚", 0, false);
     let _chen = Peer::join(&dir.join("chen"), &link, "老陈", 1, false);
     let addr = Invite::parse(&link).unwrap().addr.parse().unwrap();
@@ -2774,6 +2777,81 @@ fn mention_list(os: Os) {
     });
     app.tap("id:mentions >> role:button[Dice，机器人]");
     until(&mut app, "the bot's mention", |a| field(a) == "@Dice ");
+}
+
+/// `/` at the start of the chat's field lists the commands of the bots
+/// that hear them, each with its bot. A tap writes the command, and the
+/// message goes to the bot picked, though another declares the name too.
+/// The command shows as a chip, and a long press on it says whose it is.
+fn command_list(os: Os) {
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path();
+    let (dice, toss) = (
+        howl_server::Keypair::generate(),
+        howl_server::Keypair::generate(),
+    );
+    let scopes = howl_client::Scopes::PRESENCE
+        | howl_client::Scopes::CHAT_COMMANDS
+        | howl_client::Scopes::CHAT_WRITE;
+    let (link, key) = bot_server(
+        "杭州",
+        vec![
+            (*dice.public(), "Dice", scopes),
+            (*toss.public(), "Toss", scopes),
+        ],
+    );
+    let addr = Invite::parse(&link).unwrap().addr.parse().unwrap();
+    let wants = || Wants {
+        api: 1,
+        version: "1.0".into(),
+        scopes,
+        about: String::new(),
+        commands: vec![howl_client::Command {
+            name: "roll".into(),
+            args: "[NdM]".into(),
+            about: "掷骰子".into(),
+        }],
+    };
+    let dice = Extension::open_with(addr, key, dice, None, "Dice", wants());
+    let toss = Extension::open_with(addr, key, toss, None, "Toss", wants());
+    let mut app = start(os, &dir.join("me"));
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    let field = |a: &Headless| {
+        let text = a.screen().input_text("id:message").unwrap();
+        text.unwrap_or_default().to_owned()
+    };
+    let roll = |a: &mut Headless, bot: usize, args: &str| {
+        a.type_text("id:message", "/ro").unwrap();
+        until(a, "each bot's /roll", |a| {
+            listed(a, "id:commands") == ["/roll [NdM]，掷骰子，Dice", "/roll [NdM]，掷骰子，Toss"]
+        });
+        a.tap(&format!("id:command-row >> nth={bot}"));
+        until(a, "the command written", |a| field(a) == "/roll ");
+        assert_eq!(a.count("id:commands"), 0, "{os:?}: the list goes");
+        a.type_text("id:message", args).unwrap();
+        a.submit("id:message").unwrap();
+    };
+
+    roll(&mut app, 1, "2d20");
+    let heard = Some(("roll".to_owned(), "/roll 2d20".to_owned()));
+    assert_eq!(toss.command(), heard, "{os:?}: the bot picked hears it");
+    until(&mut app, "the command's chip", |a| {
+        let chip = a.screen().span_style("id:command");
+        chip.is_ok_and(|c| c.background.is_some())
+    });
+    // The chip's padding is characters of its span, so no exact text
+    // names it.
+    app.long_press(r"text:/\/roll/").unwrap();
+    until(&mut app, "whose the command is", |a| {
+        a.screen().shows("Toss的命令")
+    });
+
+    // What Dice hears first is the one sent to it: the first went to
+    // Toss alone.
+    roll(&mut app, 0, "1d6");
+    let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
+    assert_eq!(dice.command(), heard, "{os:?}: Dice heard only its own");
 }
 
 /// A phone that cannot show a share marks the sharer with 直播, which is
