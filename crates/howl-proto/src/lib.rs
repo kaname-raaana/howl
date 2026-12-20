@@ -49,9 +49,9 @@ pub use msg::{
     RENAME_BURST, RENAME_WINDOW, SHARE_GRACE, STATUS_BURST, STATUS_WINDOW, SayId, Scopes,
     ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token,
     UNREAD_MENTIONS, UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_WINDOW,
-    WELCOME_PARTS, Wants, bound_commands, check_commands, invoked, now_ms, relay_bitrates,
-    share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions, valid_name, valid_say,
-    valid_say_at,
+    WELCOME_PARTS, Wants, bound_commands, check_commands, command_char, invoked, now_ms,
+    relay_bitrates, share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions,
+    valid_name, valid_say, valid_say_at,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

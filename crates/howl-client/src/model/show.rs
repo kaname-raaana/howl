@@ -229,6 +229,7 @@ impl Model {
                 file: l.file.as_ref().map(|f| self.file(e, f)),
                 delivery: l.delivery,
                 bot: l.bot,
+                command: l.command.clone(),
                 live: l.live,
             })
             .collect();

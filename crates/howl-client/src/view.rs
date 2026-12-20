@@ -15,7 +15,7 @@ pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
     ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
     RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Token, UserId, Version, Via,
-    VoiceQuality, relay_bitrates,
+    VoiceQuality, command_char, invoked, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -1470,6 +1470,9 @@ pub struct Message {
     pub delivery: Delivery,
     /// An extension's program said it, as the server marked it then.
     pub bot: bool,
+    /// The bot command it invokes, as the server kept it: its text starts
+    /// with `/` and the command's name.
+    pub command: Option<Invoke>,
     /// News to this run: it came as the server got it, or in a history that
     /// caught up after the link dropped; not in the first history of a
     /// channel, a page, or from local storage.

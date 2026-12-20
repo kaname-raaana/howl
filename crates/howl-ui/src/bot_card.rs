@@ -3,14 +3,15 @@
 //! do, and who added it. It shows what the server lists to every member;
 //! an online admin goes on from it to the extension's sheet.
 
-use howl_client::{Color, ExtensionInfo, MemberInfo, Scopes, Server, ServerKey, UserId};
-use nsh_core::prelude::{ElementRef, effect, next_frame};
+use howl_client::{Color, ExtensionInfo, Invoke, MemberInfo, Scopes, Server, ServerKey, UserId};
+use nsh_core::prelude::{effect, next_frame};
 
 use crate::drafts::{Fill, Place};
 use crate::extensions::SCOPES;
 use crate::images::{self, Face};
 use crate::language::Word;
 use crate::live::{Live, core};
+use crate::picker::Field;
 use crate::scene::{self, Dot, Phase};
 use crate::strings;
 use crate::task::owned;
@@ -142,19 +143,6 @@ pub fn bot_card(
     })
 }
 
-/// The draft `text` with `/name ` at its start, in place of the command
-/// it starts with, and the caret after it in UTF-16 units: what the user
-/// wrote after a command stays as its arguments.
-fn filled(text: &str, name: &str) -> (String, usize) {
-    let rest = match text.strip_prefix('/') {
-        Some(after) => after.trim_start_matches(|c: char| !c.is_whitespace()),
-        None => text,
-    };
-    let head = format!("/{name} ");
-    let caret = head.encode_utf16().count();
-    (format!("{head}{}", rest.trim_start()), caret)
-}
-
 impl Live {
     /// The card of the bot `id` on `server`, as the app shows that server.
     pub fn bot_card(&self, server: ServerKey, id: UserId) -> Option<BotCard> {
@@ -182,14 +170,17 @@ impl Live {
     }
 
     /// A command row of the card of `bot`: the draft of `at` starts with
-    /// `/name `, and its composer takes the focus with the caret after it
+    /// `/name ` and holds the pick of `bot`, as a pick in the `/` list
+    /// does, and its composer takes the focus with the caret after it
     /// once it shows. Nothing goes until the user sends it.
-    pub fn fill_command(self, at: Place, _bot: UserId, name: &str) {
-        // The draft is plain text: the core finds the one bot that has
-        // the command as it sends.
-        let text = self.drafts.with_untracked(|d| d.get(&at).to_owned());
-        let (text, caret) = filled(&text, name);
-        self.drafts.update(|d| d.write(at.clone(), &text));
+    pub fn fill_command(self, at: Place, bot: UserId, name: &str) {
+        let invoke = Invoke {
+            bot,
+            name: name.to_owned(),
+        };
+        let mut caret = 0;
+        self.drafts
+            .update(|d| caret = d.command(at.clone(), invoke));
         self.fill.set(Some(Fill { at, caret }));
     }
 }
@@ -197,7 +188,7 @@ impl Live {
 /// The composer's side of `Live::fill_command`: while `field`, the
 /// composer's field, shows the draft of `place`, it takes the fill meant
 /// for it, once.
-pub fn follow_fill(live: Live, field: ElementRef, place: impl Fn() -> Option<Place> + 'static) {
+pub fn follow_fill(live: Live, field: Field, place: impl Fn() -> Option<Place> + 'static) {
     effect(move || {
         let Some(fill) = live.fill.get() else {
             return;
@@ -211,11 +202,8 @@ pub fn follow_fill(live: Live, field: ElementRef, place: impl Fn() -> Option<Pla
         // taking it would run this again and end the wait.
         owned(async move {
             next_frame().await;
-            // A phone holds a value set while the input method composes.
-            field.commit_composition();
-            field.focus();
-            let caret = u32::try_from(fill.caret).unwrap_or(u32::MAX);
-            field.set_selection(caret, caret);
+            field.at.focus();
+            field.put_caret(fill.caret);
             live.fill.set(None);
         });
     });
@@ -389,18 +377,6 @@ mod tests {
         let bot_in_room = bot_card(&s, &[], &[], DICE).unwrap();
         assert_eq!(bot_in_room.name, "骰子");
         assert!(bot_in_room.online && bot_in_room.commands.is_empty());
-    }
-
-    /// A fill puts the command at the start of the draft in place of the
-    /// one it starts with, keeps what follows as arguments, and puts the
-    /// caret after the command.
-    #[test]
-    fn a_fill_writes_the_command_and_keeps_the_rest() {
-        assert_eq!(filled("", "roll"), ("/roll ".into(), 6));
-        assert_eq!(filled("/ro", "roll"), ("/roll ".into(), 6));
-        assert_eq!(filled("/flip 2d6", "roll"), ("/roll 2d6".into(), 6));
-        assert_eq!(filled("你好", "roll"), ("/roll 你好".into(), 6));
-        assert_eq!(filled("/", "roll"), ("/roll ".into(), 6));
     }
 
     /// The fill goes to the draft of the place given, and waits there for

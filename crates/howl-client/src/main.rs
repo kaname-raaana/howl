@@ -393,7 +393,7 @@ fn run(args: Args, video: DeviceVideo) -> Result<(), Box<dyn std::error::Error>>
                 }
                 Some(Command::Say(text)) => {
                     if let Some(channel) = *here.lock().unwrap() {
-                        print_unsent(client.say(server, channel, text));
+                        print_unsent(client.say(server, channel, text, None));
                     }
                 }
                 Some(Command::Attach(name, path)) => {
@@ -1138,6 +1138,7 @@ mod tests {
                     file: None,
                     delivery: Delivery::Sent,
                     bot: false,
+                    command: None,
                     live: true,
                 }],
             }),

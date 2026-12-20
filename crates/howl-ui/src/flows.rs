@@ -181,6 +181,11 @@ define_flows! {
     /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
     /// the loss, and the span's numbers.
     NETWORK = "network",
+    /// `/` at the start of the message field lists the commands of the
+    /// bots that hear them, filtered as the user types; a name two bots
+    /// declare is a row of each. A pick writes the command and sends the
+    /// message to that bot, and the command shows as a chip in the chat.
+    COMMAND_LIST = "command_list",
     /// A press on a bot, in the channel tree, the chat, the notifications
     /// or a member's extension list, opens its card: what it does, its
     /// commands, what it may do and who added it. A command opens the

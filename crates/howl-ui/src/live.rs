@@ -769,6 +769,15 @@ impl Live {
         active_notice(self.now, self.chat_problem).map(ChatProblem::line)
     }
 
+    /// The runs of message `m` in the chat of `server`, as
+    /// `scene::text_runs` cuts them by the bots the server lists.
+    pub fn text_runs(&self, server: Option<ServerKey>, m: &Message) -> Vec<scene::TextRun> {
+        self.extensions.with(|all| {
+            let bots = server.and_then(|s| all.get(&s));
+            scene::text_runs(m, bots.map_or(&[], Vec::as_slice))
+        })
+    }
+
     /// The line under the chat's field at `at`: why the last message or
     /// file went nowhere, while it shows, else why the draft cannot go.
     pub fn composer_line(&self, at: Option<&Place>) -> Option<String> {

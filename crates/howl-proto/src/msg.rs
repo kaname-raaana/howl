@@ -801,9 +801,10 @@ impl Command {
     }
 
     fn fault(&self) -> Option<CommandFault> {
-        let named = |c: char| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-');
         let line = |text: &str, max| text.is_empty() || valid_line(text, max);
-        if !(1..=MAX_COMMAND_NAME).contains(&self.name.len()) || !self.name.chars().all(named) {
+        if !(1..=MAX_COMMAND_NAME).contains(&self.name.len())
+            || !self.name.chars().all(command_char)
+        {
             Some(CommandFault::Name)
         } else if !line(&self.args, MAX_ARGS_CHARS) {
             Some(CommandFault::Args)
@@ -821,6 +822,11 @@ impl Command {
 pub struct Invoke {
     pub bot: UserId,
     pub name: String,
+}
+
+/// A character a command name may hold: a-z, 0-9, `_` and `-`.
+pub fn command_char(c: char) -> bool {
+    matches!(c, 'a'..='z' | '0'..='9' | '_' | '-')
 }
 
 /// The command name a chat text invokes, and its arguments: the text

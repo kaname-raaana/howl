@@ -8,6 +8,8 @@ mod bot_card;
 mod chat_follow;
 #[path = "chat/chat_move.rs"]
 mod chat_move;
+#[path = "chat/command_list.rs"]
+mod command_list;
 #[path = "chat/failed.rs"]
 mod failed;
 #[path = "chat/file.rs"]

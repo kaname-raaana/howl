@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use howl_audio::Choice;
 use howl_audio::trigger::{Access, Bindings, Busy, Listener, Report};
-use howl_proto::{Keypair, UserId, load_or_create_keypair, replace_keypair};
+use howl_proto::{Invoke, Keypair, UserId, load_or_create_keypair, replace_keypair};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout_at};
@@ -178,6 +178,7 @@ enum Request {
         server: ServerKey,
         channel: ChannelId,
         text: String,
+        picked: Option<Invoke>,
         kept: oneshot::Sender<Sent>,
     },
     Attach {
@@ -306,18 +307,21 @@ impl Client {
     /// whether that channel takes it when it reads the message, as
     /// `Model::say` tells, so it answers, once it has: `Ok` if it kept
     /// the message, to send or as failed, else why not. The text goes as
-    /// `chat_text` makes it. Never blocks.
+    /// `chat_text` makes it, and a bot command in it to `picked`, the bot
+    /// the user picked it from, as `chat::command` tells. Never blocks.
     pub fn say(
         &self,
         server: ServerKey,
         channel: ChannelId,
         text: String,
+        picked: Option<Invoke>,
     ) -> impl Future<Output = Sent> + Send + use<> {
         let (kept, answer) = oneshot::channel();
         let _ = self.actions.send(Request::Say {
             server,
             channel,
             text,
+            picked,
             kept,
         });
         async move { answer.await.unwrap_or(Err(NotSent::NotHere)) }
@@ -863,9 +867,10 @@ fn take(
             server,
             channel,
             text,
+            picked,
             kept,
         } => {
-            let _ = kept.send(model.say(server, channel, &text));
+            let _ = kept.send(model.say(server, channel, &text, picked));
         }
         Request::Resend { id, kept } => {
             let _ = kept.send(model.resend(id));

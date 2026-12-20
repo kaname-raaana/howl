@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use howl_proto::{
-    Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, MAX_CHAT_CHARS, MAX_FILE,
-    OutOfWindow, Picture, Purpose, ServerInfo, ServerMsg, Token, User, VoiceId, VoiceQuality,
-    VoiceState, now_ms, valid_name,
+    Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, Invoke, MAX_CHAT_CHARS,
+    MAX_FILE, OutOfWindow, Picture, Purpose, ServerInfo, ServerMsg, Token, User, VoiceId,
+    VoiceQuality, VoiceState, now_ms, valid_name,
 };
 use tokio::time::Instant;
 
@@ -182,6 +182,15 @@ pub enum Answer {
     Now(Sent),
     /// Once the job's picture or file is made, from `Model::made`.
     Later(u64),
+}
+
+/// What a message of this user's holds besides its text: a bot command
+/// goes only with text alone.
+enum Said {
+    /// The command the user picked from the list, if any.
+    Text(Option<Invoke>),
+    Picture(Picture),
+    File(ChatFile),
 }
 
 /// The avatar or icon an image message sets on its server.
@@ -1219,10 +1228,17 @@ impl Model {
     /// puts a message only where it holds this user, so there it goes
     /// only while this user is in `channel` and no move of theirs is on
     /// its way. With the link down it is kept as failed. The text goes as
-    /// `chat_text_within` makes it.
-    pub fn say(&mut self, key: ServerKey, channel: ChannelId, text: &str) -> Sent {
+    /// `chat_text_within` makes it. A bot command goes to `picked`, the bot
+    /// the user picked it from, as `chat::command` tells.
+    pub fn say(
+        &mut self,
+        key: ServerKey,
+        channel: ChannelId,
+        text: &str,
+        picked: Option<Invoke>,
+    ) -> Sent {
         let text = chat_text_within(text, MAX_CHAT_CHARS)?;
-        self.say_now(key, channel, text, None, None)
+        self.say_now(key, channel, text, Said::Text(picked))
     }
 
     /// Keeps what the user chose as a message of its own: a picture if
@@ -1272,24 +1288,17 @@ impl Model {
         }
     }
 
-    fn say_now(
-        &mut self,
-        key: ServerKey,
-        channel: ChannelId,
-        text: String,
-        image: Option<Picture>,
-        file: Option<ChatFile>,
-    ) -> Sent {
+    fn say_now(&mut self, key: ServerKey, channel: ChannelId, text: String, said: Said) -> Sent {
         self.here(key, channel)?;
         let e = entry(&mut self.servers, key).unwrap();
         let mentions = chat::mentions(&text, &e.people());
         // A command is a message of text alone.
-        let plain = image.is_none() && file.is_none();
-        let command = plain
-            .then(|| chat::command(&text, e.lists.bots()))
-            .flatten();
+        let (command, attached) = match said {
+            Said::Text(picked) => (chat::command(&text, picked, e.lists.bots()), (None, None)),
+            Said::Picture(picture) => (None, (Some(picture), None)),
+            Said::File(file) => (None, (None, Some(file))),
+        };
         let me = &e.room.as_ref().unwrap().me().user;
-        let attached = (image, file);
         let line = messages::own(&mut self.lines, me, text, mentions, attached, command);
         let outbox = e.conn.session_mut().map(|c| &mut c.outbox);
         e.messages.say(key, channel, line, outbox, &mut self.fx);
@@ -1369,7 +1378,7 @@ impl Model {
             ) => {
                 self.save(picture.full, Content::Bytes(full));
                 self.save(picture.thumb, Content::Bytes(thumb));
-                Some(self.say_now(server, channel, String::new(), Some(picture), None))
+                Some(self.say_now(server, channel, String::new(), Said::Picture(picture)))
             }
             (
                 Some(Job::Attach {
@@ -1383,7 +1392,7 @@ impl Model {
                 if file.is_ok() {
                     self.save(hash, content);
                 }
-                Some(file.and_then(|f| self.say_now(server, channel, String::new(), None, Some(f))))
+                Some(file.and_then(|f| self.say_now(server, channel, String::new(), Said::File(f))))
             }
             (Some(Job::Set(target)), Ok(Made::Avatar(hash, bytes))) => {
                 self.save(hash, Content::Bytes(bytes));

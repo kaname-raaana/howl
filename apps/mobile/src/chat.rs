@@ -14,7 +14,9 @@ use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
+use howl_ui::picker::{self, Field};
 use howl_ui::scene::{self, Follow, Head, clock, name_tail, spoken_message};
+use howl_ui::slash;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, field, weight};
 use nsh_core::LiveRegion;
@@ -429,19 +431,22 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                             .child(when(
                                 move || !text().is_empty(),
                                 move || {
-                                    said_text(move || row.with(|(_, m)| scene::text_runs(m)))
-                                        .text_size(px(l.body))
-                                        .line_height(px(l.body_line))
-                                        .text_color(move || colors().text_body)
-                                        .opacity(move || {
-                                            if delivery() == Delivery::Sending {
-                                                l.sending_opacity
-                                            } else {
-                                                1.0
-                                            }
-                                        })
-                                        .flex_shrink(1.0)
-                                        .selectable(true)
+                                    said_text(state, move || {
+                                        let server = state.chat_server().map(|s| s.key);
+                                        row.with(|(_, m)| state.live.text_runs(server, m))
+                                    })
+                                    .text_size(px(l.body))
+                                    .line_height(px(l.body_line))
+                                    .text_color(move || colors().text_body)
+                                    .opacity(move || {
+                                        if delivery() == Delivery::Sending {
+                                            l.sending_opacity
+                                        } else {
+                                            1.0
+                                        }
+                                    })
+                                    .flex_shrink(1.0)
+                                    .selectable(true)
                                 },
                             ))
                             .child(when(
@@ -477,14 +482,16 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         )
 }
 
-/// A message's text, each mention bold on its own fill and each link
-/// underlined, as `scene::text_runs` cuts it.
-fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
+/// A message's text, each mention and bot command bold on its own fill
+/// and each link underlined, as `scene::text_runs` cuts it. A long press
+/// on a command says whose it is.
+fn said_text(state: State, runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
     howl_ui::widgets::text_spans(
         runs,
         weight(PHONE.semibold),
         PHONE.radius_tag,
         PHONE.mention_x,
+        move |span, whose| span.on_long_press(move || state.show_whose(whose.clone())),
     )
 }
 
@@ -551,13 +558,17 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
 /// The message field with its send key at its end, then the picture key
 /// and the file key, in the page's flow above the keyboard; the
 /// keyboard's send key sends too. Why a chosen image or file was of no
-/// use floats above them, so nothing moves, as does the list of whom a
-/// mention may name while the user writes one.
+/// use floats above them, so nothing moves, as do the list of whom a
+/// mention may name while the user writes one, the list of the bots'
+/// commands while the draft starts with one, and whose a command held in
+/// a message is.
 pub fn composer(state: State) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
-    let picker = Picker::new(state.live, move || state.chat_place());
-    howl_ui::bot_card::follow_fill(state.live, picker.field, move || state.chat_place());
+    let input = Field::new();
+    let picker = Picker::new(state.live, input, move || state.chat_place());
+    let commands = slash::Picker::new(state.live, input, move || state.chat_place());
+    howl_ui::bot_card::follow_fill(state.live, input, move || state.chat_place());
     let online = move || state.live.online();
     let draft = move || {
         state
@@ -566,6 +577,13 @@ pub fn composer(state: State) -> impl IntoElement {
             .unwrap_or_default()
     };
     let send = move || {
+        // A name two bots declare goes nowhere until the user picks one
+        // in the / list, which shows it: Return picks there on a desktop.
+        // The phone's return key takes the focus first, so this asks the
+        // draft, not the list.
+        if commands.holds() {
+            return;
+        }
         if let Some(at) = untracked(|| state.chat_place().filter(|_| online())) {
             drafts.update(|d| {
                 core(|c| c.send(d, &at));
@@ -653,10 +671,10 @@ pub fn composer(state: State) -> impl IntoElement {
             .text_size(px(l.body))
             .placeholder(move || strings::write_to(&channel(state)))
             .value(draft)
-            .element_ref(&picker.field)
-            .on_selection_change(move |s: &Selection| picker.selected(s))
-            .on_focus(move || picker.focus(true))
-            .on_blur(move || picker.focus(false))
+            .element_ref(&input.at)
+            .on_selection_change(move |s: &Selection| input.selected(s))
+            .on_focus(move || input.focus(true))
+            .on_blur(move || input.focus(false))
             .role(AccessibilityRole::Textbox)
             .label(strings::WRITE)
             .test_id("message")
@@ -674,7 +692,9 @@ pub fn composer(state: State) -> impl IntoElement {
         .relative()
         .px(px(l.room_x))
         .child(unsent(state))
+        .child(whose(state, move || picker.shows() || commands.shows()))
         .child(mention_list(picker))
+        .child(command_list(commands))
         .child(
             view()
                 .min_h(px(l.touch))
@@ -688,7 +708,7 @@ pub fn composer(state: State) -> impl IntoElement {
 }
 
 /// Whom the `@` before the caret may name, over the composer's row while
-/// the field has the focus: by group, `mention::SHOWN` rows, then it
+/// the field has the focus: by group, `picker::SHOWN` rows, then it
 /// scrolls.
 /// A tap picks, and the keyboard stays up.
 fn mention_list(picker: Picker) -> impl IntoElement {
@@ -732,9 +752,16 @@ fn mention_list(picker: Picker) -> impl IntoElement {
 fn list_height(rows: &[mention::Row]) -> f32 {
     let l = &PHONE;
     let head = l.mention_head_top + l.mention_head_line + l.mention_head_bottom;
-    let rows: f32 = (rows.iter().take(mention::SHOWN))
+    let rows: f32 = (rows.iter().take(picker::SHOWN))
         .map(|r| l.mention_row + if r.opens { head } else { 0.0 })
         .sum();
+    rows.min(list_room())
+}
+
+/// The most a list over the composer may take: the room between the
+/// page's header and the composer, at least one row.
+fn list_room() -> f32 {
+    let l = &PHONE;
     // The header, the composer's row and its gaps, the list's padding.
     let taken = safe_area().top.0
         + l.hit
@@ -743,7 +770,7 @@ fn list_height(rows: &[mention::Row]) -> f32 {
         + 3.0 * l.bar_stack_gap
         + l.mention_top
         + l.bar_stack_gap;
-    rows.min((window().height.0 - taken).max(l.mention_row))
+    (window().height.0 - taken).max(l.mention_row)
 }
 
 /// One person or bot, under its group's head when it opens the group.
@@ -806,6 +833,158 @@ fn mention_row(picker: Picker, row: ReadSignal<mention::Row>) -> View {
                 )
                 .child(when(move || get().bot, bot_tag)),
         )
+}
+
+/// The commands of the bots that hear them, while the draft starts with
+/// `/` and the name typed so far, over the composer's row as the mention
+/// list floats: `picker::SHOWN` rows, then it scrolls. A tap writes the
+/// command and records its bot, and the keyboard stays up.
+fn command_list(picker: slash::Picker) -> impl IntoElement {
+    let l = &PHONE;
+    when(
+        move || picker.shows(),
+        move || {
+            floating(
+                view()
+                    .absolute()
+                    .left(px(l.room_x))
+                    .right(px(l.room_x))
+                    .bottom(px(l.touch + l.bar_stack_gap))
+                    .pt(px(l.mention_top))
+                    .pb(px(l.bar_stack_gap))
+                    .rounded(px(l.mention_radius))
+                    .overflow_hidden(),
+            )
+            .role(AccessibilityRole::List)
+            .label(strings::COMMANDS)
+            .test_id("commands")
+            .child(
+                scroll()
+                    // A tap would only put the keyboard down.
+                    .keyboard_taps(KeyboardTaps::Always)
+                    .max_h(move || {
+                        let shown = picker.rows().len().min(picker::SHOWN);
+                        px((shown as f32 * l.mention_row).min(list_room()))
+                    })
+                    .child(each(
+                        move || picker.rows(),
+                        |r: &slash::Row| r.invoke.clone(),
+                        move |row, _| command_row(picker, row),
+                    )),
+            )
+        },
+    )
+}
+
+/// One command: `/name` and its arguments over what it does, and at the
+/// end its bot.
+fn command_row(picker: slash::Picker, row: ReadSignal<slash::Row>) -> View {
+    let l = &PHONE;
+    let get = move || row.get();
+    let args = move || {
+        let args = get().args;
+        match args.is_empty() {
+            true => args,
+            false => format!(" {args}"),
+        }
+    };
+    view()
+        .h(px(l.mention_row))
+        .px(px(l.group_x))
+        .gap(px(l.mention_gap))
+        .flex_row()
+        .items_center()
+        .row_feedback()
+        .role(AccessibilityRole::Button)
+        .label(move || get().spoken())
+        .test_id("command-row")
+        .on_press(move || picker.pick(row.get_untracked().invoke))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    label("", l.name)
+                        .truncate()
+                        .child(
+                            text(move || get().title())
+                                .font_weight(weight(l.semibold))
+                                .text_color(move || colors().text_primary),
+                        )
+                        .child(
+                            text(args)
+                                .font_weight(weight(l.regular))
+                                .text_color(move || colors().text_tertiary),
+                        ),
+                )
+                .child(when(
+                    move || !get().about.is_empty(),
+                    move || {
+                        label(move || get().about, l.caption)
+                            .text_color(move || colors().text_secondary)
+                            .truncate()
+                    },
+                )),
+        )
+        .child(
+            view()
+                .flex_none()
+                .flex_row()
+                .items_center()
+                .gap(px(l.command_bot_gap))
+                .child(avatar(
+                    move || get().face,
+                    l.command_avatar,
+                    || false,
+                    || None,
+                ))
+                .child(
+                    label(move || get().bot_name(), l.caption)
+                        .text_color(move || colors().text_tertiary),
+                ),
+        )
+}
+
+/// Whose the command the user held in a message is, for a while, where
+/// `unsent` floats, unless that line or a list over the field shows.
+fn whose(state: State, list: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
+    let l = &PHONE;
+    let line = move || state.whose.get().map(|(whose, _)| whose);
+    let shows = move || {
+        line().is_some()
+            && !list()
+            && state
+                .live
+                .composer_line(state.chat_place().as_ref())
+                .is_none()
+    };
+    when(shows, move || {
+        view()
+            .absolute()
+            .left(px(0.0))
+            .right(px(0.0))
+            .bottom(px(l.hit + l.bar_stack_gap))
+            .items_center()
+            .child(
+                floating(
+                    view()
+                        .min_h(px(l.hit))
+                        .flex_row()
+                        .items_center()
+                        .px(px(l.banner_x))
+                        .py(px(l.banner_y))
+                        .rounded(px(l.banner_radius)),
+                )
+                .role(AccessibilityRole::Text)
+                .label(move || line().unwrap_or_default())
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .test_id("command-bot")
+                .child(
+                    label(move || line().unwrap_or_default(), l.emphasis)
+                        .text_color(move || colors().text_primary),
+                ),
+            )
+    })
 }
 
 /// Why a message or file the user sent went nowhere, or why the draft

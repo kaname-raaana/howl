@@ -143,17 +143,22 @@ pub fn mention_text(id: UserId, people: &[Person]) -> Option<String> {
     plain.into_iter().chain([suffixed]).find(alone)
 }
 
+/// Whether bot `b` hears its commands now: it is online, and its grant
+/// within what it wants holds `CHAT_COMMANDS`.
+pub fn hears_commands(b: &ExtensionInfo) -> bool {
+    b.online && (b.grant & b.wants).contains(Scopes::CHAT_COMMANDS)
+}
+
 /// The command of a bot's that `text` invokes, by the name `invoked`
-/// gives: the one bot online that may hear its commands, as its grant
-/// within what it wants holds `CHAT_COMMANDS`, and declares the name.
-/// `None` when no bot or several do, so the user picks one.
-pub fn command(text: &str, bots: &[ExtensionInfo]) -> Option<Invoke> {
+/// gives: `picked`, the one the user picked, while it has that name; else
+/// the one bot that `hears_commands` and declares the name. `None` when no
+/// bot or several do, so the user picks one.
+pub fn command(text: &str, picked: Option<Invoke>, bots: &[ExtensionInfo]) -> Option<Invoke> {
     let (name, _) = invoked(text)?;
-    let hears = |b: &&ExtensionInfo| {
-        b.online
-            && (b.grant & b.wants).contains(Scopes::CHAT_COMMANDS)
-            && b.commands.iter().any(|c| c.name == name)
-    };
+    if let Some(picked) = picked.filter(|p| p.name == name) {
+        return Some(picked);
+    }
+    let hears = |b: &&ExtensionInfo| hears_commands(b) && b.commands.iter().any(|c| c.name == name);
     let mut owners = bots.iter().filter(hears);
     match (owners.next(), owners.next()) {
         (Some(bot), None) => Some(Invoke {
@@ -512,7 +517,8 @@ mod tests {
     fn a_command_resolves_to_its_one_bot() {
         let hears = Scopes::CHAT_COMMANDS;
         let dice = bot(1, hears, true, &["roll", "flip"]);
-        let to = |text: &str, bots: &[ExtensionInfo]| command(text, bots).map(|i| (i.bot, i.name));
+        let to =
+            |text: &str, bots: &[ExtensionInfo]| command(text, None, bots).map(|i| (i.bot, i.name));
         let roll = Some((dice.id, "roll".to_owned()));
         assert_eq!(to("/roll 2d20", std::slice::from_ref(&dice)), roll);
         assert_eq!(to("/roll", std::slice::from_ref(&dice)), roll);
@@ -534,9 +540,22 @@ mod tests {
         assert_eq!(to("/roll", &[]), None);
         let twin = bot(5, hears, true, &["roll"]);
         assert_eq!(
-            to("/roll", &[dice.clone(), twin]),
+            to("/roll", &[dice.clone(), twin.clone()]),
             None,
             "two bots: the user picks"
+        );
+        let picked = Invoke {
+            bot: twin.id,
+            name: "roll".into(),
+        };
+        let both = [dice.clone(), twin];
+        let with = |text| command(text, Some(picked.clone()), &both);
+        assert_eq!(with("/roll 2d20"), Some(picked.clone()), "the one picked");
+        assert_eq!(with("/rolls"), None, "the text names another");
+        assert_eq!(
+            with("/flip").map(|i| i.bot),
+            Some(dice.id),
+            "the typed name"
         );
         assert_eq!(
             to("/flip", &[dice, bot(6, hears, true, &["roll"])]),
