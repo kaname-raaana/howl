@@ -556,7 +556,6 @@ impl Bot {
         link: Option<Token>,
         scopes: Scopes,
     ) -> Result<Self, CloseReason> {
-        let mut conn = handshake(server, key, me).await;
         let wants = Wants {
             api: 1,
             version: "0.1.0".into(),
@@ -564,6 +563,19 @@ impl Bot {
             about: String::new(),
             commands: Vec::new(),
         };
+        Self::connect_with(server, key, me, name, link, wants).await
+    }
+
+    /// As `connect`, with all its link asks for.
+    pub async fn connect_with(
+        server: SocketAddr,
+        key: &PublicKey,
+        me: &Keypair,
+        name: &str,
+        link: Option<Token>,
+        wants: Wants,
+    ) -> Result<Self, CloseReason> {
+        let mut conn = handshake(server, key, me).await;
         let open = Open::Extension {
             name: name.into(),
             avatar: None,

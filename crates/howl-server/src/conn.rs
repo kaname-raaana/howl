@@ -27,6 +27,8 @@ use crate::store::PageRead;
 
 /// A request read from the link: most go to the hub, and a page goes to
 /// the disk.
+// A link holds two at most, so a page's request may take an act's room.
+#[allow(clippy::large_enum_variant)]
 enum Request {
     Hub(Act),
     Page { channel: ChannelId, before: u64 },

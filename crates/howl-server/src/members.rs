@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use howl_proto::{
-    Ban, BanTarget, ChannelId, CloseReason, Color, Denied, EXTENSION_LINK_TIME, ExtensionInfo,
-    Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS, MAX_MEMBERS,
-    MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
+    Ban, BanTarget, ChannelId, CloseReason, Color, Command, Denied, EXTENSION_LINK_TIME,
+    ExtensionInfo, Hash, INVITE_DAYS, InviteInfo, MAX_ADMIN_INVITES, MAX_BANS, MAX_EXTENSIONS,
+    MAX_MEMBERS, MemberInfo, Scopes, ServerInfo, Token, UserId, Wants,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -69,12 +69,21 @@ pub struct Extension {
     pub by: Option<UserId>,
     /// When the grant was last set, or the extension registered.
     pub at: u64,
+    /// What its last link said it does, and its commands, within
+    /// `check_commands`; they need no admin.
+    pub about: String,
+    pub commands: Vec<Command>,
 }
 
 impl Extension {
     /// What its link may see and do: the grant, within what the link asks.
     pub fn scopes(&self) -> Scopes {
         self.grant & self.wants
+    }
+
+    /// Whether it declares the command `name`.
+    pub fn declares(&self, name: &str) -> bool {
+        self.commands.iter().any(|c| c.name == name)
     }
 }
 
@@ -563,7 +572,8 @@ impl Book {
     /// known extension comes back without a link while enabled, and keeps
     /// its grant whatever it wants now. An unknown key registers with a
     /// link still open, which it uses up, while the server keeps fewer
-    /// than `MAX_EXTENSIONS`; it starts with no grant.
+    /// than `MAX_EXTENSIONS`; it starts with no grant. It takes what
+    /// `wants` says it does, which its link bounded, with no admin.
     #[allow(clippy::too_many_arguments)]
     pub fn admit_extension(
         &mut self,
@@ -616,6 +626,8 @@ impl Book {
                 enabled: true,
                 by: None,
                 at: now,
+                about: String::new(),
+                commands: Vec::new(),
             };
             self.extensions.insert(id, extension);
             self.changed = true;
@@ -626,6 +638,8 @@ impl Book {
         e.avatar = avatar;
         e.version.clone_from(&wants.version);
         e.wants = wants.scopes.known();
+        e.about.clone_from(&wants.about);
+        e.commands.clone_from(&wants.commands);
         self.changed |= *e != was;
         Ok(())
     }
@@ -730,6 +744,8 @@ impl Book {
             enabled: true,
             by: None,
             at: now,
+            about: String::new(),
+            commands: Vec::new(),
         };
         self.extensions.insert(id, extension);
         self.changed = true;
@@ -751,8 +767,8 @@ impl Book {
                 by: e.by,
                 at: e.at,
                 new_name: e.new_name.clone(),
-                about: String::new(),
-                commands: Vec::new(),
+                about: e.about.clone(),
+                commands: e.commands.clone(),
             })
             .collect()
     }
