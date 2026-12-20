@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use howl_proto::{ChannelId, ChatFile, Hash, MAX_MENTIONS, Mention, Picture, SayId};
 
-use crate::view::{Color, Delivery, UserId, id_suffix};
+use crate::view::{Color, Delivery, Names, UserId, id_suffix};
 
 /// The numbered lines kept for each channel of each server; older ones go.
 /// As many as the Chat block carries in about a millisecond.
@@ -109,6 +109,26 @@ pub fn mentions(text: &str, people: &[Person]) -> Vec<Mention> {
     }
     found.truncate(MAX_MENTIONS);
     found
+}
+
+/// The mention of `id` that `mentions` resolves to `id` alone among
+/// `people`: "@" and their name, with their suffix when someone else has
+/// the same name, as `Names` compares names, or the name alone names
+/// someone else too. `None` when `id` is not in `people`, or when no text
+/// names it alone: a bot whose name spells a person's name and suffix.
+pub fn mention_text(id: UserId, people: &[Person]) -> Option<String> {
+    let person = people.iter().find(|p| p.id == id)?;
+    let alone = |text: &String| {
+        // A space ends the name, as the field holds it once picked.
+        let found = mentions(&format!("{text} "), people);
+        found.len() == 1 && found[0].user == id
+    };
+    let names = Names::of(people.iter().map(|p| (p.id, p.name)));
+    let plain = format!("@{}", person.name);
+    let suffixed = plain.clone() + &id_suffix(id);
+    let shared = names.suffix(id, person.name).is_some();
+    let plain = (!shared).then_some(plain);
+    plain.into_iter().chain([suffixed]).find(alone)
 }
 
 #[derive(Default)]
@@ -372,6 +392,42 @@ mod tests {
                 .iter()
                 .all(|m| m.user == dice.id)
         );
+    }
+
+    /// The text that mentions one person names them alone: their name
+    /// while no one else has it, else with their suffix too, as the
+    /// members show it; a person and a bot of one name each get their
+    /// suffix. A bot posing as a person's suffixed name has none.
+    #[test]
+    fn a_mention_text_names_its_person_alone() {
+        let ann = person(0x3f, "Ann");
+        let anne = person(0x10, "Anne");
+        let twin = person(0x2a, "Ann");
+        let bot = Person {
+            bot: true,
+            ..person(8, "Ann")
+        };
+        let suffixed = format!("Ann{}", id_suffix(ann.id));
+        let posing = Person {
+            bot: true,
+            ..person(9, &suffixed)
+        };
+        let text = |id: u8, people: &[Person]| mention_text(UserId([id; 32]), people);
+        assert_eq!(text(0x3f, &[ann, anne]).as_deref(), Some("@Ann"));
+        assert_eq!(text(0x10, &[ann, anne]).as_deref(), Some("@Anne"));
+        assert_eq!(text(0x3f, &[ann, twin]).as_deref(), Some("@Ann#3f3f"));
+        assert_eq!(text(0x3f, &[ann, bot]).as_deref(), Some("@Ann#3f3f"));
+        assert_eq!(text(8, &[ann, bot]).as_deref(), Some("@Ann#0808"));
+        let composed = person(4, "Jos\u{e9}");
+        let decomposed = person(5, "Jose\u{301}");
+        let both = [composed, decomposed];
+        assert_eq!(
+            text(4, &both).as_deref(),
+            Some("@Jos\u{e9}#0404"),
+            "as shown"
+        );
+        assert_eq!(text(9, &[ann, posing]), None);
+        assert_eq!(text(7, &[ann]), None, "not among the people");
     }
 
     fn person(n: u8, name: &str) -> Person<'_> {
