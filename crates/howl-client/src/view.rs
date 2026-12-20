@@ -12,9 +12,10 @@ pub use howl_audio::{
     Threshold,
 };
 pub use howl_proto::{
-    Availability, Ban, BanTarget, ChannelId, Color, DEFAULT_RELAY_BITRATE, Denied, ExtensionInfo,
-    Hash, Invite, InviteInfo, MemberInfo, Mention, PING_INTERVAL, RELAY_BITRATES, Reach, Scopes,
-    ServerKey, ShareId, ShareKind, Token, UserId, Version, Via, VoiceQuality, relay_bitrates,
+    Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
+    ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
+    RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Token, UserId, Version, Via,
+    VoiceQuality, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 

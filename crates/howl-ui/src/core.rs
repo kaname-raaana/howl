@@ -1236,6 +1236,8 @@ mod tests {
             by,
             at: 0,
             new_name: None,
+            about: String::new(),
+            commands: Vec::new(),
         };
         let mut admin = server(A, Status::Online, true);
         admin.room.as_mut().unwrap().members[0].admin = true;

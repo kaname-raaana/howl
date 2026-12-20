@@ -84,6 +84,7 @@ fn the_server_chosen_for_the_mic_is_kept_across_starts() {
     assert_eq!(
         t.welcome(A, a, &["Lobby"]),
         [
+            Out::Send(A, ClientMsg::Extensions),
             set_state(A, true, false),
             Out::Devices(Choice {
                 input: None,

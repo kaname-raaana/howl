@@ -147,7 +147,10 @@ fn a_reconnect_keeps_voice_off_and_the_users_own_connect_turns_it_on() {
     assert_eq!(dialed_off(&out, A), Some(true), "{out:?}");
     let link = T::dialed(&out, A);
     let out = t.event(A, link, welcome_off(&["Lobby", "Side"]));
-    assert_eq!(sends(&out), [&ClientMsg::Move(SIDE)]);
+    assert_eq!(
+        sends(&out),
+        [&ClientMsg::Extensions, &ClientMsg::Move(SIDE)]
+    );
     assert!(!in_voice(&mut t, A));
 
     t.act(Action::Disconnect(A));
@@ -184,7 +187,7 @@ fn a_restart_keeps_a_server_the_user_left_out_of_voice() {
     let mut t = T::with(store);
     let link = t.link(A);
     let out = t.event(A, link, welcome_off(&["Lobby", "Side"]));
-    assert!(sends(&out).is_empty(), "{out:?}");
+    assert_eq!(sends(&out), [&ClientMsg::Extensions]);
     assert!(!out.contains(&Out::Mic(true)), "{out:?}");
     assert!(!in_voice(&mut t, A));
     assert_eq!(t.settings().talking_to, None);
@@ -238,7 +241,7 @@ fn an_import_keeps_each_servers_voice_and_forgets_the_chat_chosen() {
         rev,
     };
     let out = t.event(A, link, welcome);
-    assert!(sends(&out).is_empty(), "{out:?}");
+    assert_eq!(sends(&out), [&ClientMsg::Extensions]);
     let room = t.room(A);
     let other = room.members.iter().find(|m| m.id == OTHER).unwrap();
     assert!(!other.in_voice);
@@ -390,6 +393,7 @@ fn a_message_goes_to_the_channel_viewed_in_voice_or_out_of_it() {
         mentions: Vec::new(),
         image: None,
         file: None,
+        command: None,
     };
     t.m.updates();
     t.act(Action::ViewChat {

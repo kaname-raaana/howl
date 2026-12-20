@@ -312,6 +312,7 @@ impl Outbox {
                         image: line.image,
                         file: line.file.clone(),
                         channel: Some(channel),
+                        command: line.command.clone(),
                     }
                 }
                 Queue::Image(setting, image) => {

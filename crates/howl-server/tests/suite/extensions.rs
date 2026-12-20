@@ -5,9 +5,9 @@ use std::path::Path;
 
 use crate::common::{Bot, Session, held, id, open, released, start_at, start_with, wait_for};
 use howl_proto::{
-    ChannelId, ClientMsg, CloseReason, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
-    ExtEvent, ExtensionInfo, HISTORY, Keypair, Mention, PublicKey, RATE_BURST, RATE_WINDOW, SayId,
-    Scopes, ServerMsg, Token, User, UserId,
+    ChannelId, ClientMsg, CloseReason, Command, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS,
+    ExtAct, ExtEvent, ExtensionInfo, HISTORY, Invoke, Keypair, MAX_ABOUT_CHARS, Mention, PublicKey,
+    RATE_BURST, RATE_WINDOW, SayId, Scopes, ServerMsg, Token, User, UserId, Wants,
 };
 use tokio::time::advance;
 
@@ -84,6 +84,7 @@ async fn member_says(who: &mut Session, text: &str, mentions: Vec<Mention>) {
         image: None,
         file: None,
         channel: None,
+        command: None,
     })
     .await;
 }
@@ -664,6 +665,89 @@ async fn a_bot_takes_no_members_name_and_a_new_name_waits_for_an_admin() {
         }
         let e = listed(&mut bob, |e| e.new_name.is_none()).await;
         assert_eq!(e.name, "Dice 2");
+    })
+    .await;
+}
+
+fn command(name: &str) -> Command {
+    Command {
+        name: name.into(),
+        args: "[NdM]".into(),
+        about: "掷骰子".into(),
+    }
+}
+
+/// A bot's about and commands reach every member within their bounds,
+/// with no admin; they stay while it is offline. A member's command
+/// reaches the bot with `CHAT_COMMANDS` alone, as its command, and a
+/// session of revision 3 reads the message as plain text.
+#[tokio::test(start_paused = true)]
+async fn a_bot_says_what_it_does_and_hears_its_commands() {
+    held(async {
+        let mut s = setup().await;
+        let invite = s.ann.invite(false).await;
+        let open = open("Old", Some(invite));
+        let mut old = Session::log_in_as(s.addr, &s.key, &Keypair::generate(), &open, released(3))
+            .await
+            .unwrap();
+        let link = s.ann.extension_link().await;
+        let me = Keypair::generate();
+        let wants = Wants {
+            api: 1,
+            version: "0.2.0".into(),
+            scopes: Scopes::CHAT_COMMANDS | WRITE,
+            about: format!("{}\n", "骰".repeat(MAX_ABOUT_CHARS)),
+            commands: vec![
+                command("Roll"),
+                command("roll"),
+                command("roll"),
+                command("flip"),
+            ],
+        };
+        let mut bot = Bot::connect_with(s.addr, &s.key, &me, "Dice", Some(link), wants)
+            .await
+            .unwrap();
+        s.ann.grant(bot.id, Scopes::CHAT_COMMANDS).await;
+        assert_eq!(bot.answer().await, ExtEvent::Granted(Scopes::CHAT_COMMANDS));
+        s.ann.send(ClientMsg::Extensions).await;
+        let e = listed(&mut s.ann, |e| e.id == bot.id).await;
+        assert_eq!(e.about, "骰".repeat(MAX_ABOUT_CHARS));
+        assert_eq!(e.commands, [command("roll"), command("flip")]);
+        s.ann
+            .send(ClientMsg::Say {
+                say_id: SayId::generate(),
+                text: "/roll 2d20".into(),
+                mentions: Vec::new(),
+                image: None,
+                file: None,
+                channel: None,
+                command: Some(Invoke {
+                    bot: bot.id,
+                    name: "roll".into(),
+                }),
+            })
+            .await;
+        let invoked = loop {
+            if let ExtEvent::Chat { chat, .. } = bot.next().await {
+                break chat;
+            }
+        };
+        assert_eq!(invoked.text, "/roll 2d20");
+        assert_eq!(
+            invoked.command.map(|c| (c.bot, c.name)),
+            Some((bot.id, "roll".into()))
+        );
+        let plain = loop {
+            if let ServerMsg::Chat { chat, .. } = old.next().await {
+                break chat;
+            }
+        };
+        assert_eq!((plain.text.as_str(), plain.command), ("/roll 2d20", None));
+        old.send(ClientMsg::Ping).await;
+        old.until(&ServerMsg::Pong).await;
+        drop(bot);
+        let e = listed(&mut s.ann, |e| e.id == id(&me) && !e.online).await;
+        assert_eq!(e.commands, [command("roll"), command("flip")]);
     })
     .await;
 }

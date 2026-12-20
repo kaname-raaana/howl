@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use howl_audio::trigger::{Bindings, Button, Hotkey, Key, Trigger};
-use howl_proto::{ChannelId, ChatFile, Mention, Picture, SayId};
+use howl_proto::{ChannelId, ChatFile, Invoke, Mention, Picture, SayId};
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::{Batch, Connection, OptionalExtension, Row, params};
 
@@ -48,7 +48,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message each identity of this device has read in each
@@ -81,6 +81,8 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
         "INSERT INTO read SELECT ?1, server, channel, seq FROM read_2;
          DROP TABLE read_2;",
     ],
+    &["ALTER TABLE message ADD COLUMN command_bot BLOB;
+       ALTER TABLE message ADD COLUMN command_name TEXT;"],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -373,7 +375,10 @@ impl Store {
                      color INTEGER NOT NULL DEFAULT 0,
                      mentions BLOB,
                      say_id BLOB NOT NULL,
-                     bot INTEGER NOT NULL DEFAULT 0
+                     bot INTEGER NOT NULL DEFAULT 0,
+                     -- Both NULL for a line that invokes no command.
+                     command_bot BLOB,
+                     command_name TEXT
                  ) STRICT;
                  {READ}
                  PRAGMA user_version = {VERSION};
@@ -473,7 +478,8 @@ impl Store {
         let columns = "server, channel, id, author, name, at, text, delivery, seq, image, thumb,
              width, height, file, file_name, file_size, color";
         let sql = format!(
-            "SELECT {columns}, mentions, say_id, bot FROM message ORDER BY server, channel, at, id"
+            "SELECT {columns}, mentions, say_id, bot, command_bot, command_name FROM message
+             ORDER BY server, channel, at, id"
         );
         let lines = (self.db.prepare(&sql)?)
             .query_map([], |row| {
@@ -623,9 +629,10 @@ impl Store {
                 } => tx.execute(
                     "INSERT OR REPLACE INTO message (id, server, channel, author, name, at,
                          text, delivery, seq, image, thumb, width, height,
-                         file, file_name, file_size, color, mentions, say_id, bot)
+                         file, file_name, file_size, color, mentions, say_id, bot, command_bot,
+                         command_name)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                     params![
                         line.id,
                         server.0,
@@ -646,7 +653,9 @@ impl Store {
                         line.color.index(),
                         mentions_to(&line.mentions),
                         line.say_id.0,
-                        line.bot
+                        line.bot,
+                        line.command.as_ref().map(|c| c.bot.0),
+                        line.command.as_ref().map(|c| &c.name)
                     ],
                 )?,
                 Write::RemoveLine(id) => tx.execute("DELETE FROM message WHERE id = ?1", [id])?,
@@ -828,7 +837,7 @@ fn copy_before_migration(db: &Connection, path: &Path, version: i32) -> io::Resu
         .map_err(|e| io::Error::other(format!("cannot write {}: {}", to.display(), e.error)))
 }
 
-/// A line from columns 2 to 18, as `Store::load` selects them.
+/// A line from columns 2 to 21, as `Store::load` selects them.
 fn line(row: &Row) -> rusqlite::Result<Line> {
     // A line still sending when the client stopped shows failed. A later
     // `History` or `Page` that holds the server's copy turns it sent, by
@@ -851,6 +860,13 @@ fn line(row: &Row) -> rusqlite::Result<Line> {
         file: file(row)?,
         delivery,
         bot: row.get(19)?,
+        command: match (row.get(20)?, row.get(21)?) {
+            (Some(bot), Some(name)) => Some(Invoke {
+                bot: UserId(bot),
+                name,
+            }),
+            _ => None,
+        },
         live: false,
     })
 }
@@ -1050,6 +1066,7 @@ mod tests {
             delivery: Delivery::Sent,
             bot: false,
             live: false,
+            command: None,
         };
         let filed = Line {
             id: 2,
@@ -1063,10 +1080,27 @@ mod tests {
             }),
             ..line.clone()
         };
+        let invoking = Line {
+            id: 3,
+            text: "/roll 2d20".into(),
+            mentions: Vec::new(),
+            image: None,
+            command: Some(Invoke {
+                bot: UserId([9; 32]),
+                name: "roll".into(),
+            }),
+            at: 2,
+            ..line.clone()
+        };
         let writes = [
             Write::Server(server.clone()),
             Write::Server(saved(2)),
             Write::Settings(prefs.clone()),
+            Write::Line {
+                server: server.key,
+                channel: ChannelId(1),
+                line: invoking.clone(),
+            },
             Write::Line {
                 server: server.key,
                 channel: ChannelId(1),
@@ -1081,10 +1115,10 @@ mod tests {
         Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
         let lobby = |line| (server.key, ChannelId(1), line);
-        assert_eq!(kept.lines, [lobby(line), lobby(filed)]);
+        assert_eq!(kept.lines, [lobby(line), lobby(filed), lobby(invoking)]);
         assert_eq!(kept.servers, [server, saved(2)]);
         assert_eq!(kept.prefs, prefs);
-        assert_eq!(kept.next_line, 3);
+        assert_eq!(kept.next_line, 4);
     }
 
     /// A schema 1 store, from before echo cancellation, availability,
@@ -1120,6 +1154,7 @@ mod tests {
             delivery: Delivery::Sent,
             bot: false,
             live: false,
+            command: None,
         };
         let out = Saved {
             voice: false,
@@ -1147,6 +1182,8 @@ mod tests {
              ALTER TABLE setting DROP COLUMN deafen_key;
              ALTER TABLE server DROP COLUMN voice;
              ALTER TABLE message DROP COLUMN bot;
+             ALTER TABLE message DROP COLUMN command_bot;
+             ALTER TABLE message DROP COLUMN command_name;
              {READ_2}
              PRAGMA user_version = 1;"
         ))
@@ -1206,6 +1243,8 @@ mod tests {
              ALTER TABLE setting DROP COLUMN deafen_key;
              ALTER TABLE server DROP COLUMN voice;
              ALTER TABLE message DROP COLUMN bot;
+             ALTER TABLE message DROP COLUMN command_bot;
+             ALTER TABLE message DROP COLUMN command_name;
              {READ_2}
              PRAGMA user_version = 2;"
         ))
@@ -1313,13 +1352,13 @@ mod tests {
          PRAGMA user_version = 2;
          COMMIT;";
 
-    /// A store that Howl 0.1.4 wrote moves to schema 3 in one step with
+    /// A store that Howl 0.1.4 wrote moves up to date in one step with
     /// one copy: every table ends as a new store's, each row stays, the
     /// user is online and in the server's voice with only the talk key
-    /// bound, the line is no bot's, and the read mark becomes the opening
-    /// identity's.
+    /// bound, the line is no bot's and invokes no command, and the read
+    /// mark becomes the opening identity's.
     #[test]
-    fn a_store_from_0_1_4_moves_to_schema_3_with_one_copy() {
+    fn a_store_from_0_1_4_moves_up_with_one_copy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STORE_FILE);
         Connection::open(&path)
@@ -1357,12 +1396,13 @@ mod tests {
             !kept.lines[0].2.bot,
             "a line from before the bot mark is no bot's"
         );
+        assert_eq!(kept.lines[0].2.command, None);
         assert_eq!(kept.reads, [(ServerKey([0; 32]), ChannelId(1), 7)]);
         assert_eq!(store.load(UserId([2; 32])).unwrap().reads, []);
         let version: i32 = (store.db)
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, VERSION);
         drop(store);
 
         let copies: Vec<_> = std::fs::read_dir(dir.path())
@@ -1371,6 +1411,56 @@ mod tests {
             .filter(|name| name.ends_with(".bak"))
             .collect();
         assert_eq!(copies, [format!("{STORE_FILE}.schema-2.bak")]);
+    }
+
+    /// A schema 3 store, as Howl 0.1.5 left it, keeps its lines, each of
+    /// no command, and a copy of itself; it ends with a new store's
+    /// columns.
+    #[test]
+    fn a_schema_3_store_keeps_its_lines_of_no_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let line = Line {
+            id: 1,
+            seq: Some(7),
+            say_id: SayId([7; 6]),
+            author: UserId([2; 32]),
+            name: "Bob".into(),
+            color: Color::new(4).unwrap(),
+            at: 1,
+            text: "/roll".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            delivery: Delivery::Sent,
+            bot: false,
+            command: None,
+            live: false,
+        };
+        let write = Write::Line {
+            server: saved(1).key,
+            channel: ChannelId(1),
+            line: line.clone(),
+        };
+        let writes = [Write::Server(saved(1)), write];
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let new = columns(&Connection::open(&path).unwrap(), "message");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE message DROP COLUMN command_bot;
+                 ALTER TABLE message DROP COLUMN command_name;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+
+        let store = Store::open(&path, ME).unwrap();
+        let kept = store.load(ME).unwrap();
+        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
+        assert_eq!(columns(&store.db, "message"), new);
+        drop(store);
+        let copy = dir.path().join(format!("{STORE_FILE}.schema-3.bak"));
+        assert!(copy.exists());
     }
 
     /// A read mark is its identity's: another identity loads none of it,
@@ -1487,6 +1577,7 @@ mod tests {
             delivery: Delivery::Sent,
             bot: false,
             live: false,
+            command: None,
         };
         let server = ServerKey([1; 32]);
         let channel = ChannelId(1);

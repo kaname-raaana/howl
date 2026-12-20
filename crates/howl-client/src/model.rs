@@ -1112,10 +1112,13 @@ impl Model {
                     });
                 }
             }
-            ServerMsg::Extensions(extensions) => self.fx.answer(Update::Extensions {
-                server: key,
-                extensions,
-            }),
+            ServerMsg::Extensions(extensions) => {
+                lists.set_bots(&extensions);
+                self.fx.answer(Update::Extensions {
+                    server: key,
+                    extensions,
+                });
+            }
             ServerMsg::ExtensionLink { token, addr, .. } => {
                 if let Some(request) = s.pending.link_answered() {
                     self.fx.answer(Update::ExtensionLink {
@@ -1280,8 +1283,14 @@ impl Model {
         self.here(key, channel)?;
         let e = entry(&mut self.servers, key).unwrap();
         let mentions = chat::mentions(&text, &e.people());
+        // A command is a message of text alone.
+        let plain = image.is_none() && file.is_none();
+        let command = plain
+            .then(|| chat::command(&text, e.lists.bots()))
+            .flatten();
         let me = &e.room.as_ref().unwrap().me().user;
-        let line = messages::own(&mut self.lines, me, text, mentions, image, file);
+        let attached = (image, file);
+        let line = messages::own(&mut self.lines, me, text, mentions, attached, command);
         let outbox = e.conn.session_mut().map(|c| &mut c.outbox);
         e.messages.say(key, channel, line, outbox, &mut self.fx);
         self.flush(key);

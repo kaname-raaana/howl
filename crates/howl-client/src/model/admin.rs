@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use howl_proto::{ClientMsg, INVITE_DAYS, User, relay_bitrates, valid_name};
+use howl_proto::{ClientMsg, ExtensionInfo, INVITE_DAYS, User, relay_bitrates, valid_name};
 
 use super::RoomState;
 use super::fx::Fx;
@@ -21,6 +21,9 @@ pub(super) struct Lists {
     /// The server's last member list, with names and roles that live
     /// events changed since.
     list: Option<Vec<MemberInfo>>,
+    /// The server's extensions as its session last listed them: none
+    /// until it does.
+    bots: Vec<ExtensionInfo>,
 }
 
 impl Lists {
@@ -45,8 +48,12 @@ impl Lists {
 
     /// What a new session asks again. The server lists its bans to an
     /// admin alone and denies anyone else, with a notice; only a session
-    /// that speaks of `extensions` may ask for them.
-    pub(super) fn asks(&self, admin: bool, extensions: bool) -> Vec<ClientMsg> {
+    /// that speaks of `extensions` may ask for them, and one that speaks
+    /// of `commands` always does, as a message resolves its command by
+    /// them. The last session's extensions are gone.
+    pub(super) fn asks(&mut self, admin: bool, extensions: bool, commands: bool) -> Vec<ClientMsg> {
+        self.bots.clear();
+        self.extensions |= commands;
         let asks = [
             (self.members, ClientMsg::Members),
             (self.invites, ClientMsg::Invites),
@@ -56,6 +63,14 @@ impl Lists {
         (asks.into_iter())
             .filter_map(|(asked, msg)| asked.then_some(msg))
             .collect()
+    }
+
+    pub(super) fn bots(&self) -> &[ExtensionInfo] {
+        &self.bots
+    }
+
+    pub(super) fn set_bots(&mut self, bots: &[ExtensionInfo]) {
+        self.bots = bots.to_vec();
     }
 
     pub(super) fn list(&self) -> Option<&Vec<MemberInfo>> {
@@ -160,6 +175,10 @@ impl Pending {
 }
 
 /// What an admin change asks of the server.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one lives for the moment an admin change takes"
+)]
 pub(super) enum Change {
     Send(ClientMsg),
     /// The server's icon, or with a channel that channel's, made first.

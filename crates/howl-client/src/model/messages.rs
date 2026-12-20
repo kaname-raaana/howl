@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, KEPT_MENTIONS, Mention, Picture,
-    Posted, SayId, ServerMsg, User, now_ms, valid_say,
+    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention,
+    Picture, Posted, SayId, ServerMsg, User, now_ms, valid_say,
 };
 use tokio::time::Instant;
 
@@ -114,8 +114,8 @@ pub(super) fn own(
     me: &User,
     text: String,
     mentions: Vec<Mention>,
-    image: Option<Picture>,
-    file: Option<ChatFile>,
+    (image, file): (Option<Picture>, Option<ChatFile>),
+    command: Option<Invoke>,
 ) -> Line {
     // A server closes a link for a message it cannot take.
     assert!(
@@ -136,6 +136,7 @@ pub(super) fn own(
         file,
         delivery: Delivery::Failed,
         bot: false,
+        command,
         live: true,
     }
 }
@@ -589,14 +590,22 @@ impl Messages {
         };
         if waiting.is_none()
             && let Some((id, kept)) =
-                (self.chats.numbered(said.seq)).map(|l| (l.id, (l.color, l.bot)))
+                (self.chats.numbered(said.seq)).map(|l| (l.id, (l.color, l.bot, l.command.clone())))
         {
             // A cache from before server colors holds a stand-in color,
-            // and one from before the bot mark holds none.
-            if kept != (said.color, said.bot) {
+            // and one from before the bot mark holds none. The sender's
+            // own line holds the command it asked for, which the server
+            // may have dropped: the server's word stands.
+            if kept != (said.color, said.bot, said.command.clone()) {
                 let (channel, line) = self.chats.take(id).unwrap();
-                let (color, bot) = (said.color, said.bot);
-                self.add_line(key, channel, Line { color, bot, ..line }, fx);
+                let (color, bot, command) = (said.color, said.bot, said.command);
+                let line = Line {
+                    color,
+                    bot,
+                    command,
+                    ..line
+                };
+                self.add_line(key, channel, line, fx);
             }
             return;
         }
@@ -611,6 +620,8 @@ impl Messages {
                 color: said.color,
                 at: said.at,
                 mentions: said.mentions,
+                // The server keeps the command only if its bot takes it.
+                command: said.command,
                 delivery: Delivery::Sent,
                 ..line
             },
@@ -628,6 +639,7 @@ impl Messages {
                 file: said.file,
                 delivery: Delivery::Sent,
                 bot: said.bot,
+                command: said.command,
                 live: came != Came::Old,
             },
         };

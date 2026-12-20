@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use howl_proto::{
     CloseReason, ExtAct, ExtEvent, Hash, IDLE_TIMEOUT, Link, LinkError, MOVE_BURST, MOVE_WINDOW,
-    RATE_BURST, RATE_WINDOW, Token, UserId, Wants, valid_mentions, valid_name, valid_say,
+    RATE_BURST, RATE_WINDOW, Token, UserId, Wants, bound_commands, valid_mentions, valid_name,
+    valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
@@ -67,7 +68,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         name,
         avatar,
         link: token,
-        wants,
+        mut wants,
     } = opened;
     if !valid_name(&name) {
         return closed(&mut link, CloseReason::BadName).await;
@@ -75,6 +76,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     if !valid_name(&wants.version) {
         return closed(&mut link, CloseReason::BadMessage).await;
     }
+    // Unlike a bad name, which would pass the bot off as someone, a bad
+    // command or about only loses itself: the runner of another build
+    // may bound them otherwise.
+    bound_commands(&mut wants.about, &mut wants.commands);
     let (tx, mut rx) = mpsc::channel(OUTBOX);
     let (close, mut closing) = oneshot::channel();
     let (saved, unsaved) = oneshot::channel();
@@ -213,6 +218,8 @@ mod tests {
                 api: 1,
                 version: "1".into(),
                 scopes: Scopes::ALL,
+                about: String::new(),
+                commands: Vec::new(),
             },
         };
         let at = (UserId(peer), [127, 0, 0, 1].into(), 1);

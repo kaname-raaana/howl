@@ -1,5 +1,9 @@
 use super::*;
 
+/// What each login of `A` asks first: the extensions, as a message
+/// resolves its command by them.
+const LIST: Out = Out::Send(A, ClientMsg::Extensions);
+
 /// The server drops voice from a user it holds muted, so the mic opens only
 /// once the server has the unmuted state.
 #[test]
@@ -35,7 +39,8 @@ fn the_mic_goes_to_the_active_server_and_the_others_hold_the_user_muted() {
     let dial = t.act(Action::Connect(B));
     let b = T::dialed(&dial, B);
     let welcome = welcome(vec!["Lobby".into()], vec![]);
-    assert_eq!(t.event(B, b, welcome), [set_state(B, true, false)]);
+    let list = Out::Send(B, ClientMsg::Extensions);
+    assert_eq!(t.event(B, b, welcome), [list, set_state(B, true, false)]);
     assert_eq!(t.settings().active, Some(A));
     assert_eq!(t.m.uplink(), Some(A));
 
@@ -212,7 +217,7 @@ fn the_mic_goes_only_to_the_server_the_user_chose() {
         assert!(!unmuted(&out, B), "{out:?}");
         assert_eq!((t.active(), t.m.uplink()), (Some(A), None));
         let a = T::dialed(&t.act(Action::Connect(A)), A);
-        assert_eq!(t.welcome(A, a, &["Lobby"]), [Out::Mic(true)]);
+        assert_eq!(t.welcome(A, a, &["Lobby"]), [LIST, Out::Mic(true)]);
     }
 
     let mut t = T::new();
@@ -230,7 +235,8 @@ fn the_mic_goes_only_to_the_server_the_user_chose() {
     assert_eq!(t.act(Action::SetActive(ServerKey([0x99; 32]))), []);
     assert_eq!(t.active(), Some(C));
     let c = T::dialed(&t.act(Action::Connect(C)), C);
-    assert_eq!(t.welcome(C, c, &["Lobby"]), [Out::Mic(true)]);
+    let list = Out::Send(C, ClientMsg::Extensions);
+    assert_eq!(t.welcome(C, c, &["Lobby"]), [list, Out::Mic(true)]);
     t.act(Action::RemoveServer(C));
     assert_eq!((t.active(), t.m.uplink()), (None, None));
 }
@@ -269,7 +275,7 @@ fn the_channel_chosen_is_found_by_id_and_the_mic_waits_for_the_move() {
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
     let out = t.welcome(A, link, &["Lobby", "Other", "Side"]);
-    assert_eq!(out, [Out::Send(A, ClientMsg::Move(ChannelId(2)))]);
+    assert_eq!(out, [LIST, Out::Send(A, ClientMsg::Move(ChannelId(2)))]);
     assert_eq!(t.m.uplink(), None);
     assert_eq!(t.msg(A, link, moved(2)), [Out::Mic(true)]);
 }
@@ -475,7 +481,7 @@ fn an_admins_move_becomes_the_choice_and_holds_through_a_reconnect() {
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
     let out = t.welcome(A, link, &["Lobby", "Side"]);
-    assert_eq!(out, [Out::Send(A, ClientMsg::Move(SIDE))]);
+    assert_eq!(out, [LIST, Out::Send(A, ClientMsg::Move(SIDE))]);
 }
 
 /// The channels as an admin placed them, Lobby and Side keeping their
@@ -542,7 +548,7 @@ fn a_move_back_to_a_channel_that_went_shows_where_the_user_is() {
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
     let out = t.welcome(A, link, &["Lobby", "Side"]);
-    assert_eq!(out, [Out::Send(A, ClientMsg::Move(SIDE))]);
+    assert_eq!(out, [LIST, Out::Send(A, ClientMsg::Move(SIDE))]);
     t.msg(A, link, history(1, 100..100 + H));
     assert_eq!(t.chat(A).unwrap().channel, SIDE, "shown where it was");
     t.msg(A, link, placed(&["Lobby"]));

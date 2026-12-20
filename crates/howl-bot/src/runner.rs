@@ -359,6 +359,8 @@ impl Runner {
                 api: API,
                 version: self.manifest.version.clone(),
                 scopes: self.manifest.scopes,
+                about: self.manifest.about.clone(),
+                commands: self.manifest.commands.clone(),
             },
         };
         Box::pin(open(

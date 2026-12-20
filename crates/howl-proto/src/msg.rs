@@ -144,6 +144,19 @@ pub const MAX_BANS: usize = 256;
 /// `User` and `Chat`, and the requests that manage extensions. A client
 /// hides them from an older server.
 pub const EXTENSIONS_REV: u16 = 3;
+/// The first revision with bot commands: `about` and `commands` of
+/// `Wants` and `ExtensionInfo`, `CHAT_COMMANDS`, and `Invoke` on `Say`
+/// and `Chat`.
+pub const COMMANDS_REV: u16 = 4;
+/// The bounds of what a bot says it does, as `check_commands` holds them.
+pub const MAX_ABOUT_CHARS: usize = 60;
+pub const MAX_COMMANDS: usize = 16;
+pub const MAX_COMMAND_NAME: usize = 24;
+pub const MAX_ARGS_CHARS: usize = 32;
+pub const MAX_COMMAND_ABOUT_CHARS: usize = 30;
+/// So `MAX_EXTENSIONS` bots of the longest names and commands fit one
+/// `Extensions`; a test checks they do.
+pub const MAX_COMMANDS_BYTES: usize = 3072;
 /// The extensions a server keeps. They do not count toward `MAX_MEMBERS`;
 /// one online counts toward `MAX_ONLINE`. The whole list fits in one
 /// `Extensions`; a test checks it does.
@@ -611,6 +624,10 @@ pub struct Chat {
     /// after the extension is gone.
     #[wire(since = 3)]
     pub bot: bool,
+    /// The bot command the text invokes, as the server checked it: only
+    /// that bot hears it as its command.
+    #[wire(since = 4)]
+    pub command: Option<Invoke>,
 }
 
 /// `@` and a member's name in a chat message's text, as the sender's
@@ -660,12 +677,25 @@ impl Scopes {
     pub const CHAT_READ: Self = Self(1 << 2);
     /// It may say chat messages in any channel.
     pub const CHAT_WRITE: Self = Self(1 << 3);
+    /// It hears each chat message that invokes one of its commands.
+    pub const CHAT_COMMANDS: Self = Self(1 << 4);
     /// Every scope this build knows.
-    pub const ALL: Self = Self(0b1111);
+    pub const ALL: Self = Self(0b1_1111);
 
     /// Without the bits this build does not know.
     pub fn known(self) -> Self {
         self & Self::ALL
+    }
+
+    /// The scopes an app of wire revision `rev` shows an admin. An older
+    /// app hands back the bits it got without a switch for each, so an
+    /// approval from it decides only these: no admin grants a scope they
+    /// never saw.
+    pub fn shown_at(rev: u16) -> Self {
+        match rev < COMMANDS_REV {
+            true => Self(Self::ALL.0 & !Self::CHAT_COMMANDS.0),
+            false => Self::ALL,
+        }
     }
 
     pub fn contains(self, other: Self) -> bool {
@@ -704,6 +734,12 @@ pub struct Wants {
     /// The program's own version; `valid_name` must hold.
     pub version: String,
     pub scopes: Scopes,
+    /// What it does, in one line; with `commands`, `check_commands` holds
+    /// for a runner's, and the server bounds any other's.
+    #[wire(since = 4)]
+    pub about: String,
+    #[wire(since = 4)]
+    pub commands: Vec<Command>,
 }
 
 /// An extension as `Extensions` lists it to any member.
@@ -737,6 +773,173 @@ pub struct ExtensionInfo {
     /// The name its last link brought, when not `name`: it waits for an
     /// admin's decision.
     pub new_name: Option<String>,
+    /// What its last link said it does, and its commands, as the server
+    /// bounds them; they change without an admin.
+    #[wire(since = 4)]
+    pub about: String,
+    #[wire(since = 4)]
+    pub commands: Vec<Command>,
+}
+
+/// A command a bot declares: a member who writes `/` and its name, and
+/// maybe arguments, reaches that bot alone.
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct Command {
+    /// 1 to `MAX_COMMAND_NAME` of `a-z`, `0-9`, `_` and `-`; one bot's
+    /// commands each have their own.
+    pub name: String,
+    /// What the arguments look like, such as `[NdM]`; may be empty.
+    pub args: String,
+    /// What it does; may be empty.
+    pub about: String,
+}
+
+impl Command {
+    /// Within the bounds of one command, as `check_commands` says.
+    pub fn valid(&self) -> bool {
+        self.fault().is_none()
+    }
+
+    fn fault(&self) -> Option<CommandFault> {
+        let named = |c: char| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-');
+        let line = |text: &str, max| text.is_empty() || valid_line(text, max);
+        if !(1..=MAX_COMMAND_NAME).contains(&self.name.len()) || !self.name.chars().all(named) {
+            Some(CommandFault::Name)
+        } else if !line(&self.args, MAX_ARGS_CHARS) {
+            Some(CommandFault::Args)
+        } else if !line(&self.about, MAX_COMMAND_ABOUT_CHARS) {
+            Some(CommandFault::About)
+        } else {
+            None
+        }
+    }
+}
+
+/// The bot command a chat message invokes: the bot, and the name of one
+/// of its commands.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Wire)]
+pub struct Invoke {
+    pub bot: UserId,
+    pub name: String,
+}
+
+/// The command name a chat text invokes, and its arguments: the text
+/// starts with `/` and the name, up to white space or the end, and the
+/// arguments are the rest, trimmed. `None` for a text with no name there.
+pub fn invoked(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix('/')?;
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let (name, args) = rest.split_at(end);
+    (!name.is_empty()).then(|| (name, args.trim()))
+}
+
+/// The part of one command that breaks its bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandFault {
+    Name,
+    Args,
+    About,
+}
+
+/// The first bound a bot's `about` and `commands` break.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandsFault {
+    /// Neither empty nor one line of at most `MAX_ABOUT_CHARS`.
+    About,
+    /// More than `MAX_COMMANDS`.
+    TooMany,
+    /// The command at this index.
+    Command(usize, CommandFault),
+    /// The command at this index has the name of one before it.
+    Repeated(usize),
+    /// Past `MAX_COMMANDS_BYTES` in all.
+    TooLong,
+}
+
+impl fmt::Display for CommandsFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::About => write!(f, "about: one line of at most {MAX_ABOUT_CHARS} characters"),
+            Self::TooMany => write!(f, "commands: at most {MAX_COMMANDS}"),
+            Self::Command(i, CommandFault::Name) => write!(
+                f,
+                "commands[{i}].name: 1 to {MAX_COMMAND_NAME} of a-z, 0-9, _ and -"
+            ),
+            Self::Command(i, CommandFault::Args) => write!(
+                f,
+                "commands[{i}].args: one line of at most {MAX_ARGS_CHARS} characters"
+            ),
+            Self::Command(i, CommandFault::About) => write!(
+                f,
+                "commands[{i}].about: one line of at most {MAX_COMMAND_ABOUT_CHARS} characters"
+            ),
+            Self::Repeated(i) => write!(f, "commands[{i}].name: another command has it"),
+            Self::TooLong => write!(
+                f,
+                "about and commands: at most {MAX_COMMANDS_BYTES} bytes of UTF-8 in all"
+            ),
+        }
+    }
+}
+
+/// The bytes of UTF-8 that `about` and `commands` take toward
+/// `MAX_COMMANDS_BYTES`.
+fn commands_bytes(about: &str, commands: &[Command]) -> usize {
+    let each = |c: &Command| c.name.len() + c.args.len() + c.about.len();
+    about.len() + commands.iter().map(each).sum::<usize>()
+}
+
+/// The bounds of what a bot says it does: `about` is empty or one line
+/// of at most `MAX_ABOUT_CHARS`, as `valid_name` holds for a name; at most
+/// `MAX_COMMANDS` commands, each `Command::valid`, with names of their
+/// own; and at most `MAX_COMMANDS_BYTES` in all, so the extension list
+/// fits one message.
+pub fn check_commands(about: &str, commands: &[Command]) -> Result<(), CommandsFault> {
+    if !(about.is_empty() || valid_line(about, MAX_ABOUT_CHARS)) {
+        return Err(CommandsFault::About);
+    }
+    if commands.len() > MAX_COMMANDS {
+        return Err(CommandsFault::TooMany);
+    }
+    for (i, c) in commands.iter().enumerate() {
+        if let Some(fault) = c.fault() {
+            return Err(CommandsFault::Command(i, fault));
+        }
+        if commands[..i].iter().any(|b| b.name == c.name) {
+            return Err(CommandsFault::Repeated(i));
+        }
+    }
+    if commands_bytes(about, commands) > MAX_COMMANDS_BYTES {
+        return Err(CommandsFault::TooLong);
+    }
+    Ok(())
+}
+
+/// `about` and `commands` brought within `check_commands`, as a server
+/// takes them from any link: `about` cut to its bound, or empty when cut
+/// it is no line; each command that breaks a bound, or has a name taken
+/// before it, left out; and the commands past `MAX_COMMANDS` or the bytes
+/// in all left out from the end.
+pub fn bound_commands(about: &mut String, commands: &mut Vec<Command>) {
+    if !(about.is_empty() || valid_line(about, MAX_ABOUT_CHARS)) {
+        let cut: String = about.chars().take(MAX_ABOUT_CHARS).collect();
+        let cut = cut.trim_matches([' ', '\u{200C}', '\u{200D}']);
+        *about = match valid_line(cut, MAX_ABOUT_CHARS) {
+            true => cut.to_owned(),
+            false => String::new(),
+        };
+    }
+    let mut kept: Vec<Command> = Vec::new();
+    for c in commands.drain(..) {
+        if c.valid() && !kept.iter().any(|k| k.name == c.name) {
+            kept.push(c);
+        }
+    }
+    kept.truncate(MAX_COMMANDS);
+    while commands_bytes(about, &kept) > MAX_COMMANDS_BYTES {
+        kept.pop();
+    }
+    *commands = kept;
 }
 
 /// A chat message and the channel it is in.
@@ -828,6 +1031,13 @@ pub enum ClientMsg {
         file: Option<ChatFile>,
         #[wire(since = 3)]
         channel: Option<ChannelId>,
+        /// The bot command the text invokes, as the client resolved it.
+        /// The server keeps it on the `Chat` only while that bot is online
+        /// with `CHAT_COMMANDS` and declares the name, `invoked` gives the
+        /// name from the text, and the message has no picture or file;
+        /// else the message is plain chat.
+        #[wire(since = 4)]
+        command: Option<Invoke>,
     },
     /// Changes this user's name; `valid_name` must hold, or the server
     /// closes the link with `BadName`.
@@ -1582,6 +1792,11 @@ pub enum CloseReason {
 /// the exception, as emoji sequences and Persian and Indic words need them;
 /// a name may not start or end with one.
 pub fn valid_name(name: &str) -> bool {
+    valid_line(name, MAX_NAME_CHARS)
+}
+
+/// One line of 1 to `max` characters, as `valid_name` says of a name.
+pub fn valid_line(name: &str, max: usize) -> bool {
     use GeneralCategoryGroup::{Letter, Number, Punctuation, Symbol};
     const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
     /// Letters and symbols that show as blank space.
@@ -1598,7 +1813,7 @@ pub fn valid_name(name: &str) -> bool {
             || (c.is_whitespace() && c != ' ')
             || (c.general_category() == GeneralCategory::Format && !JOINERS.contains(&c))
     };
-    (1..=MAX_NAME_CHARS).contains(&chars)
+    (1..=max).contains(&chars)
         && name.trim_matches([' ', JOINERS[0], JOINERS[1]]) == name
         && name.chars().any(visible)
         && !name.chars().any(hidden)
@@ -1830,6 +2045,9 @@ mod tests {
                 size: size as u32,
             }),
             bot: true,
+            // A message that invokes a command holds no file; the test
+            // checks the file is the longer.
+            command: None,
         }
     }
 
@@ -1840,6 +2058,16 @@ mod tests {
             chat: worst_chat(1, MAX_CHAT_CHARS, usize::from(u16::MAX) * 100),
         }));
         let old_chat = worst_chat(1, 500, 8 * 1024 * 1024);
+        let invoking = Chat {
+            file: None,
+            command: Some(Invoke {
+                bot: UserId([0xff; 32]),
+                name: "z".repeat(MAX_COMMAND_NAME),
+            }),
+            ..old_chat.clone()
+        };
+        let size = |c: &Chat| wire::to_vec(c, WIRE_REV).unwrap().len();
+        assert!(size(&invoking) < size(&old_chat));
         let read = ChannelRead {
             channel: ChannelId(u32::MAX),
             last: u64::MAX,
@@ -2178,9 +2406,31 @@ mod tests {
             by: Some(UserId([0xff; 32])),
             at: u64::MAX,
             new_name: Some("\u{1F600}".repeat(MAX_NAME_CHARS)),
+            about: String::new(),
+            commands: Vec::new(),
         };
-        let list = ServerMsg::Extensions(vec![extension; MAX_EXTENSIONS]);
+        let list = ServerMsg::Extensions(vec![extension.clone(); MAX_EXTENSIONS]);
         assert!(fits_at(&list, EXTENSIONS_REV));
+        // The most bytes `check_commands` lets through: in the longest
+        // characters, and the most of the bound's length prefixes.
+        let emoji = |n: usize| "\u{1F600}".repeat(n);
+        let command = |i: usize| Command {
+            name: format!("{i:z>MAX_COMMAND_NAME$}"),
+            args: emoji(MAX_ARGS_CHARS),
+            about: emoji(MAX_COMMAND_ABOUT_CHARS),
+        };
+        let mut commands: Vec<_> = (0..MAX_COMMANDS).map(command).collect();
+        let mut about = emoji(MAX_ABOUT_CHARS);
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(check_commands(&about, &commands), Ok(()));
+        assert!(commands_bytes(&about, &commands) > MAX_COMMANDS_BYTES - 300);
+        let full = ExtensionInfo {
+            about,
+            commands,
+            ..extension
+        };
+        let list = ServerMsg::Extensions(vec![full; MAX_EXTENSIONS]);
+        assert!(fits_at(&list, COMMANDS_REV));
     }
 
     /// A revision-2 session never hears of extensions: the messages would
@@ -2198,9 +2448,134 @@ mod tests {
         }
     }
 
+    fn command(name: &str, args: &str, about: &str) -> Command {
+        Command {
+            name: name.into(),
+            args: args.into(),
+            about: about.into(),
+        }
+    }
+
+    #[test]
+    fn commands_hold_their_bounds() {
+        let roll = command("roll", "[NdM]", "掷骰子，默认 1d6");
+        assert_eq!(check_commands("", &[]), Ok(()));
+        assert_eq!(
+            check_commands("掷骰子", std::slice::from_ref(&roll)),
+            Ok(())
+        );
+        let long = "名".repeat(MAX_ABOUT_CHARS);
+        assert_eq!(check_commands(&long, &[]), Ok(()));
+        for about in [long + "名", "a\nb".into(), " a".into(), "\u{200B}".into()] {
+            assert_eq!(check_commands(&about, &[]), Err(CommandsFault::About));
+        }
+        let fault = |c: Command| check_commands("", &[roll.clone(), c]);
+        let at = |f| Err(CommandsFault::Command(1, f));
+        assert_eq!(fault(command(&"a".repeat(24), "", "")), Ok(()));
+        assert_eq!(fault(command("a_0-z", "", "")), Ok(()));
+        for name in ["", "Roll", "r oll", "掷", "/roll", &"a".repeat(25)] {
+            assert_eq!(
+                fault(command(name, "", "")),
+                at(CommandFault::Name),
+                "{name}"
+            );
+        }
+        let args = "a".repeat(MAX_ARGS_CHARS + 1);
+        assert_eq!(fault(command("a", &args, "")), at(CommandFault::Args));
+        let about = "a".repeat(MAX_COMMAND_ABOUT_CHARS + 1);
+        assert_eq!(fault(command("a", "", &about)), at(CommandFault::About));
+        assert_eq!(fault(command("a", "", "x\ty")), at(CommandFault::About));
+        assert_eq!(fault(roll.clone()), Err(CommandsFault::Repeated(1)));
+        let many: Vec<_> = (0..=MAX_COMMANDS)
+            .map(|i| command(&i.to_string(), "", ""))
+            .collect();
+        assert_eq!(check_commands("", &many[1..]), Ok(()));
+        assert_eq!(check_commands("", &many), Err(CommandsFault::TooMany));
+        let wide = |i: usize| command(&i.to_string(), &"\u{1F600}".repeat(32), &"名".repeat(30));
+        let wide: Vec<_> = (0..MAX_COMMANDS).map(wide).collect();
+        assert_eq!(check_commands("", &wide), Err(CommandsFault::TooLong));
+    }
+
+    /// A server keeps what holds the bounds and cuts or drops the rest, so
+    /// a link never fails for them.
+    #[test]
+    fn bounding_keeps_what_holds_and_drops_the_rest() {
+        let roll = command("roll", "[NdM]", "掷骰子");
+        let mut about = format!("{} \n", "名".repeat(MAX_ABOUT_CHARS - 1));
+        let mut commands = vec![
+            command("Bad", "", ""),
+            roll.clone(),
+            command("roll", "", "again"),
+            command("flip", "", &"a".repeat(MAX_COMMAND_ABOUT_CHARS + 1)),
+            command("flip", "", ""),
+        ];
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(about, "名".repeat(MAX_ABOUT_CHARS - 1));
+        assert_eq!(commands, [roll, command("flip", "", "")]);
+        let mut about = "a\nb".to_owned();
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(about, "");
+        let wide = |i: usize| command(&i.to_string(), &"\u{1F600}".repeat(32), &"名".repeat(30));
+        let mut commands: Vec<_> = (0..MAX_COMMANDS + 2).map(wide).collect();
+        bound_commands(&mut about, &mut commands);
+        assert_eq!(check_commands(&about, &commands), Ok(()));
+        assert_eq!(commands[0], wide(0));
+        assert!(commands.len() < MAX_COMMANDS);
+    }
+
+    #[test]
+    fn a_text_invokes_the_name_after_its_slash() {
+        assert_eq!(invoked("/roll 2d20"), Some(("roll", "2d20")));
+        assert_eq!(invoked("/roll"), Some(("roll", "")));
+        assert_eq!(invoked("/roll\n 2d20  "), Some(("roll", "2d20")));
+        assert_eq!(invoked("/roll2d20"), Some(("roll2d20", "")));
+        for text in ["roll", " /roll", "/", "/ roll", "hi /roll"] {
+            assert_eq!(invoked(text), None, "{text}");
+        }
+    }
+
+    /// A revision-3 peer never sees what bots say they do, nor the command
+    /// a message invokes: they do not encode for it.
+    #[test]
+    fn a_revision_3_peer_never_sees_commands() {
+        let invoke = Invoke {
+            bot: UserId([5; 32]),
+            name: "roll".into(),
+        };
+        let say = ClientMsg::Say {
+            say_id: SayId([1; 6]),
+            text: "/roll".into(),
+            mentions: vec![],
+            image: None,
+            file: None,
+            channel: None,
+            command: Some(invoke),
+        };
+        let plain: ClientMsg = wire::from_slice(&wire::to_vec(&say, 3).unwrap(), 3).unwrap();
+        let ClientMsg::Say { command: sent, .. } = plain else {
+            panic!("{plain:?}")
+        };
+        assert_eq!(sent, None);
+        let wants = Wants {
+            api: 1,
+            version: "1".into(),
+            scopes: Scopes::ALL,
+            about: "掷骰子".into(),
+            commands: vec![command("roll", "", "")],
+        };
+        let read: Wants = wire::from_slice(&wire::to_vec(&wants, 3).unwrap(), 3).unwrap();
+        assert_eq!((read.about.as_str(), read.commands.len()), ("", 0));
+        assert_eq!(read.scopes, Scopes::ALL);
+        let at_4: Wants = wire::from_slice(&wire::to_vec(&wants, 4).unwrap(), 4).unwrap();
+        assert_eq!(at_4, wants);
+        // A server of revision 3 keeps only the scopes it knows.
+        assert_eq!(Scopes::ALL - Scopes::CHAT_COMMANDS, Scopes(0b1111));
+    }
+
     #[test]
     fn scopes_keep_only_the_bits_this_build_knows() {
-        let all = Scopes::PRESENCE | Scopes::CHAT_MENTIONS | Scopes::CHAT_READ | Scopes::CHAT_WRITE;
+        let chat = Scopes::CHAT_MENTIONS | Scopes::CHAT_READ | Scopes::CHAT_WRITE;
+        let all = Scopes::PRESENCE | chat | Scopes::CHAT_COMMANDS;
         assert_eq!(all, Scopes::ALL);
         assert_eq!(Scopes(u32::MAX).known(), Scopes::ALL);
         assert!(Scopes::ALL.contains(Scopes::CHAT_READ));

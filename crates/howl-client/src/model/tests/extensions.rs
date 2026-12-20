@@ -1,4 +1,4 @@
-use howl_proto::{ExtensionInfo, Scopes};
+use howl_proto::{ExtensionInfo, Invoke, Scopes};
 
 use super::*;
 
@@ -33,6 +33,8 @@ fn extension(n: u8, name: &str) -> ExtensionInfo {
         by: None,
         at: 0,
         new_name: None,
+        about: String::new(),
+        commands: Vec::new(),
     }
 }
 
@@ -152,7 +154,8 @@ fn a_kept_line_takes_the_bot_mark_the_server_sends_again() {
 
 /// A session older than extensions marks no bots and has no extensions:
 /// the room says so, and nothing about them goes to the server, whose
-/// link would end at the first such request.
+/// link would end at the first such request. One that speaks of commands
+/// asks for them at once.
 #[test]
 fn a_server_before_extensions_is_never_asked_about_them() {
     let mut t = T::new();
@@ -184,9 +187,12 @@ fn a_server_before_extensions_is_never_asked_about_them() {
         assert_eq!(asked(&t.act(action.clone()), A), [], "{action:?}");
     }
     assert_eq!(answers(&mut t), []);
-    let (_, out) = online_at(&mut t, B, WIRE_REV);
+    let (_, out) = online_at(&mut t, B, EXTENSIONS_REV);
     assert!(t.room(B).extensions);
     assert_eq!(asked(&out, B), [], "none asked yet");
+    let mut t = T::new();
+    let (_, out) = online_at(&mut t, A, WIRE_REV);
+    assert_eq!(asked(&out, A), [ClientMsg::Extensions], "for commands");
 }
 
 /// The extensions come as asked, and with each change the server tells;
@@ -310,4 +316,93 @@ fn an_extension_link_answers_its_request_or_its_refusal() {
         panic!("no link")
     };
     assert_eq!(made.addr, "10:1");
+}
+
+/// A typed command goes with the `Invoke` of its one bot online that may
+/// hear it, as the server last listed the bots; the line keeps it, and
+/// the server's copy brings it back.
+#[test]
+fn a_typed_command_goes_to_its_one_bot() {
+    let mut t = T::new();
+    let (link, _) = online_at(&mut t, A, WIRE_REV);
+    let say_of = |out: &[Out]| -> Vec<(String, Option<Invoke>)> {
+        (out.iter())
+            .filter_map(|o| match o {
+                Out::Send(A, ClientMsg::Say { text, command, .. }) => {
+                    Some((text.clone(), command.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (_, out) = t.say("/roll 2d20");
+    assert_eq!(say_of(&out), [("/roll 2d20".into(), None)], "no bots yet");
+    let roll = |n: u8| ExtensionInfo {
+        online: true,
+        wants: Scopes::ALL,
+        grant: Scopes::CHAT_COMMANDS,
+        commands: vec![howl_proto::Command {
+            name: "roll".into(),
+            args: "[NdM]".into(),
+            about: String::new(),
+        }],
+        ..extension(n, &format!("Dice{n}"))
+    };
+    t.msg(A, link, ServerMsg::Extensions(vec![roll(5)]));
+    let (_, out) = t.say("/roll 2d20");
+    let invoke = Some(Invoke {
+        bot: UserId([5; 32]),
+        name: "roll".into(),
+    });
+    assert_eq!(say_of(&out), [("/roll 2d20".into(), invoke.clone())]);
+    let echo = echoes(&out, 7).remove(0);
+    let echo = howl_proto::Chat {
+        command: invoke.clone(),
+        ..echo
+    };
+    t.msg(
+        A,
+        link,
+        ServerMsg::Chat {
+            channel: LOBBY,
+            chat: echo,
+        },
+    );
+    let e = t.m.servers.iter().find(|e| e.saved.key == A).unwrap();
+    let kept = (e.messages.chats().lines(LOBBY))
+        .find(|l| l.seq == Some(7))
+        .and_then(|l| l.command.clone());
+    assert_eq!(kept, invoke);
+    t.msg(A, link, ServerMsg::Extensions(vec![roll(5), roll(6)]));
+    let (_, out) = t.say("/roll");
+    assert_eq!(
+        say_of(&out),
+        [("/roll".into(), None)],
+        "two bots: the user picks"
+    );
+
+    // The server dropped the command (its bot went meanwhile): the line
+    // holds what the server kept, not what this client asked for.
+    t.msg(A, link, ServerMsg::Extensions(vec![roll(5)]));
+    let (_, out) = t.say("/roll 1d6");
+    assert_eq!(say_of(&out), [("/roll 1d6".into(), invoke.clone())]);
+    let dropped = howl_proto::Chat {
+        command: None,
+        ..echoes(&out, 8).remove(0)
+    };
+    t.msg(
+        A,
+        link,
+        ServerMsg::Chat {
+            channel: LOBBY,
+            chat: dropped,
+        },
+    );
+    let e = t.m.servers.iter().find(|e| e.saved.key == A).unwrap();
+    let line = (e.messages.chats().lines(LOBBY)).find(|l| l.seq == Some(8));
+    assert_eq!(
+        line.map(|l| l.command.clone()),
+        Some(None),
+        "the server's word"
+    );
 }
