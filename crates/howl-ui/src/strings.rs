@@ -310,6 +310,12 @@ words! {
     /// The message field, as a screen reader names it on every app.
     WRITE: "发消息", "Message";
     SEND: "发送", "Send";
+    /// The list over the field while the user writes an `@`, as a screen
+    /// reader names it, and its groups.
+    MENTION: "提到", "Mention";
+    MENTION_HERE: "这个频道", "This channel";
+    MENTION_ONLINE: "其他在线", "Online";
+    MENTION_BOTS: "机器人", "Bots";
     /// Puts a message's text on the clipboard.
     COPY: "复制", "Copy";
     /// Under a message the server did not take, only on the desktop; a
