@@ -938,8 +938,9 @@ impl Live {
 
     /// Opens `place`, the conversation of a pressed note or inbox entry,
     /// by the rule every app shares: once its server is online, the call
-    /// goes there and this user to its channel, as `notify::open` tells;
-    /// until then it waits, through a start too. True if it opened now.
+    /// goes there and this user to its channel in voice, and out of voice
+    /// only its chat shows, as `notify::open` tells; until then it waits,
+    /// through a start too. True if it opened now.
     pub fn open_note(self, place: Place, target: NoteTarget) -> bool {
         self.opening.set(Some(Opening { place, target }));
         self.open_waiting().is_some()

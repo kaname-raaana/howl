@@ -478,9 +478,9 @@ impl Core {
         Ok(())
     }
 
-    /// Opens `place`, a pressed note's conversation, as opening its
-    /// channel would, unless its chat shows already: in voice, the call
-    /// comes to its server, and this user moves to the channel. Only while
+    /// Opens `place`, a pressed note's conversation, unless its chat shows
+    /// already: in voice, the call comes to its server, and this user
+    /// moves to the channel; out of voice, only its chat shows. Only while
     /// its server is online, as `notify::open` tells.
     pub fn open_note(&self, servers: &[Server], place: &Place) {
         self.run(plan::open_note(servers, place));
@@ -1321,11 +1321,11 @@ mod tests {
         s
     }
 
-    /// In voice, opening a channel moves there with the call; out of it,
+    /// In voice, a note's channel moves there with the call; out of it,
     /// it shows the channel's chat and takes no call, and 加入语音 comes
     /// back in that channel with the call.
     #[test]
-    fn out_of_voice_a_channel_opens_its_chat_and_join_voice_comes_back_there() {
+    fn out_of_voice_a_notes_channel_opens_its_chat_and_join_voice_comes_back_there() {
         let online = server(A, Status::Online, true);
         let join = Action::Join {
             server: A,

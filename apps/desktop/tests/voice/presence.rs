@@ -119,10 +119,15 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
     });
     assert_eq!(alan.sees_in("林舟"), Some(games), "the voice stays");
 
-    // Out of voice, a channel pressed joins its voice, with the call.
+    // Out of voice, a channel pressed joins its voice, with the call, and
+    // leaves the chat panel as it was.
     app.press("role:button[离开语音]").unwrap();
     until(&mut app, "out of voice again", |a| {
         a.screen().layout("id:call").unwrap().is_none() && named(a, "加入语音").is_some()
+    });
+    app.press("id:chat-toggle").unwrap();
+    until(&mut app, "the chat closed", |a| {
+        a.screen().layout("id:chat-panel").unwrap().is_none()
     });
     app.press("id:tree >> role:button[大厅]").unwrap();
     until(&mut app, "in 大厅's voice", |a| {
@@ -130,6 +135,10 @@ fn leaving_voice_keeps_the_chat_and_joining_comes_back_where_it_shows() {
             && named(a, "已连接，大厅 / 杭州").is_some()
             && a.screen().count("id:not-in-voice").unwrap() == 0
     });
+    assert!(
+        app.screen().layout("id:chat-panel").unwrap().is_none(),
+        "the chat stays closed"
+    );
     until(&mut app, "阿岚 sees the move", |_| {
         alan.sees_in("林舟") == Some(hall)
     });

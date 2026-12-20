@@ -375,13 +375,15 @@ impl Landing {
 }
 
 /// What dropping `who` on `channel` does: this user joins it while the
-/// server is online, and an admin moves anyone else as `can_move` allows.
-/// Nothing onto the channel `who` is in already.
+/// server is online, as a press does, and an admin moves anyone else as
+/// `can_move` allows. Nothing onto the channel `who` is in already; out
+/// of voice this user is in none, so the channel the server holds them
+/// in takes them back into its voice.
 pub fn landing(server: &Server, who: UserId, channel: ChannelId) -> Option<Landing> {
     let room = server.room.as_ref()?;
     room.channels.iter().find(|c| c.id == channel)?;
     let m = room.members.iter().find(|m| m.id == who)?;
-    if m.channel == channel {
+    if m.channel == channel && (who != room.me || in_voice(room)) {
         return None;
     }
     if who == room.me {
@@ -1442,7 +1444,8 @@ pub fn needs_user(server: &Server) -> bool {
 /// server the window shows. Another server this user is on, as one the
 /// core reconnects at start, holds no call until 加入 brings it there: the
 /// microphone goes only where the user took it. Out of voice the core
-/// closes the microphone, so no call shows until 加入语音.
+/// closes the microphone, so no call shows until this user joins a voice
+/// again: 加入语音, or a channel opened.
 pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'a Server> {
     let active = settings?.active?;
     servers
@@ -3533,6 +3536,14 @@ mod tests {
         assert_eq!(landing(&s, bob.id, nowhere), None, "no such channel");
         assert_eq!(landing(&s, ann.id, games), Some(Landing::Join(games)));
         assert_eq!(landing(&s, ann.id, lobby), None, "this user's own channel");
+        let mut out = r.clone();
+        out.members[0].in_voice = false;
+        let out = server(Status::Online, Some(out));
+        assert_eq!(
+            landing(&out, ann.id, lobby),
+            Some(Landing::Join(lobby)),
+            "out of voice, the channel held joins its voice"
+        );
         assert!(can_drag(&s, bob.id) && can_drag(&s, ann.id));
         assert!(!can_drag(&s, UserId([9; 32])), "offline");
 
