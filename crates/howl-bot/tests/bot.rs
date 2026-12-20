@@ -8,7 +8,9 @@ use std::time::Duration;
 use howl_bot::dev::{Member, dev};
 use howl_bot::runner::{Options, run};
 use howl_bot::state::State;
-use howl_proto::{ClientMsg, Invite, Mention, Scopes, ServerKey, ServerMsg, Token, User, UserId};
+use howl_proto::{
+    ClientMsg, Invite, Invoke, Mention, Scopes, ServerKey, ServerMsg, Token, User, UserId,
+};
 use howl_server::testing::{Spawned, spawn};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -143,9 +145,11 @@ async fn the_dice_answers_a_mention_and_nothing_else() {
     let runner = w.run("examples/dice", None);
     let joined = until(&mut ann, "the bot joins", bot_joined(w.bot)).await;
     assert!(joined.bot);
-    ann.say("hello everyone", Vec::new()).await.unwrap();
+    ann.say("hello everyone", Vec::new(), None).await.unwrap();
     let ask = "@骰子 roll";
-    bob.say(ask, mention(ask, "骰子", w.bot)).await.unwrap();
+    bob.say(ask, mention(ask, "骰子", w.bot), None)
+        .await
+        .unwrap();
     // A reply to Ann's message would come first: the plugin reads in order.
     let (text, mentions) = until(&mut ann, "the roll", |msg| match msg {
         ServerMsg::Chat { chat, .. } if chat.from == w.bot => Some((chat.text, chat.mentions)),
@@ -156,6 +160,39 @@ async fn the_dice_answers_a_mention_and_nothing_else() {
     assert!(("1"..="6").contains(&roll), "{text}");
     assert_eq!(mentions.len(), 1);
     assert_eq!(mentions[0].user, bob.id);
+    runner.abort();
+}
+
+/// The dice answers its `/roll` with the rolls and their sum, rolls one
+/// die of 6 with no arguments, and answers bad ones with its usage.
+#[tokio::test]
+async fn the_dice_answers_its_roll_command() {
+    let scopes = DICE | Scopes::CHAT_COMMANDS;
+    let mut w = World::new("骰子", scopes, 1);
+    let mut ann = w.member("阿青").await;
+    let runner = w.run("examples/dice", None);
+    until(&mut ann, "the bot joins", bot_joined(w.bot)).await;
+    let roll = Some(Invoke {
+        bot: w.bot,
+        name: "roll".into(),
+    });
+    for (text, answer) in [
+        ("/roll 2d20", "2d20："),
+        ("/roll", "1d6："),
+        ("/roll 21d6", "用法："),
+    ] {
+        ann.say(text, Vec::new(), roll.clone()).await.unwrap();
+        let said = until(&mut ann, "the answer", bot_says(w.bot)).await;
+        let rest = said.strip_prefix("@阿青 ").expect(&said);
+        assert!(rest.starts_with(answer), "{text}: {said}");
+        if text == "/roll 2d20" {
+            let (rolls, sum) = rest["2d20：".len()..].split_once(" = ").expect(&said);
+            let rolls: Vec<u32> = rolls.split(" + ").map(|r| r.parse().unwrap()).collect();
+            assert_eq!(rolls.len(), 2);
+            assert!(rolls.iter().all(|r| (1..=20).contains(r)), "{said}");
+            assert_eq!(rolls.iter().sum::<u32>(), sum.parse::<u32>().unwrap());
+        }
+    }
     runner.abort();
 }
 
@@ -212,7 +249,10 @@ async fn a_link_registers_the_bot_a_later_run_needs_none_and_removal_ends_it() {
     let second = tokio::spawn(run(options(None)));
     until(&mut admin, "the bot logs in by key", bot_joined(bot)).await;
     let ask = "@骰子 roll";
-    admin.say(ask, mention(ask, "骰子", bot)).await.unwrap();
+    admin
+        .say(ask, mention(ask, "骰子", bot), None)
+        .await
+        .unwrap();
     let text = until(&mut admin, "the roll", bot_says(bot)).await;
     assert!(text.starts_with("@管理员 🎲 "), "{text}");
     admin.send(&ClientMsg::RemoveExtension(bot)).await.unwrap();
@@ -227,7 +267,9 @@ async fn a_plugin_that_crashes_restarts_and_the_bot_stays_online() {
     let runner = w.run("tests/plugins/crash", None);
     assert_eq!(until(&mut ann, "up", bot_says(w.bot)).await, "up");
     let ask = "@crash now";
-    ann.say(ask, mention(ask, "crash", w.bot)).await.unwrap();
+    ann.say(ask, mention(ask, "crash", w.bot), None)
+        .await
+        .unwrap();
     assert_eq!(until(&mut ann, "up again", bot_says(w.bot)).await, "up");
     runner.abort();
 }
@@ -250,7 +292,7 @@ async fn a_plugin_that_stops_reading_is_killed_and_restarted() {
         talking.push(tokio::spawn(async move {
             let text = "x".repeat(howl_proto::MAX_CHAT_CHARS);
             while !*stopped.borrow() {
-                m.say(&text, Vec::new()).await.unwrap();
+                m.say(&text, Vec::new(), None).await.unwrap();
                 // Reads up to its own message, so that neither side's
                 // socket fills and the server never drops this session as
                 // too slow.
@@ -279,7 +321,7 @@ async fn a_plugin_that_closes_its_stdin_is_restarted() {
     let runner = w.run("tests/plugins/closed", None);
     assert_eq!(until(&mut ann, "up", bot_says(w.bot)).await, "up");
     // The runner fails to write this to the plugin, which still runs.
-    ann.say("anyone there?", Vec::new()).await.unwrap();
+    ann.say("anyone there?", Vec::new(), None).await.unwrap();
     assert_eq!(until(&mut ann, "up again", bot_says(w.bot)).await, "up");
     runner.abort();
 }
@@ -292,9 +334,11 @@ async fn a_flood_loses_no_line_and_others_are_still_served() {
     let runner = w.run("tests/plugins/flood", None);
     until(&mut bob, "the bot joins", bot_joined(w.bot)).await;
     let ask = "@flood go";
-    ann.say(ask, mention(ask, "flood", w.bot)).await.unwrap();
+    ann.say(ask, mention(ask, "flood", w.bot), None)
+        .await
+        .unwrap();
     assert_eq!(until(&mut bob, "flood 0", bot_says(w.bot)).await, "flood 0");
-    ann.say("still here", Vec::new()).await.unwrap();
+    ann.say("still here", Vec::new(), None).await.unwrap();
     let mut heard_ann = false;
     let mut next = 1;
     while next < 30 {
@@ -326,6 +370,9 @@ async fn dev_mode_runs_the_plugin_on_a_server_of_its_own() {
     typed.write_all("@骰子 roll\n".as_bytes()).await.unwrap();
     let said = next().await;
     assert!(said.starts_with("骰子: @dev 🎲 "), "{said}");
+    typed.write_all("/roll 3d6\n".as_bytes()).await.unwrap();
+    let said = next().await;
+    assert!(said.starts_with("骰子: @dev 3d6："), "{said}");
     drop(typed);
     within("dev ends with its input", running)
         .await

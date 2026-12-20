@@ -1,8 +1,10 @@
 {
   "api": 1,
   "name": "骰子",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "run": ["python3", "dice.py"],
-  "scopes": ["presence", "chat.mentions", "chat.write"],
+  "about": "掷骰子，结果发在频道里",
+  "commands": [{"name": "roll", "args": "[NdM]", "about": "掷骰子，默认 1d6"}],
+  "scopes": ["presence", "chat.mentions", "chat.commands", "chat.write"],
   "gates": []
 }

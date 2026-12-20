@@ -4,8 +4,8 @@
 //! Both sides ignore a `t` and a field they do not know.
 
 use howl_proto::{
-    ChannelId, Chat, Denied, ExtEvent, Mention, Scopes, ServerInfo, User, UserId, hex, parse_key,
-    valid_mentions, valid_say,
+    ChannelId, Chat, Denied, ExtEvent, Mention, Scopes, ServerInfo, User, UserId, hex, invoked,
+    parse_key, valid_mentions, valid_say,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,11 +14,12 @@ use serde_json::Value;
 pub const API: u16 = 1;
 
 /// Each scope by its name in `plugin.json` and in events.
-pub const SCOPES: [(&str, Scopes); 4] = [
+pub const SCOPES: [(&str, Scopes); 5] = [
     ("presence", Scopes::PRESENCE),
     ("chat.mentions", Scopes::CHAT_MENTIONS),
     ("chat.read", Scopes::CHAT_READ),
     ("chat.write", Scopes::CHAT_WRITE),
+    ("chat.commands", Scopes::CHAT_COMMANDS),
 ];
 
 pub fn scope(name: &str) -> Option<Scopes> {
@@ -71,6 +72,16 @@ pub enum Event {
         text: String,
         mentions: Vec<MentionLine>,
         mentions_me: bool,
+    },
+    /// A message that invokes a command of this bot's, in place of its
+    /// `Chat`: `args` is the text after `/name`, trimmed.
+    Command {
+        channel: u32,
+        seq: u64,
+        at: u64,
+        from: FromLine,
+        name: String,
+        args: String,
     },
     Granted {
         scopes: Vec<&'static str>,
@@ -172,6 +183,22 @@ pub fn hello(me: &UserId, name: &str, grant: Scopes, s: &ServerInfo, users: &[Us
 }
 
 fn chat(channel: ChannelId, c: &Chat, me: &UserId) -> Event {
+    let from = FromLine {
+        id: id(&c.from),
+        name: c.name.clone(),
+        bot: c.bot,
+    };
+    let mine = c.command.as_ref().filter(|i| i.bot == *me);
+    if let Some((name, args)) = mine.and_then(|i| Some((&i.name, invoked(&c.text)?.1))) {
+        return Event::Command {
+            channel: channel.0,
+            seq: c.seq,
+            at: c.at,
+            from,
+            name: name.clone(),
+            args: args.into(),
+        };
+    }
     let mentions = c.mentions.iter().map(|m| MentionLine {
         user: id(&m.user),
         start: m.start,
@@ -181,11 +208,7 @@ fn chat(channel: ChannelId, c: &Chat, me: &UserId) -> Event {
         channel: channel.0,
         seq: c.seq,
         at: c.at,
-        from: FromLine {
-            id: id(&c.from),
-            name: c.name.clone(),
-            bot: c.bot,
-        },
+        from,
         text: c.text.clone(),
         mentions: mentions.collect(),
         mentions_me: c.mentions.iter().any(|m| m.user == *me),
@@ -515,6 +538,40 @@ mod tests {
         ] {
             assert!(super::event(&answered, &me).is_none());
         }
+    }
+
+    /// A message that invokes this bot's command reads as `command`
+    /// alone; one that invokes another bot's reads as plain `chat`.
+    #[test]
+    fn a_command_of_this_bot_reads_as_command() {
+        let invoking = |bot: u8| {
+            let ExtEvent::Chat { channel, chat } = ann_says("/roll  2d20 ", Vec::new()) else {
+                unreachable!()
+            };
+            let command = Some(howl_proto::Invoke {
+                bot: uid(bot),
+                name: "roll".into(),
+            });
+            ExtEvent::Chat {
+                channel,
+                chat: Chat { command, ..chat },
+            }
+        };
+        let line = super::event(&invoking(1), &uid(1)).unwrap();
+        assert!(line.line().starts_with(r#"{"t":"command","#));
+        assert_eq!(
+            value(line),
+            json!({
+                "t": "command", "channel": 1, "seq": 7, "at": 1_766_000_000_123u64,
+                "from": {"id": "02".repeat(32), "name": "阿青", "bot": false},
+                "name": "roll", "args": "2d20",
+            })
+        );
+        let other = value(super::event(&invoking(3), &uid(1)).unwrap());
+        assert_eq!(
+            (other["t"].as_str(), other["text"].as_str()),
+            (Some("chat"), Some("/roll  2d20 "))
+        );
     }
 
     #[test]

@@ -1,15 +1,16 @@
 //! `howl-bot dev`: the plugin on a server of its own, in this process, on
 //! loopback with a database in memory, with its manifest's scopes
 //! granted. A member named `dev` says each line of the input in the first
-//! channel, and every other user's message comes out as `name: text`.
+//! channel, as a command of the bot's when it starts with `/` and one's
+//! name, and every other user's message comes out as `name: text`.
 
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use howl_proto::{
-    ClientMsg, Keypair, Link, LinkError, Mention, Open, PING_INTERVAL, PublicKey, SayId, ServerKey,
-    ServerMsg, Token, User, UserId, valid_say,
+    ClientMsg, Invoke, Keypair, Link, LinkError, Mention, Open, PING_INTERVAL, PublicKey, SayId,
+    ServerKey, ServerMsg, Token, User, UserId, invoked, valid_say,
 };
 use howl_server::Server;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -72,8 +73,12 @@ pub async fn dev(
     };
     let mut runner = tokio::spawn(runner::run(options));
     eprintln!(
-        "howl-bot dev: type a line to say it; @{} mentions the bot",
-        manifest.name
+        "howl-bot dev: type a line to say it; @{} mentions the bot{}",
+        manifest.name,
+        match manifest.commands.first() {
+            Some(c) => format!(", /{} invokes its command", c.name),
+            None => String::new(),
+        }
     );
     let bot = UserId(*bot.public());
     let mut lines = BufReader::new(input).lines();
@@ -87,7 +92,13 @@ pub async fn dev(
                         continue;
                     }
                     let mentions = mentions(text, bot, &manifest.name);
-                    if let Err(e) = member.say(text, mentions).await {
+                    let declared = |name: &str| manifest.commands.iter().any(|c| c.name == name);
+                    let command = invoked(text).filter(|(name, _)| declared(name));
+                    let command = command.map(|(name, _)| Invoke {
+                        bot,
+                        name: name.into(),
+                    });
+                    if let Err(e) = member.say(text, mentions, command).await {
                         break Err(format!("the dev member's link failed: {e}"));
                     }
                 }
@@ -211,8 +222,13 @@ impl Member {
         self.link.send(msg).await
     }
 
-    /// Says `text` in this member's channel.
-    pub async fn say(&mut self, text: &str, mentions: Vec<Mention>) -> Result<(), LinkError> {
+    /// Says `text` in this member's channel, which may invoke `command`.
+    pub async fn say(
+        &mut self,
+        text: &str,
+        mentions: Vec<Mention>,
+        command: Option<Invoke>,
+    ) -> Result<(), LinkError> {
         let say = ClientMsg::Say {
             say_id: SayId::generate(),
             text: text.into(),
@@ -220,7 +236,7 @@ impl Member {
             image: None,
             file: None,
             channel: None,
-            command: None,
+            command,
         };
         self.link.send(&say).await
     }
