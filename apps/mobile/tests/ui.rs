@@ -2848,11 +2848,25 @@ fn command_list(os: Os) {
         a.screen().shows("Toss的命令")
     });
 
+    // A name two bots declare, typed whole, waits for a pick: send sends
+    // nothing, and the list stays.
+    app.type_text("id:message", "/roll 3d6").unwrap();
+    app.submit("id:message").unwrap();
+    until(&mut app, "the pick waits", |a| {
+        field(a) == "/roll 3d6" && listed(a, "id:commands").len() == 2
+    });
+    app.tap("id:command-row >> nth=0");
+    until(&mut app, "the pick kept the args", |a| {
+        field(a) == "/roll 3d6"
+    });
+    app.submit("id:message").unwrap();
     // What Dice hears first is the one sent to it: the first went to
     // Toss alone.
+    let heard = Some(("roll".to_owned(), "/roll 3d6".to_owned()));
+    assert_eq!(dice.command(), heard, "{os:?}: the pick decides");
     roll(&mut app, 0, "1d6");
     let heard = Some(("roll".to_owned(), "/roll 1d6".to_owned()));
-    assert_eq!(dice.command(), heard, "{os:?}: Dice heard only its own");
+    assert_eq!(dice.command(), heard, "{os:?}: Dice heard its own");
 }
 
 /// The dice bot, which says what it does and has `/roll`, on the server
@@ -2890,7 +2904,7 @@ fn bot_card(os: Os) {
     let dirs = tempfile::tempdir().unwrap();
     let dir = dirs.path();
     let key = howl_server::Keypair::generate();
-    let (link, server) = bot_server("杭州", (*key.public(), "Dice", dice_scopes()));
+    let (link, server) = bot_server("杭州", vec![(*key.public(), "Dice", dice_scopes())]);
     let addr = Invite::parse(&link).unwrap().addr;
     let dice = open_dice(&addr, server, key);
     let mut app = start(os, &dir.join("me"));

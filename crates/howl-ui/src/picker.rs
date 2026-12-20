@@ -26,6 +26,9 @@ pub struct Query {
     /// name.
     pub end: usize,
     pub text: String,
+    /// The name is written whole, as a waiting command's: rows match it
+    /// exactly, not as a prefix.
+    pub whole: bool,
 }
 
 /// A row a list keeps its highlight on by `key`, so the highlight stays on
@@ -92,6 +95,11 @@ impl<K: Clone + PartialEq> Cursor<K> {
     /// Escape: closed until the query changes.
     pub fn close(&mut self) {
         self.closed = true;
+    }
+
+    /// Open again after Escape.
+    pub fn open(&mut self) {
+        self.closed = false;
     }
 }
 
@@ -234,6 +242,15 @@ impl<R: Keyed + Clone + PartialEq + 'static> List<R> {
     pub fn close(&self) {
         let mut cursor = untracked(|| self.cursor());
         cursor.close();
+        self.cursor.set(cursor);
+    }
+
+    /// Open again after Escape, with the focus in the field, which the
+    /// list needs to show.
+    pub fn open(&self) {
+        self.field.at.focus();
+        let mut cursor = untracked(|| self.cursor());
+        cursor.open();
         self.cursor.set(cursor);
     }
 

@@ -855,6 +855,11 @@ fn composer(state: State) -> impl IntoElement {
     // field focused as the link dropped still takes Return, and the draft
     // stays then too.
     let send = move || {
+        // A name two bots declare goes nowhere until the user picks one:
+        // the / list shows again, after Escape too.
+        if commands.holds() {
+            return;
+        }
         if let Some(at) = untracked(|| state.conversation().filter(|_| state.live.online())) {
             drafts.update(|d| {
                 core(|c| c.send(d, &at));

@@ -2,8 +2,6 @@
 //! `Extension`, `FakeVideo`, and `bootstrap_invites`) used by desktop and
 //! mobile UI tests. Compiled only with the `testing` feature.
 
-/// What an `Extension::open_with` link asks for.
-pub use howl_proto::Wants;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};

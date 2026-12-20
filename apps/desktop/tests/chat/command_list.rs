@@ -165,6 +165,13 @@ fn slash_lists_the_bots_commands_and_a_pick_reaches_that_bot() {
     // open: Return picks, and the next Return sends.
     app.type_text("id:message", "/roll 1d4").unwrap();
     until(&mut app, "the list stays", |a| names(a).len() == 2);
+    // Escape closes it, and Return sends nothing: the list opens again.
+    app.press_key("escape").unwrap();
+    until(&mut app, "closed", |a| shown(a) == 0);
+    app.press_key("enter").unwrap();
+    until(&mut app, "the list again, the draft kept", |a| {
+        names(a).len() == 2 && field(a) == "/roll 1d4"
+    });
     app.press("id:commands >> role:button[/roll，抛硬币，Coin]")
         .unwrap();
     until(&mut app, "Coin's, the arguments kept", |a| {

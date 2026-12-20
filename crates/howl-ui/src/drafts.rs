@@ -214,13 +214,14 @@ impl Drafts {
 /// starts with, or before it, and the caret after the space. A white
 /// space already after the command serves.
 fn with_command(text: &str, name: &str) -> (String, usize) {
-    // Only a command, whole or begun, gives way: a draft that starts with
-    // a path such as `/tmp/a.txt` keeps it, after the command.
+    // Only a command, whole or begun, gives way: a lone `/` typed before
+    // the text drops, and a draft that starts with a path such as
+    // `/tmp/a.txt` keeps it, after the command.
     let rest = match text.strip_prefix('/') {
         Some(after) => {
-            let (word, rest) =
-                after.split_at(after.find(char::is_whitespace).unwrap_or(after.len()));
-            match word.chars().all(command_char) {
+            let end = after.find(|c| !command_char(c)).unwrap_or(after.len());
+            let (word, rest) = after.split_at(end);
+            match rest.is_empty() || rest.starts_with(char::is_whitespace) || word.is_empty() {
                 true => rest,
                 false => text,
             }
@@ -439,6 +440,11 @@ mod tests {
             with_command("/tmp/a.txt 请查收", "roll"),
             ("/roll /tmp/a.txt 请查收".into(), 6),
             "a path stays"
+        );
+        assert_eq!(
+            with_command("/今晚八点开会", "remind"),
+            ("/remind 今晚八点开会".into(), 8),
+            "a / typed before the text"
         );
     }
 }

@@ -4,12 +4,13 @@
 //! the draft, so a name two bots declare goes to the one picked.
 
 use howl_client::{ExtensionInfo, Invoke, Room, hears_commands, invoked};
-use nsh_core::prelude::{Memo, computed};
+use nsh_core::prelude::{Memo, computed, next_frame};
 
 use crate::drafts::Place;
 use crate::images::{self, Face};
 use crate::live::Live;
 use crate::picker::{Field, Keyed, List, Query, byte_at, utf16_len};
+use crate::task::owned;
 use crate::{scene, strings};
 
 /// The command the caret at `caret` writes in `text`: a `/` that starts
@@ -19,6 +20,7 @@ pub fn query(text: &str, caret: usize) -> Option<Query> {
     let before = &text[..byte_at(text, caret)];
     let typed = before.strip_prefix('/')?;
     (!typed.contains(char::is_whitespace)).then(|| Query {
+        whole: false,
         start: 0,
         end: utf16_len(before),
         text: typed.to_owned(),
@@ -36,6 +38,7 @@ pub fn unpicked(text: &str, picked: Option<&Invoke>, bots: &[ExtensionInfo]) -> 
     let declares = |b: &&ExtensionInfo| b.commands.iter().any(|c| c.name == name);
     let owners = bots.iter().filter(|b| hears_commands(b)).filter(declares);
     (owners.count() > 1).then(|| Query {
+        whole: true,
         start: 0,
         end: 1 + utf16_len(name),
         text: name.to_owned(),
@@ -121,6 +124,15 @@ pub fn rows(room: Option<&Room>, bots: &[ExtensionInfo], query: &str) -> Vec<Row
     rows
 }
 
+/// The rows for `q`: `rows`, and only the name itself while it is
+/// written whole and waits for a pick, so `/play` never offers
+/// `/playlist` then.
+pub fn offered(room: Option<&Room>, bots: &[ExtensionInfo], q: &Query) -> Vec<Row> {
+    (rows(room, bots, &q.text).into_iter())
+        .filter(|r| !q.whole || r.invoke.name == q.text)
+        .collect()
+}
+
 /// The list as a composer holds it, for the conversation the field
 /// writes in.
 #[derive(Clone, Copy)]
@@ -151,7 +163,7 @@ impl Picker {
                 };
                 live.servers.with(|servers| {
                     let server = servers.iter().find(|s| s.key == at.server);
-                    rows(server.and_then(|s| s.room.as_ref()), bots, &q.text)
+                    offered(server.and_then(|s| s.room.as_ref()), bots, q)
                 })
             })
         });
@@ -166,6 +178,36 @@ impl Picker {
     /// finds a command, and Escape did not close it.
     pub fn shows(&self) -> bool {
         self.list.shows()
+    }
+
+    /// Whether the draft starts with a command name that two bots or more
+    /// declare and the user picked none: it waits for a pick, focused or
+    /// not.
+    pub fn waits(&self) -> bool {
+        let Some(at) = self.place.get_untracked() else {
+            return false;
+        };
+        let Some(bots) = (self.live.extensions).with_untracked(|all| all.get(&at.server).cloned())
+        else {
+            return false;
+        };
+        (self.live.drafts).with_untracked(|d| unpicked(d.get(&at), d.picked(&at), &bots).is_some())
+    }
+
+    /// A send while the draft `waits` goes nowhere: the list opens again,
+    /// after Escape too. Whether it held the send.
+    pub fn holds(&self) -> bool {
+        let waits = self.waits();
+        if waits {
+            // On the next frame: a list that showed now would take the
+            // Return that sent as its own, and pick its first row.
+            let list = self.list;
+            owned(async move {
+                next_frame().await;
+                list.open();
+            });
+        }
+        waits
     }
 
     /// Whether the row of `invoke` is the highlighted one.
@@ -240,6 +282,30 @@ mod tests {
         assert_eq!((at.start, at.end, at.text.as_str()), (0, 3, "ro"));
         assert_eq!(query("/ro", 99).unwrap().text, "ro", "past the end");
         assert_eq!(query("/ro", 0), None, "before the /");
+    }
+
+    /// A name written whole that waits for a pick offers its owners
+    /// alone, not the longer names it starts.
+    #[test]
+    fn a_waiting_name_offers_its_owners_alone() {
+        let bots = [
+            dice(2, "Alpha", &["playlist"]),
+            dice(3, "Beta", &["play"]),
+            dice(4, "Gamma", &["play"]),
+        ];
+        let q = unpicked("/play jazz", None, &bots).unwrap();
+        let names: Vec<_> = (offered(None, &bots, &q).into_iter())
+            .map(|r| (r.bot, r.invoke.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Beta".into(), "play".into()),
+                ("Gamma".into(), "play".into())
+            ]
+        );
+        let typing = query("/play", 5).unwrap();
+        assert_eq!(offered(None, &bots, &typing).len(), 3, "while typing, all");
     }
 
     /// Each command of a bot that hears its commands, by bot name; a name

@@ -35,6 +35,7 @@ pub fn query(text: &str, caret: usize) -> Option<Query> {
         .next_back()
         .is_none_or(|c| !c.is_alphanumeric() || c.to_pinyin().is_some());
     opens.then(|| Query {
+        whole: false,
         start: utf16_len(&before[..at]),
         end: utf16_len(before),
         text: typed.to_owned(),

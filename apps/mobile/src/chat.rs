@@ -577,6 +577,13 @@ pub fn composer(state: State) -> impl IntoElement {
             .unwrap_or_default()
     };
     let send = move || {
+        // A name two bots declare goes nowhere until the user picks one
+        // in the / list, which shows it: Return picks there on a desktop.
+        // The phone's return key takes the focus first, so this asks the
+        // draft, not the list.
+        if commands.holds() {
+            return;
+        }
         if let Some(at) = untracked(|| state.chat_place().filter(|_| online())) {
             drafts.update(|d| {
                 core(|c| c.send(d, &at));
