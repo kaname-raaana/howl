@@ -5,7 +5,10 @@
 
 use std::collections::HashMap;
 
-use howl_proto::{ChannelId, ChatFile, Hash, MAX_MENTIONS, Mention, Picture, SayId};
+use howl_proto::{
+    ChannelId, ChatFile, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture, SayId,
+    Scopes, invoked,
+};
 
 use crate::view::{Color, Delivery, Names, UserId, id_suffix};
 
@@ -35,6 +38,8 @@ pub struct Line {
     pub delivery: Delivery,
     /// An extension's program said it, as `Chat::bot`.
     pub bot: bool,
+    /// The bot command it invokes, as `Chat::command`.
+    pub command: Option<Invoke>,
     /// News to this run: it came as `ServerMsg::Chat`, or in a `History`
     /// that caught up after the link dropped; not in the first `History` of
     /// a channel, a page, or from disk.
@@ -136,6 +141,27 @@ pub fn mention_text(id: UserId, people: &[Person]) -> Option<String> {
             .any(|p| p.id != id && p.name.starts_with(&longer));
     let plain = (!shared).then_some(plain);
     plain.into_iter().chain([suffixed]).find(alone)
+}
+
+/// The command of a bot's that `text` invokes, by the name `invoked`
+/// gives: the one bot online that may hear its commands, as its grant
+/// within what it wants holds `CHAT_COMMANDS`, and declares the name.
+/// `None` when no bot or several do, so the user picks one.
+pub fn command(text: &str, bots: &[ExtensionInfo]) -> Option<Invoke> {
+    let (name, _) = invoked(text)?;
+    let hears = |b: &&ExtensionInfo| {
+        b.online
+            && (b.grant & b.wants).contains(Scopes::CHAT_COMMANDS)
+            && b.commands.iter().any(|c| c.name == name)
+    };
+    let mut owners = bots.iter().filter(hears);
+    match (owners.next(), owners.next()) {
+        (Some(bot), None) => Some(Invoke {
+            bot: bot.id,
+            name: name.into(),
+        }),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -452,5 +478,69 @@ mod tests {
             name,
             bot: false,
         }
+    }
+
+    fn bot(n: u8, grant: Scopes, online: bool, commands: &[&str]) -> ExtensionInfo {
+        let commands = (commands.iter())
+            .map(|c| howl_proto::Command {
+                name: (*c).into(),
+                args: String::new(),
+                about: String::new(),
+            })
+            .collect();
+        ExtensionInfo {
+            id: UserId([n; 32]),
+            name: format!("bot{n}"),
+            avatar: None,
+            version: "1".into(),
+            wants: Scopes::ALL,
+            grant,
+            decided: Scopes::ALL,
+            enabled: true,
+            online,
+            by: None,
+            at: 0,
+            new_name: None,
+            about: String::new(),
+            commands,
+        }
+    }
+
+    /// A typed command goes to its one bot online that may hear it: none
+    /// or two such bots leave the choice to the user.
+    #[test]
+    fn a_command_resolves_to_its_one_bot() {
+        let hears = Scopes::CHAT_COMMANDS;
+        let dice = bot(1, hears, true, &["roll", "flip"]);
+        let to = |text: &str, bots: &[ExtensionInfo]| command(text, bots).map(|i| (i.bot, i.name));
+        let roll = Some((dice.id, "roll".to_owned()));
+        assert_eq!(to("/roll 2d20", std::slice::from_ref(&dice)), roll);
+        assert_eq!(to("/roll", std::slice::from_ref(&dice)), roll);
+        assert_eq!(
+            to("/flip\nnow", std::slice::from_ref(&dice)),
+            Some((dice.id, "flip".into()))
+        );
+        for text in ["roll", "/rolls", "/roll2d20", " /roll", "/", "hi /roll"] {
+            assert_eq!(to(text, std::slice::from_ref(&dice)), None, "{text}");
+        }
+        let unheard = bot(2, Scopes::CHAT_WRITE, true, &["roll"]);
+        let offline = bot(3, hears, false, &["roll"]);
+        assert_eq!(to("/roll", &[dice.clone(), unheard, offline]), roll);
+        let wants_less = ExtensionInfo {
+            wants: Scopes::CHAT_WRITE,
+            ..bot(4, hears, true, &["roll"])
+        };
+        assert_eq!(to("/roll", &[dice.clone(), wants_less]), roll);
+        assert_eq!(to("/roll", &[]), None);
+        let twin = bot(5, hears, true, &["roll"]);
+        assert_eq!(
+            to("/roll", &[dice.clone(), twin]),
+            None,
+            "two bots: the user picks"
+        );
+        assert_eq!(
+            to("/flip", &[dice, bot(6, hears, true, &["roll"])]),
+            Some((UserId([1; 32]), "flip".into()))
+        );
     }
 }

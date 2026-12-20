@@ -326,6 +326,8 @@ impl Peer {
 /// server ends the link, as when an admin disables or removes it.
 pub struct Extension {
     acts: tokio::sync::mpsc::UnboundedSender<howl_proto::ExtAct>,
+    /// Each command it hears: the name and the whole text.
+    commands: Mutex<mpsc::Receiver<(String, String)>>,
 }
 
 impl Extension {
@@ -341,20 +343,35 @@ impl Extension {
         name: &str,
         scopes: crate::Scopes,
     ) -> Extension {
-        use howl_proto::{ExtAct, ExtEvent, LinkError, Open, Wants};
+        let wants = howl_proto::Wants {
+            api: 1,
+            version: "1.0".into(),
+            scopes,
+            about: String::new(),
+            commands: Vec::new(),
+        };
+        Self::open_with(addr, server, me, link, name, wants)
+    }
+
+    /// As `open`, with all its link asks for: what it says it does and
+    /// its commands, too.
+    pub fn open_with(
+        addr: SocketAddr,
+        server: ServerKey,
+        me: howl_proto::Keypair,
+        link: Option<Token>,
+        name: &str,
+        wants: howl_proto::Wants,
+    ) -> Extension {
+        use howl_proto::{ExtAct, ExtEvent, LinkError, Open};
         let (acts, mut told) = tokio::sync::mpsc::unbounded_channel::<ExtAct>();
         let (welcome_tx, welcome_rx) = mpsc::channel();
+        let (command_tx, commands) = mpsc::channel();
         let open = Open::Extension {
             name: name.into(),
             avatar: None,
             link,
-            wants: Wants {
-                api: 1,
-                version: "1.0".into(),
-                scopes,
-                about: String::new(),
-                commands: Vec::new(),
-            },
+            wants,
         };
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -382,6 +399,12 @@ impl Extension {
                             None => break,
                         },
                         heard = link.recv::<ExtEvent>() => match heard {
+                            Ok(ExtEvent::Chat { chat, .. }) => {
+                                if let Some(c) = chat.command {
+                                    let _ = command_tx.send((c.name, chat.text));
+                                }
+                                continue;
+                            }
                             Ok(_) | Err(LinkError::Unknown(_)) => continue,
                             Err(_) => break,
                         },
@@ -397,7 +420,17 @@ impl Extension {
         if let Err(why) = welcomed.expect("the server's answer") {
             panic!("{name} not welcomed: {why}");
         }
-        Extension { acts }
+        Extension {
+            acts,
+            commands: Mutex::new(commands),
+        }
+    }
+
+    /// The next command it hears within 10 s, as its name and the
+    /// message's text; `None` when none comes.
+    pub fn command(&self) -> Option<(String, String)> {
+        let commands = self.commands.lock().unwrap();
+        commands.recv_timeout(Duration::from_secs(10)).ok()
     }
 
     /// Says `text` in `channel`, as `CHAT_WRITE` lets it.

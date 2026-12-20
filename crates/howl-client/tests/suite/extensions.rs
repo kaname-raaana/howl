@@ -1,8 +1,9 @@
 //! Extensions through the client's public API against a real server: the
 //! list every member sees, the link an admin makes, and the bot mark.
 
-use howl_client::{Action, AdminChange, Denied, Scopes, UserId};
-use howl_proto::{ExtEvent, Keypair, Open, Wants};
+use howl_client::harness::Extension;
+use howl_client::{Action, AdminChange, ChannelId, Denied, Scopes, UserId};
+use howl_proto::{Command, ExtEvent, Keypair, Open, Wants};
 use tokio::net::TcpStream;
 
 use crate::common::{TestServer, User};
@@ -105,4 +106,61 @@ fn members_see_the_extensions_an_admin_manages() {
     bob.until("Dice gone", |u| {
         u.extensions == Some(Vec::new()) && u.member(key, id).is_none()
     });
+}
+
+/// A member who types a bot's command reaches that bot, which hears it
+/// as its command, once the member's client knows the bot's commands.
+#[test]
+fn a_typed_command_reaches_its_bot() {
+    let server = TestServer::start(&["Lobby"]);
+    let key = server.key();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ann = User::start(dir.path(), "Ann", &[]);
+    ann.act(server.add_with(server.admin));
+    ann.act(Action::Connect(key));
+    ann.until("Ann online", |u| u.online(key));
+    ann.act(Action::CreateExtensionLink {
+        server: key,
+        request: 1,
+    });
+    ann.until("a link", |u| u.extension_links.contains_key(&1));
+    let link = ann.extension_links[&1].clone().unwrap();
+    let wants = Wants {
+        api: 1,
+        version: "1.0".into(),
+        scopes: Scopes::CHAT_COMMANDS | Scopes::CHAT_WRITE,
+        about: "掷骰子".into(),
+        commands: vec![Command {
+            name: "roll".into(),
+            args: "[NdM]".into(),
+            about: "掷骰子，默认 1d6".into(),
+        }],
+    };
+    let me = Keypair::generate();
+    let id = UserId(*me.public());
+    let dice = Extension::open_with(server.addr, key, me, link.token, "Dice", wants);
+    ann.act(Action::Admin {
+        server: key,
+        change: AdminChange::SetExtension {
+            id,
+            scopes: Scopes::CHAT_COMMANDS,
+            enabled: true,
+            wants: Scopes::ALL,
+            name: String::new(),
+        },
+    });
+    ann.until("Dice hears its commands", |u| {
+        u.extensions.as_ref().is_some_and(|l| {
+            l.iter().any(|e| {
+                e.id == id
+                    && e.online
+                    && e.grant.contains(Scopes::CHAT_COMMANDS)
+                    && e.about == "掷骰子"
+                    && e.commands.len() == 1
+            })
+        })
+    });
+    drop(ann.client.say(key, ChannelId(1), "/roll 2d20".into()));
+    let heard = dice.command();
+    assert_eq!(heard, Some(("roll".into(), "/roll 2d20".into())));
 }

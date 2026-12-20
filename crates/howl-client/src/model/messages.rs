@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use howl_proto::{
-    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, KEPT_MENTIONS, Mention, Picture,
-    Posted, SayId, ServerMsg, User, now_ms, valid_say,
+    ChannelInfo, ChannelRead, Chat as Said, ChatFile, ClientMsg, Invoke, KEPT_MENTIONS, Mention,
+    Picture, Posted, SayId, ServerMsg, User, now_ms, valid_say,
 };
 use tokio::time::Instant;
 
@@ -114,8 +114,8 @@ pub(super) fn own(
     me: &User,
     text: String,
     mentions: Vec<Mention>,
-    image: Option<Picture>,
-    file: Option<ChatFile>,
+    (image, file): (Option<Picture>, Option<ChatFile>),
+    command: Option<Invoke>,
 ) -> Line {
     // A server closes a link for a message it cannot take.
     assert!(
@@ -136,6 +136,7 @@ pub(super) fn own(
         file,
         delivery: Delivery::Failed,
         bot: false,
+        command,
         live: true,
     }
 }
@@ -628,6 +629,7 @@ impl Messages {
                 file: said.file,
                 delivery: Delivery::Sent,
                 bot: said.bot,
+                command: said.command,
                 live: came != Came::Old,
             },
         };

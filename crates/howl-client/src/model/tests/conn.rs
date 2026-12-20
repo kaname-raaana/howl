@@ -41,6 +41,7 @@ fn a_lost_link_retries_with_growing_waits_and_comes_back_where_it_was() {
     assert_eq!(
         out,
         [
+            Out::Send(A, ClientMsg::Extensions),
             set_state(A, true, false),
             Out::Send(A, ClientMsg::Move(ChannelId(2))),
         ]
