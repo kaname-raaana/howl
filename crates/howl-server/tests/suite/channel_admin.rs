@@ -31,6 +31,7 @@ async fn says(who: &mut Session, text: &str) {
         mentions: Vec::new(),
         image: None,
         file: None,
+        command: None,
     })
     .await;
     loop {

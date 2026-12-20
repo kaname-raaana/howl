@@ -426,6 +426,8 @@ mod tests {
             by: None,
             at: 0,
             new_name: None,
+            about: String::new(),
+            commands: Vec::new(),
         }
     }
 

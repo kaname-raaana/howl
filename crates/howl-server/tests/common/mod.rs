@@ -561,6 +561,8 @@ impl Bot {
             api: 1,
             version: "0.1.0".into(),
             scopes,
+            about: String::new(),
+            commands: Vec::new(),
         };
         let open = Open::Extension {
             name: name.into(),

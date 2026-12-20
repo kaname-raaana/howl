@@ -5,11 +5,11 @@ use super::*;
 use crate::rev::{MIN_PEER_REV, WIRE_REV, released};
 use crate::{
     Availability, Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId,
-    ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color, Denied,
-    ExtAct, ExtEvent, ExtensionInfo, Hash, InviteInfo, LaneId, LaneSetup, MemberInfo, Mention,
-    Open, Picture, Posted, Reach, Role, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
-    ShareInfo, ShareKind, ShareRefusal, Token, User, UserId, VoiceId, VoiceQuality, VoiceSetup,
-    VoiceState, Wants,
+    ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color,
+    Command, Denied, ExtAct, ExtEvent, ExtensionInfo, Hash, InviteInfo, Invoke, LaneId, LaneSetup,
+    MemberInfo, Mention, Open, Picture, Posted, Reach, Role, SayId, Scopes, ServerInfo, ServerMsg,
+    ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token, User, UserId, VoiceId,
+    VoiceQuality, VoiceSetup, VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -126,6 +126,7 @@ fn chat(seq: u64) -> Chat {
             size: 70_000,
         }),
         bot: false,
+        command: None,
     }
 }
 
@@ -157,8 +158,9 @@ fn candidates() -> Vec<SocketAddr> {
 }
 
 /// One sample at least of every variant of every root type, named for the
-/// corpus.
-fn samples() -> Vec<(String, Sample)> {
+/// corpus, with the first revision whose corpus holds it: a sample added
+/// after its root's revision was released stays out of that corpus.
+fn samples() -> Vec<(String, Sample, u16)> {
     use ClientMsg as C;
     use Sample::{
         BlobReply as Reply, BlobReq as Req, Client, ExtAct as Act, ExtEvent as Event, Open as O,
@@ -210,6 +212,7 @@ fn samples() -> Vec<(String, Sample)> {
             image: None,
             file: None,
             channel: None,
+            command: None,
         }),
         Client(C::Say {
             say_id: SayId([7; 6]),
@@ -218,6 +221,7 @@ fn samples() -> Vec<(String, Sample)> {
             image: chat(1).image,
             file: None,
             channel: Some(ChannelId(2)),
+            command: None,
         }),
         Client(C::Rename("Ann Lee".into())),
         Client(C::Members),
@@ -526,6 +530,8 @@ fn samples() -> Vec<(String, Sample)> {
                 api: 1,
                 version: "0.1.0".into(),
                 scopes: Scopes::PRESENCE | Scopes::CHAT_WRITE,
+                about: String::new(),
+                commands: Vec::new(),
             },
         }),
         Client(C::Extensions),
@@ -543,7 +549,7 @@ fn samples() -> Vec<(String, Sample)> {
             name: "骰子".into(),
             avatar: None,
             version: "0.1.0".into(),
-            wants: Scopes::ALL,
+            wants: Scopes(0b1111),
             grant: Scopes::PRESENCE,
             decided: Scopes::PRESENCE | Scopes::CHAT_READ,
             enabled: true,
@@ -551,6 +557,8 @@ fn samples() -> Vec<(String, Sample)> {
             by: Some(id(1)),
             at: 1_765_000_000_000,
             new_name: Some("Dice".into()),
+            about: String::new(),
+            commands: Vec::new(),
         }])),
         Server(S::ExtensionLink {
             token: Token([2; 16]),
@@ -592,7 +600,7 @@ fn samples() -> Vec<(String, Sample)> {
             re: u32::MAX,
             why: Denied::NoScope,
         }),
-        Event(ExtEvent::Granted(Scopes::ALL)),
+        Event(ExtEvent::Granted(Scopes(0b1111))),
         Event(ExtEvent::Pong),
         Event(ExtEvent::Closed(CloseReason::Disabled)),
         Event(ExtEvent::Closed(CloseReason::TooOften)),
@@ -624,13 +632,96 @@ fn samples() -> Vec<(String, Sample)> {
             note: None,
         }),
     ]);
+    // Revision 4: a bot's about and commands, and the command a message
+    // invokes.
+    let from_4 = out.len();
+    let roll = || Command {
+        name: "roll".into(),
+        args: "[NdM]".into(),
+        about: "掷骰子".into(),
+    };
+    let invoke = || {
+        Some(Invoke {
+            bot: id(5),
+            name: "roll".into(),
+        })
+    };
+    out.extend([
+        O(Open::Extension {
+            name: "骰子".into(),
+            avatar: None,
+            link: None,
+            wants: Wants {
+                api: 1,
+                version: "0.2.0".into(),
+                scopes: Scopes::CHAT_COMMANDS | Scopes::CHAT_WRITE,
+                about: "掷骰子，结果发在频道里".into(),
+                commands: vec![roll()],
+            },
+        }),
+        Client(C::Say {
+            say_id: SayId([8; 6]),
+            text: "/roll 2d20".into(),
+            mentions: vec![],
+            image: None,
+            file: None,
+            channel: Some(ChannelId(1)),
+            command: invoke(),
+        }),
+        Server(S::Chat {
+            channel: ChannelId(1),
+            chat: Chat {
+                text: "/roll 2d20".into(),
+                mentions: vec![],
+                image: None,
+                file: None,
+                command: invoke(),
+                ..chat(44)
+            },
+        }),
+        Server(S::Extensions(vec![ExtensionInfo {
+            id: id(5),
+            name: "骰子".into(),
+            avatar: None,
+            version: "0.2.0".into(),
+            wants: Scopes::ALL,
+            grant: Scopes::CHAT_COMMANDS,
+            decided: Scopes::ALL,
+            enabled: true,
+            online: true,
+            by: Some(id(1)),
+            at: 1_765_000_000_000,
+            new_name: None,
+            about: "掷骰子".into(),
+            commands: vec![
+                roll(),
+                Command {
+                    name: "dice_2-x".into(),
+                    args: String::new(),
+                    about: String::new(),
+                },
+            ],
+        }])),
+        Event(ExtEvent::Chat {
+            channel: ChannelId(1),
+            chat: Chat {
+                text: "/roll".into(),
+                mentions: vec![],
+                image: None,
+                file: None,
+                command: invoke(),
+                ..chat(45)
+            },
+        }),
+    ]);
     let mut named = Vec::new();
-    for sample in out {
+    for (i, sample) in out.into_iter().enumerate() {
         let n = named
             .iter()
-            .filter(|(_, s): &&(String, Sample)| s.root() == sample.root())
+            .filter(|(_, s, _): &&(String, Sample, u16)| s.root() == sample.root())
             .count();
-        named.push((format!("{}.{n}", sample.root()), sample));
+        let first = if i < from_4 { 1 } else { 4 };
+        named.push((format!("{}.{n}", sample.root()), sample, first));
     }
     named
 }
@@ -654,8 +745,8 @@ fn the_samples_hold_every_variant_of_every_root() {
     for rev in MIN_PEER_REV..=WIRE_REV {
         for (root, _, since) in ROOTS.into_iter().filter(|(.., since)| *since <= rev) {
             let seen: BTreeSet<u32> = (samples.iter())
-                .filter(|(_, s)| s.root() == root)
-                .filter_map(|(_, s)| s.wire(rev).ok())
+                .filter(|(_, s, _)| s.root() == root)
+                .filter_map(|(_, s, _)| s.wire(rev).ok())
                 .map(|bytes| Reader { buf: &bytes, rev }.variant().unwrap())
                 .collect();
             assert_eq!(seen, variants(root, rev), "{root} at {rev}, since {since}");
@@ -875,7 +966,10 @@ fn reads_as(sample: &Sample, bytes: &[u8], rev: u16, name: &str) {
 /// of a variant the revision lacks has none.
 fn corpus_text(rev: u16) -> String {
     let mut text = String::new();
-    for (name, sample) in samples() {
+    for (name, sample, first) in samples() {
+        if rev < first {
+            continue;
+        }
         match sample.wire(rev) {
             Ok(bytes) => {
                 reads_as(&sample, &bytes, rev, &name);
@@ -994,7 +1088,7 @@ fn the_corpus_reads_as_the_samples() {
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&bytes[i..i + 2], 16).unwrap())
                 .collect();
-            let (_, sample) = samples.iter().find(|(n, _)| n == name).unwrap();
+            let (_, sample, _) = samples.iter().find(|(n, ..)| n == name).unwrap();
             reads_as(sample, &bytes, rev, name);
         }
     }

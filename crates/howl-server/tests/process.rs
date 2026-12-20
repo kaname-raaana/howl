@@ -126,6 +126,7 @@ async fn sigterm_stops_the_server_with_the_chat_saved_and_reports_a_reader() {
         mentions: Vec::new(),
         image: None,
         file: None,
+        command: None,
     })
     .await
     .unwrap();

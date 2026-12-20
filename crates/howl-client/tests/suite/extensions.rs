@@ -55,6 +55,8 @@ fn members_see_the_extensions_an_admin_manages() {
             api: 1,
             version: "1.0".into(),
             scopes: Scopes::PRESENCE | Scopes::CHAT_WRITE,
+            about: String::new(),
+            commands: Vec::new(),
         };
         let open = Open::Extension {
             name: "Dice".into(),

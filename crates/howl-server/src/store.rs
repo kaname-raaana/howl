@@ -939,6 +939,7 @@ fn chat_row(row: &rusqlite::Row, i: usize) -> rusqlite::Result<Chat> {
         image,
         file,
         bot: row.get(i + 14)?,
+        command: None,
     })
 }
 
@@ -1476,6 +1477,7 @@ mod tests {
             image: None,
             file: None,
             bot: false,
+            command: None,
         }
     }
 

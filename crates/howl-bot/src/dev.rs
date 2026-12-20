@@ -220,6 +220,7 @@ impl Member {
             image: None,
             file: None,
             channel: None,
+            command: None,
         };
         self.link.send(&say).await
     }

@@ -424,6 +424,7 @@ mod tests {
                 image: None,
                 file: None,
                 bot: false,
+                command: None,
             },
         }
     }

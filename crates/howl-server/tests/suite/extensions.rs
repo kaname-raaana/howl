@@ -84,6 +84,7 @@ async fn member_says(who: &mut Session, text: &str, mentions: Vec<Mention>) {
         image: None,
         file: None,
         channel: None,
+        command: None,
     })
     .await;
 }

@@ -751,6 +751,8 @@ impl Book {
                 by: e.by,
                 at: e.at,
                 new_name: e.new_name.clone(),
+                about: String::new(),
+                commands: Vec::new(),
             })
             .collect()
     }
@@ -1353,6 +1355,8 @@ mod tests {
             api: 1,
             version: "0.1.0".into(),
             scopes,
+            about: String::new(),
+            commands: Vec::new(),
         }
     }
 

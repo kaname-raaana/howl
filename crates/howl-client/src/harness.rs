@@ -352,6 +352,8 @@ impl Extension {
                 api: 1,
                 version: "1.0".into(),
                 scopes,
+                about: String::new(),
+                commands: Vec::new(),
             },
         };
         std::thread::spawn(move || {

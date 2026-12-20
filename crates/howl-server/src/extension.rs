@@ -213,6 +213,8 @@ mod tests {
                 api: 1,
                 version: "1".into(),
                 scopes: Scopes::ALL,
+                about: String::new(),
+                commands: Vec::new(),
             },
         };
         let at = (UserId(peer), [127, 0, 0, 1].into(), 1);

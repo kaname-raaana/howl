@@ -843,6 +843,7 @@ mod tests {
             mentions: Vec::new(),
             image: None,
             file: None,
+            command: None,
         };
         let mut sent = vec![ClientMsg::SetState(Default::default())];
         sent.extend((0..MOVES).map(move_away));
@@ -1179,6 +1180,7 @@ mod tests {
             mentions: Vec::new(),
             image: None,
             file: None,
+            command: None,
         };
         link.send(&empty).await.unwrap();
         let closed = link.recv::<ServerMsg>().await.unwrap();
@@ -1204,6 +1206,7 @@ mod tests {
             }],
             image: None,
             file: None,
+            command: None,
         };
         link.send(&say).await.unwrap();
         assert_eq!(
