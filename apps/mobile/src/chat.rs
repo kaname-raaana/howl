@@ -691,6 +691,8 @@ fn mention_list(picker: Picker) -> impl IntoElement {
             .test_id("mentions")
             .child(
                 scroll()
+                    // A tap would only put the keyboard down.
+                    .keyboard_taps(KeyboardTaps::Always)
                     .max_h(move || px(list_height(&picker.rows())))
                     .child(each(
                         move || picker.rows(),
@@ -703,13 +705,24 @@ fn mention_list(picker: Picker) -> impl IntoElement {
 }
 
 /// The height of the rows the list shows before it scrolls, with the
-/// heads among them.
+/// heads among them, within the room between the page's header and the
+/// composer: above the keyboard of a small phone, six rows would run past
+/// the top of the screen, where no scroll reaches them.
 fn list_height(rows: &[mention::Row]) -> f32 {
     let l = &PHONE;
     let head = l.mention_head_top + l.mention_head_line + l.mention_head_bottom;
-    (rows.iter().take(mention::SHOWN))
+    let rows: f32 = (rows.iter().take(mention::SHOWN))
         .map(|r| l.mention_row + if r.opens { head } else { 0.0 })
-        .sum()
+        .sum();
+    // The header, the composer's row and its gaps, the list's padding.
+    let taken = safe_area().top.0
+        + l.hit
+        + crate::dock::page_end()
+        + l.touch
+        + 3.0 * l.bar_stack_gap
+        + l.mention_top
+        + l.bar_stack_gap;
+    rows.min((window().height.0 - taken).max(l.mention_row))
 }
 
 /// One person or bot, under its group's head when it opens the group.

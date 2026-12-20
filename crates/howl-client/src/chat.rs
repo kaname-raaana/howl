@@ -113,8 +113,9 @@ pub fn mentions(text: &str, people: &[Person]) -> Vec<Mention> {
 
 /// The mention of `id` that `mentions` resolves to `id` alone among
 /// `people`: "@" and their name, with their suffix when someone else has
-/// the same name, as `Names` compares names, or the name alone names
-/// someone else too. `None` when `id` is not in `people`, or when no text
+/// the same name, as `Names` compares names, when a longer name starts
+/// with theirs and a space, or when the name alone names someone else
+/// too. `None` when `id` is not in `people`, or when no text
 /// names it alone: a bot whose name spells a person's name and suffix.
 pub fn mention_text(id: UserId, people: &[Person]) -> Option<String> {
     let person = people.iter().find(|p| p.id == id)?;
@@ -126,7 +127,13 @@ pub fn mention_text(id: UserId, people: &[Person]) -> Option<String> {
     let names = Names::of(people.iter().map(|p| (p.id, p.name)));
     let plain = format!("@{}", person.name);
     let suffixed = plain.clone() + &id_suffix(id);
-    let shared = names.suffix(id, person.name).is_some();
+    // A longer name that starts with this one and a space, as "Ann Lee"
+    // after "Ann", would take the plain mention once the user writes on.
+    let longer = format!("{} ", person.name);
+    let shared = names.suffix(id, person.name).is_some()
+        || people
+            .iter()
+            .any(|p| p.id != id && p.name.starts_with(&longer));
     let plain = (!shared).then_some(plain);
     plain.into_iter().chain([suffixed]).find(alone)
 }
@@ -427,6 +434,15 @@ mod tests {
             "as shown"
         );
         assert_eq!(text(9, &[ann, posing]), None);
+        let lee = person(0x11, "Ann Lee");
+        assert_eq!(
+            text(0x3f, &[ann, lee]).as_deref(),
+            Some("@Ann#3f3f"),
+            "a longer name goes on with a space"
+        );
+        let written = "@Ann#3f3f Lee, here";
+        assert_eq!(mentions(written, &[ann, lee])[0].user, ann.id);
+        assert_eq!(text(0x11, &[ann, lee]).as_deref(), Some("@Ann Lee"));
         assert_eq!(text(7, &[ann]), None, "not among the people");
     }
 

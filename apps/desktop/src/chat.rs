@@ -889,8 +889,12 @@ fn mention_list(picker: Picker) -> impl IntoElement {
                 when: When::Always,
                 ..KeyOptions::default()
             };
-            on_key_with("up", keys(), move |_| picker.step(-1));
-            on_key_with("down", keys(), move |_| picker.step(1));
+            let held = || KeyOptions {
+                repeat: true,
+                ..keys()
+            };
+            on_key_with("up", held(), move |_| picker.step(-1));
+            on_key_with("down", held(), move |_| picker.step(1));
             on_key_with("enter", keys(), move |_| picker.choose());
             on_key_with("tab", keys(), move |_| picker.choose());
             on_key_with("escape", keys(), move |_| picker.close());
@@ -904,6 +908,9 @@ fn mention_list(picker: Picker) -> impl IntoElement {
                     + theme::SPACE_8
                     + theme::SPACE_4))
                 .p(px(theme::SPACE_3))
+                // A press on a row would end the field's editing first, its
+                // blur would hide the list, and the click would pick nothing.
+                .focusable(false)
                 .role(AccessibilityRole::List)
                 .label(strings::MENTION)
                 .test_id("mentions")

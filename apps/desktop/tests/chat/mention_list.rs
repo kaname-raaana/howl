@@ -115,6 +115,12 @@ fn at_lists_who_is_online_and_a_pick_mentions_them() {
     assert_eq!(field(&app), "@a", "the field keeps its text");
     app.type_text("id:message", "l").unwrap();
     until(&mut app, "open again", |a| names(a) == ["这个频道", "阿岚"]);
+    // Back to the query Escape closed: a new query all the same.
+    app.press_key("backspace").unwrap();
+    until(&mut app, "the closed query open", |a| {
+        field(a) == "@a" && names(a) == ["这个频道", "阿岚"]
+    });
+    app.type_text("id:message", "l").unwrap();
 
     // Return picks the highlighted row and sends nothing.
     app.press_key("enter").unwrap();

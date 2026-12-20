@@ -8,7 +8,7 @@
 
 use howl_client::{ChannelId, Member, MemberInfo, Person, Room, UserId, mention_text};
 use nsh_core::prelude::{
-    ElementRef, Memo, Selection, Signal, computed, element_ref, signal, untracked,
+    ElementRef, Memo, Selection, Signal, computed, effect, element_ref, signal, untracked,
 };
 use pinyin::ToPinyin;
 
@@ -18,7 +18,8 @@ use crate::language::Word;
 use crate::live::Live;
 use crate::{scene, strings};
 
-/// The rows the list shows before it scrolls.
+/// The rows the list shows before it scrolls; a phone may show fewer, to stay
+/// under its header.
 pub const SHOWN: usize = 6;
 
 /// The mention the user is writing: an `@` before the caret and what they
@@ -264,12 +265,23 @@ impl Picker {
                 .unwrap_or_default()
             })
         });
+        let cursor = signal(Cursor::default());
+        // Each new query is written back at once: a cursor that only a
+        // copy followed would bring Escape's close, or a moved highlight,
+        // back with an equal query typed later. Another conversation
+        // starts afresh.
+        effect(move || {
+            let (_, q) = (place.get(), query.get());
+            let mut fresh = Cursor::default();
+            fresh.follow(q.as_ref());
+            untracked(|| cursor.set(fresh));
+        });
         Picker {
             live,
             place,
             caret,
             focused: signal(false),
-            cursor: signal(Cursor::default()),
+            cursor,
             query,
             rows,
             field: element_ref(),
@@ -346,6 +358,9 @@ impl Picker {
         let text = self.live.drafts.with_untracked(|d| d.get(&at).to_owned());
         let (text, caret) = pick(&text, &q, row);
         self.live.drafts.update(|d| d.write(at, &text));
+        // A phone holds a value set while the input method composes, and
+        // drops it at the next key: pinyin typed to filter is composing.
+        self.field.commit_composition();
         self.caret.set(Some(caret));
         let caret = u32::try_from(caret).unwrap_or(u32::MAX);
         self.field.set_selection(caret, caret);
