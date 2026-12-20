@@ -1,12 +1,16 @@
 //! The sheets, one at a time. iOS presents them as the system's page
 //! sheets at their detents; Android draws Material 3 bottom sheets.
 
+use std::rc::Rc;
+
+use howl_ui::core::{ServerKey, UserId};
 use howl_ui::scene::full_name;
 use howl_ui::strings;
 use howl_ui::theme::PHONE;
 use nsh_core::prelude::*;
 
-use crate::parts::{SheetHost, Surface, page, present};
+use crate::extensions::{self, Over};
+use crate::parts::{Deeper, SheetHost, Surface, page, present};
 use crate::state::{Sheet, State};
 
 pub fn sheets(state: State) -> impl IntoElement {
@@ -69,6 +73,7 @@ fn content(state: State, host: SheetHost) -> AnyElement {
             )
             .into_element()
         }
+        Sheet::Bot(server, id) => bot(state, server, id, host).into_element(),
         Sheet::ServerSettings(server) => {
             crate::server_settings::sheet(state, server, host).into_element()
         }
@@ -103,4 +108,30 @@ fn content(state: State, host: SheetHost) -> AnyElement {
         )
         .into_element(),
     }
+}
+
+/// A bot's card, with the extension's admin page pushed over it
+/// by 管理扩展.
+fn bot(state: State, server: ServerKey, id: UserId, host: SheetHost) -> impl IntoElement {
+    let managing = signal(false);
+    let up = move || managing.set(false);
+    let named = move || crate::bot::name(state, server, id);
+    let manage = move || managing.set(true);
+    present(
+        host,
+        named,
+        PHONE.sheet_bot,
+        crate::bot::page(state, server, id, Some(manage)),
+        Some(Deeper {
+            shown: Rc::new(move || managing.get()),
+            up: Rc::new(up),
+            pages: vec![
+                when(
+                    move || managing.get(),
+                    move || extensions::over_page(state, server, Over::One(id), up),
+                )
+                .into_element(),
+            ],
+        }),
+    )
 }

@@ -39,6 +39,15 @@ impl Place {
     }
 }
 
+/// Where the composer of `at` puts the focus and the caret next: a
+/// command of a bot's card went into its draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fill {
+    pub at: Place,
+    /// In UTF-16 units, as the field counts.
+    pub caret: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Draft {
     text: String,

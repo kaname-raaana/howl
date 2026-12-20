@@ -186,4 +186,11 @@ define_flows! {
     /// declare is a row of each. A pick writes the command and sends the
     /// message to that bot, and the command shows as a chip in the chat.
     COMMAND_LIST = "command_list",
+    /// A press on a bot, in the channel tree, the chat, the notifications
+    /// or a member's extension list, opens its card: what it does, its
+    /// commands, what it may do and who added it. A command opens the
+    /// chat with `/name ` in the field and sends nothing; an online admin
+    /// goes on with 管理扩展. A bot takes no voice card and opens no
+    /// volume.
+    BOT_CARD = "bot_card",
 }

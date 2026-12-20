@@ -26,8 +26,21 @@ use crate::state::State;
 pub enum Over {
     /// 添加扩展: the link it made.
     Add,
-    /// One extension.
+    /// One extension, for an admin.
     One(UserId),
+    /// A bot's card, for anyone else.
+    Card(UserId),
+}
+
+impl Over {
+    /// What a press on `row` opens.
+    fn of(row: &ExtensionRow) -> Over {
+        if row.manage {
+            Over::One(row.id)
+        } else {
+            Over::Card(row.id)
+        }
+    }
 }
 
 /// The 扩展 row's tile on the server settings page.
@@ -59,6 +72,7 @@ pub fn over_page(
             };
             page("extension", name, Surface::Form, one(state, server, id, up))
         }
+        Over::Card(id) => crate::bot::page(state, server, id, None::<fn()>),
     }
     .on_dismiss(up)
 }
@@ -105,8 +119,7 @@ pub fn page_content(
                         rows,
                         |r| r.id,
                         move |r, at| {
-                            row(r, at, true)
-                                .on_press(move || open(Over::One(r.with_untracked(|r| r.id))))
+                            row(r, at, true).on_press(move || open(r.with_untracked(Over::of)))
                         },
                     ))
                 },
@@ -115,7 +128,7 @@ pub fn page_content(
 }
 
 /// The members page's 扩展 group, while the server has any: each row opens
-/// its extension's page, which a member only reads.
+/// its bot's card.
 pub fn members_group(
     state: State,
     server: ServerKey,
@@ -135,8 +148,7 @@ pub fn members_group(
                     rows,
                     |r| r.id,
                     move |r, at| {
-                        row(r, at, false)
-                            .on_press(move || open(Over::One(r.with_untracked(|r| r.id))))
+                        row(r, at, false).on_press(move || open(r.with_untracked(Over::of)))
                     },
                 ),
             )
@@ -144,9 +156,9 @@ pub fn members_group(
     )
 }
 
-/// An extension's row: its face, its name, and its version, state and
-/// whether it is online under it. On the 扩展 page, where an admin acts,
-/// a dot marks one with something to decide.
+/// An extension's row: its face, its name, and `ExtensionRow::line` under
+/// it. On the 扩展 page, where an admin acts, a dot marks one with
+/// something to decide.
 fn row(row: ReadSignal<ExtensionRow>, at: ReadSignal<usize>, marked: bool) -> View {
     let l = &PHONE;
     let asks = move || marked && row.with(|r| r.state.asks_admin());
@@ -192,7 +204,7 @@ fn heading(row: impl Fn() -> ExtensionRow + Copy + 'static) -> impl IntoElement 
                 .gap(px(SPACE_1))
                 .child(label(move || row().name, l.row_title).truncate())
                 .child(
-                    label(move || row().detail(), l.body)
+                    label(move || row().line(), l.body)
                         .text_color(move || colors().text_secondary)
                         .truncate(),
                 ),

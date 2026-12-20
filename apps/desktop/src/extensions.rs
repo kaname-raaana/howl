@@ -1,7 +1,8 @@
 //! The server's extensions in the server settings window: their group on
 //! 成员, which every member sees; the 扩展 page, an admin's, with 添加扩展;
-//! and one extension's page in place of either, with a switch for each
-//! permission, which an admin turns and approves, and anyone else reads.
+//! and, for an admin, one extension's page in place of either, with a
+//! switch for each permission to turn and approve. Anyone else's press on
+//! an extension opens the bot's card.
 
 use howl_ui::core::{ServerKey, UserId};
 use howl_ui::extensions::{
@@ -12,13 +13,14 @@ use howl_ui::motion::Feedback;
 use howl_ui::theme::{self, colors};
 use howl_ui::{images, strings};
 use nsh_core::element::set_clipboard_text;
+use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::controls::{
     Button, button, empty_note, form_row, group, section_header, separator, switch,
 };
 use crate::parts::{Typeset, avatar, bot_badge, face, icon, new_request_badge, spinner, tip};
-use crate::state::State;
+use crate::state::{BotCardAt, State};
 use crate::volume::ask;
 
 fn shown_key(state: State) -> Option<ServerKey> {
@@ -74,23 +76,49 @@ pub fn page(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
 }
 
 fn list(state: State, open: Signal<Option<UserId>>) -> impl IntoElement {
-    group().child(each(
-        move || rows(state).unwrap_or_default(),
-        |r| r.id,
-        move |r, at| {
-            let first = move || at.get() == 0;
-            view()
-                .child(when(move || !first(), separator))
-                .child(row(r, open))
-        },
-    ))
+    // The bot card a member's row opens, in this window. A command goes
+    // on in the main window's chat.
+    let card = signal(None);
+    group()
+        .child(each(
+            move || rows(state).unwrap_or_default(),
+            |r| r.id,
+            move |r, at| {
+                let first = move || at.get() == 0;
+                view()
+                    .child(when(move || !first(), separator))
+                    .child(row(state, r, open, card))
+            },
+        ))
+        .child(crate::bot_card::popover(state, card, move || {
+            state.server_settings_open.set(false)
+        }))
 }
 
 /// An extension: its face, dimmed while its program is offline, its name
 /// and 机器人, an icon while an admin has something to decide or it is
-/// disabled, and its version and state in the tooltip. A press opens its
-/// page.
-fn row(row: ReadSignal<ExtensionRow>, open: Signal<Option<UserId>>) -> impl IntoElement {
+/// disabled, and its version and state in the tooltip. For an admin a
+/// press opens its page; for anyone else the line under the name says
+/// what it does, and a press or a right click opens the bot's card.
+fn row(
+    state: State,
+    row: ReadSignal<ExtensionRow>,
+    open: Signal<Option<UserId>>,
+    card: Signal<Option<BotCardAt>>,
+) -> impl IntoElement {
+    let at = element_ref();
+    let manage = move || row.with(|r| r.manage);
+    let press = move |anchor: Option<OverlayAnchor>| {
+        let id = row.with_untracked(|r| r.id);
+        if untracked(manage) {
+            open.set(Some(id));
+            return;
+        }
+        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
+        if let (Some(key), Some(anchor)) = (untracked(move || shown_key(state)), anchor) {
+            state.open_bot_card(card, key, id, anchor);
+        }
+    };
     let online = move || row.with(|r| r.online);
     let state_icon = move || {
         let s = row.with(|r| r.state);
@@ -113,7 +141,13 @@ fn row(row: ReadSignal<ExtensionRow>, open: Signal<Option<UserId>>) -> impl Into
         .label(move || row.with(ExtensionRow::spoken))
         .tooltip(tip(move || row.with(ExtensionRow::detail)))
         .test_id("extension-row")
-        .on_press(move || open.set(Some(row.with_untracked(|r| r.id))))
+        .element_ref(&at)
+        .on_press(move || press(None))
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            if !untracked(manage) {
+                press(Some(OverlayAnchor::Point(e.page_position)));
+            }
+        })
         .child(
             view()
                 .opacity(move || theme::dimmed(!online()))
@@ -127,28 +161,44 @@ fn row(row: ReadSignal<ExtensionRow>, open: Signal<Option<UserId>>) -> impl Into
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap(px(theme::SPACE_3))
+                .gap(px(theme::SPACE_1))
                 .child(
-                    text(move || row.with(|r| r.name.clone()))
-                        .font(theme::FONT_BODY)
-                        .text_color(move || {
-                            if online() {
-                                colors().text_primary
-                            } else {
-                                colors().text_secondary
-                            }
-                        })
-                        .one_line(),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(theme::SPACE_3))
+                        .child(
+                            text(move || row.with(|r| r.name.clone()))
+                                .font(theme::FONT_BODY)
+                                .text_color(move || {
+                                    if online() {
+                                        colors().text_primary
+                                    } else {
+                                        colors().text_secondary
+                                    }
+                                })
+                                .one_line(),
+                        )
+                        .child(bot_badge()),
                 )
-                .child(bot_badge()),
+                .child(when(
+                    move || !manage(),
+                    move || {
+                        text(move || row.with(ExtensionRow::line))
+                            .font(theme::FONT_META)
+                            .text_color(move || colors().text_secondary)
+                            .one_line()
+                    },
+                )),
         )
         .child(dynamic(move || {
             state_icon().map(|(name, color)| icon(name, theme::ICON_SM, move || color))
         }))
-        .child(icon("chevron-right", theme::ICON_SM, move || {
-            colors().text_tertiary
+        // The page goes on in place; the card opens over the row.
+        .child(when(manage, || {
+            icon("chevron-right", theme::ICON_SM, move || {
+                colors().text_tertiary
+            })
         }))
 }
 

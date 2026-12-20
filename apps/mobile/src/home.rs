@@ -726,7 +726,11 @@ fn person(state: State, id: UserId) -> impl IntoElement {
             if untracked(me) {
                 state.show_side(Side::Me(None));
             } else if let Some(server) = untracked(|| state.live.server()) {
-                state.sheet.set(Some(Sheet::Volume(server.key, id)));
+                if untracked(bot) {
+                    state.open_bot(server.key, id);
+                } else {
+                    state.sheet.set(Some(Sheet::Volume(server.key, id)));
+                }
             }
         })
         .child(guide())

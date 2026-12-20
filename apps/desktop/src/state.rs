@@ -18,6 +18,10 @@ use nsh_core::prelude::*;
 use crate::drag::Mover;
 use crate::parts::{Face, face};
 
+/// The bot whose card is open, on which server, and what the card is
+/// placed against.
+pub type BotCardAt = (ServerKey, UserId, OverlayAnchor);
+
 /// What the dock opens above itself; one at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DockPopover {
@@ -50,6 +54,8 @@ pub struct State {
     pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
     /// Whose popover is open, and what it is placed against.
     pub volume: Signal<Option<(UserId, OverlayAnchor)>>,
+    /// The bot whose card is open in the main window.
+    pub bot: Signal<Option<BotCardAt>>,
     /// The server just added, which comes into view once the core lists
     /// it.
     pub joining: Signal<Option<ServerKey>>,
@@ -57,6 +63,9 @@ pub struct State {
     /// The settings window's page; it opens on the one it showed last.
     pub settings_page: Signal<Page>,
     pub server_settings_open: Signal<bool>,
+    /// The extension whose page a bot card's 管理扩展 asked the server
+    /// settings to open, until they open it.
+    pub extension_asked: Signal<Option<UserId>>,
     /// The window of the shown server's invite links still open.
     pub invites_open: Signal<bool>,
     /// The main window has the keyboard focus, and not settings.
@@ -121,6 +130,7 @@ impl Shell for State {
 
     fn landed(self) {
         self.drop_gone_volume();
+        self.drop_gone_bot();
         self.drop_gone_server_windows();
         self.drop_gone_picking();
     }
@@ -186,10 +196,12 @@ impl State {
             dock_popover: signal(None),
             watch_asked: signal(None),
             volume: signal(None),
+            bot: signal(None),
             joining: signal(None),
             settings_open: signal(false),
             settings_page: signal(Page::Voice),
             server_settings_open: signal(false),
+            extension_asked: signal(None),
             invites_open: signal(false),
             main_focused: signal(window_open),
             window_open: signal(window_open),
@@ -483,6 +495,7 @@ impl State {
         self.lobby.clear();
         self.card_edited();
         self.volume.set(None);
+        self.bot.set(None);
         self.server_settings_open.set(false);
         self.invites_open.set(false);
     }
@@ -495,6 +508,17 @@ impl State {
             untracked(|| self.live.room()).is_some_and(|r| r.members.iter().any(|m| m.id == user));
         if !here {
             self.volume.set(None);
+        }
+    }
+
+    /// Closes the bot's card once the server lists it neither among its
+    /// extensions nor in the room.
+    pub fn drop_gone_bot(&self) {
+        let Some((server, id, _)) = self.bot.get_untracked() else {
+            return;
+        };
+        if untracked(|| self.live.bot_card(server, id)).is_none() {
+            self.bot.set(None);
         }
     }
 
@@ -540,6 +564,28 @@ impl State {
             share::Pending::Watch(_) | share::Pending::Wait => {}
             share::Pending::Forget => self.watch_asked.set(None),
         });
+    }
+
+    /// What a press on `m` opens against `at`: a bot's card, or a
+    /// person's popover.
+    pub fn open_member(&self, m: &Member, at: OverlayAnchor) {
+        match self.server_untracked() {
+            Some(s) if m.bot => self.open_bot_card(self.bot, s.key, m.id, at),
+            _ => self.open_volume(m, at),
+        }
+    }
+
+    /// Opens the card of `id` on `server` against `anchor`, in the card
+    /// `at` holds, and asks for what it shows.
+    pub fn open_bot_card(
+        &self,
+        at: Signal<Option<BotCardAt>>,
+        server: ServerKey,
+        id: UserId,
+        anchor: OverlayAnchor,
+    ) {
+        at.set(Some((server, id, anchor)));
+        self.live.bot_card_opens(server);
     }
 
     /// Opens the person's popover against `at`. This user has none.

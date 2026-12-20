@@ -109,6 +109,15 @@ fn entry(state: State, id: u64) -> impl IntoElement {
     };
     let name = move || e().map(|e| e.name).unwrap_or_default();
     let bot = move || e().is_some_and(|e| e.bot);
+    // A bot's face opens its card over its server, which comes into view
+    // as a pressed entry's does; the row opens the message.
+    let open_card = move || {
+        let Some(e) = untracked(e).filter(|e| e.bot) else {
+            return;
+        };
+        state.live.picked.set(Some(e.server));
+        state.open_bot(e.server, e.who);
+    };
     let does = move || e().map(|e| e.does()).unwrap_or_default();
     let time = move || {
         e().map(|e| howl_ui::scene::clock(e.at_ms))
@@ -136,7 +145,17 @@ fn entry(state: State, id: u64) -> impl IntoElement {
             view()
                 .relative()
                 .accessibility_elements_hidden(true)
-                .child(avatar(face, l.note_avatar, || false, || None))
+                .child(
+                    when(bot, move || {
+                        view().on_press(open_card).child(avatar(
+                            face,
+                            l.note_avatar,
+                            || false,
+                            || None,
+                        ))
+                    })
+                    .otherwise(move || avatar(face, l.note_avatar, || false, || None)),
+                )
                 .child(
                     view()
                         .absolute()

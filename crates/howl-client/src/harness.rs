@@ -19,6 +19,10 @@ use crate::{
     Token, Update, UserId, Video, VideoFrame,
 };
 
+/// What an extension's link asks for, which `Extension::open_with` takes:
+/// the apps' tests reach the wire only through this crate.
+pub use howl_proto::{Command, Wants};
+
 /// Media that sends an Opus silence-like frame every 20 ms, as a speaking peer.
 #[derive(Default)]
 pub struct Talking {
@@ -440,12 +444,27 @@ impl Extension {
 
     /// Says `text` in `channel`, as `CHAT_WRITE` lets it.
     pub fn say(&self, channel: ChannelId, text: &str) {
+        self.say_with(channel, text, Vec::new());
+    }
+
+    /// Says `text` in `channel`, its `@name` naming `user`.
+    pub fn mention(&self, channel: ChannelId, text: &str, user: UserId, name: &str) {
+        let at = text.find(&format!("@{name}")).expect("the text names them");
+        let mention = howl_proto::Mention {
+            user,
+            start: u16::try_from(at).unwrap(),
+            end: u16::try_from(at + 1 + name.len()).unwrap(),
+        };
+        self.say_with(channel, text, vec![mention]);
+    }
+
+    fn say_with(&self, channel: ChannelId, text: &str, mentions: Vec<howl_proto::Mention>) {
         let _ = self.acts.send(howl_proto::ExtAct::Say {
             re: 0,
             channel,
             say_id: howl_proto::SayId::generate(),
             text: text.into(),
-            mentions: Vec::new(),
+            mentions,
         });
     }
 }

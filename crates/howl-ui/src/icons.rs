@@ -70,6 +70,7 @@ pub fn sf_symbol(name: &str) -> Option<&'static str> {
         "forward-10" => "goforward.10",
         "fullscreen" => "arrow.up.left.and.arrow.down.right",
         "fullscreen-exit" => "arrow.down.right.and.arrow.up.left",
+        "arrow-down-left" => "arrow.down.left",
         _ => return None,
     })
 }
@@ -141,6 +142,7 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "forward-10" => include_str!("../icons/forward-10.svg"),
         "fullscreen" => include_str!("../icons/fullscreen.svg"),
         "fullscreen-exit" => include_str!("../icons/fullscreen-exit.svg"),
+        "arrow-down-left" => include_str!("../icons/arrow-down-left.svg"),
         _ => return None,
     })
 }
@@ -286,6 +288,14 @@ mod tests {
 
     use super::*;
     use crate::theme::Theme;
+
+    /// A bot card's command row fills in, with its own arrow on every
+    /// platform.
+    #[test]
+    fn the_fill_arrow_has_a_symbol_and_markup() {
+        assert_eq!(sf_symbol("arrow-down-left"), Some("arrow.down.left"));
+        assert!(svg("arrow-down-left").is_some_and(|m| m.contains("M17 17H7V7")));
+    }
 
     #[test]
     fn signal_bars_follow_the_scene_rule() {

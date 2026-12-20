@@ -85,6 +85,17 @@ pub fn stoppable_server(name: &str) -> (String, ServerKey, tokio::sync::oneshot:
 /// no one else holds an admin's rights or an invite, and no one named it.
 #[allow(dead_code)]
 pub fn admin_server() -> String {
+    admin_granting(None).0
+}
+
+/// `admin_server`, with `granted` registered, so its program comes in
+/// with `Extension::open` and no link; and its key.
+#[allow(dead_code)]
+pub fn admin_bot_server(granted: Granted) -> (String, ServerKey) {
+    admin_granting(Some(granted))
+}
+
+fn admin_granting(granted: Option<Granted>) -> (String, ServerKey) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -99,19 +110,23 @@ pub fn admin_server() -> String {
             .await
             .unwrap();
             let admin = server.admin_invite(false).unwrap().unwrap();
+            if let Some((id, name, scopes)) = granted {
+                server.grant_extension(id, name, scopes).unwrap();
+            }
             let key = ServerKey(server.public_key());
             tx.send((server.local_addr().unwrap(), key, admin)).unwrap();
             run_or_exit(server, std::future::pending()).await;
         });
     });
     let (addr, key, admin): (SocketAddr, ServerKey, Token) = rx.recv().unwrap();
-    howl_ui::invite::Invite {
+    let link = howl_ui::invite::Invite {
         addr: addr.to_string(),
         key,
         token: Some(admin),
         channel: None,
     }
-    .link()
+    .link();
+    (link, key)
 }
 
 /// A server whose `admin` link makes the user who joins with it its one

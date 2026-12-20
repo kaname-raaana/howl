@@ -26,7 +26,7 @@ use crate::core::{
     Volume, address_answer, invite_to_copy, now_ms,
 };
 use crate::cues::{self, Heard};
-use crate::drafts::{self, Drafts, Place};
+use crate::drafts::{self, Drafts, Fill, Place};
 use crate::extensions::{
     self, ExtensionButton, ExtensionInfo, ExtensionLinkAsk, ExtensionPage, ExtensionSheet, Scopes,
 };
@@ -298,6 +298,9 @@ pub struct Live {
     pub extensions: Signal<HashMap<ServerKey, Vec<ExtensionInfo>>>,
     /// The extension link 添加扩展 asked for, until its sheet closes.
     pub extension_link: Signal<Option<ExtensionLinkAsk>>,
+    /// A command a bot's card wrote into a draft, until its composer
+    /// takes the focus and the caret.
+    pub fill: Signal<Option<Fill>>,
     /// Now in ms since the Unix epoch: as each change lands, and a few
     /// times a second while [`Shell::shows_time`]. Else it stands still,
     /// so a deadline counts from `now_ms`, not from it.
@@ -370,6 +373,7 @@ impl Default for Live {
             invites: signal(HashMap::new()),
             extensions: signal(HashMap::new()),
             extension_link: signal(None),
+            fill: signal(None),
             now: signal(now_ms()),
             loaded: signal(false),
             decodes: signal(false),

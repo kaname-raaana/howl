@@ -9,6 +9,7 @@
 //! invite link,
 //! and the voice and video media entry.
 
+pub mod bot_card;
 pub mod core;
 mod cues;
 pub mod drafts;
