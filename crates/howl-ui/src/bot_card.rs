@@ -4,7 +4,7 @@
 //! an online admin goes on from it to the extension's sheet.
 
 use howl_client::{Color, ExtensionInfo, MemberInfo, Scopes, Server, ServerKey, UserId};
-use nsh_core::prelude::{ElementRef, effect, untracked};
+use nsh_core::prelude::{ElementRef, effect, next_frame};
 
 use crate::drafts::{Fill, Place};
 use crate::extensions::SCOPES;
@@ -13,6 +13,7 @@ use crate::language::Word;
 use crate::live::{Live, core};
 use crate::scene::{self, Dot, Phase};
 use crate::strings;
+use crate::task::owned;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotCard {
@@ -204,12 +205,19 @@ pub fn follow_fill(live: Live, field: ElementRef, place: impl Fn() -> Option<Pla
         if place().as_ref() != Some(&fill.at) {
             return;
         }
-        // A phone holds a value set while the input method composes.
-        field.commit_composition();
-        field.focus();
-        let caret = u32::try_from(fill.caret).unwrap_or(u32::MAX);
-        field.set_selection(caret, caret);
-        untracked(|| live.fill.set(None));
+        // A composer that shows with the fill, as a phone's chat page
+        // does, mounts its field in this same commit, which drops what is
+        // asked of it before it is on screen. The fill stays until then:
+        // taking it would run this again and end the wait.
+        owned(async move {
+            next_frame().await;
+            // A phone holds a value set while the input method composes.
+            field.commit_composition();
+            field.focus();
+            let caret = u32::try_from(fill.caret).unwrap_or(u32::MAX);
+            field.set_selection(caret, caret);
+            live.fill.set(None);
+        });
     });
 }
 
