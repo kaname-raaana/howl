@@ -3,9 +3,9 @@
 //! about.
 
 use howl_client::{
-    Availability, Channel, ChannelId, Color, Delivery, Hash, Img, ImgState, Member, Message,
-    MessageImage, Room, Server, ServerKey, Settings, ShareId, ShareKind, ShareQuality, Sharing,
-    Status, Threshold, Transmit, UserId, VoiceQuality, Volume,
+    Availability, Channel, ChannelId, Color, Delivery, ExtensionInfo, Hash, Img, ImgState, Member,
+    Message, MessageImage, Room, Scopes, Server, ServerKey, Settings, ShareId, ShareKind,
+    ShareQuality, Sharing, Status, Threshold, Transmit, UserId, VoiceQuality, Volume,
 };
 
 use crate::drafts::Place;
@@ -79,6 +79,27 @@ pub fn bot(n: u8, channel: u32) -> Member {
         name: format!("b{n}"),
         bot: true,
         ..member(n, channel)
+    }
+}
+
+/// Bot `n`'s extension, named `b{n}`, online, which hears its commands
+/// and declares none.
+pub fn extension(n: u8) -> ExtensionInfo {
+    ExtensionInfo {
+        id: UserId([n; 32]),
+        name: format!("b{n}"),
+        avatar: None,
+        version: "1".into(),
+        wants: Scopes::ALL,
+        grant: Scopes::CHAT_COMMANDS,
+        decided: Scopes::ALL,
+        enabled: true,
+        online: true,
+        by: None,
+        at: 0,
+        new_name: None,
+        about: String::new(),
+        commands: Vec::new(),
     }
 }
 
@@ -198,6 +219,7 @@ pub fn message(id: i64, author: u8) -> Message {
         file: None,
         delivery: Delivery::Sent,
         bot: false,
+        command: None,
         live: false,
     }
 }

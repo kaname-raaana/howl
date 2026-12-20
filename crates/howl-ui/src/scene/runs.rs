@@ -1,7 +1,10 @@
-//! A message's text cut into runs: plain words, the mentions the core
-//! marks, and web addresses that open in the browser.
+//! A message's text cut into runs: the bot command it invokes, plain
+//! words, the mentions the core marks, and web addresses that open in the
+//! browser.
 
-use howl_client::Message;
+use howl_client::{ExtensionInfo, Message, invoked};
+
+use crate::strings;
 
 /// What a run of a message's text is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,6 +13,9 @@ pub enum RunKind {
     Mention,
     /// A web address, with the URL it opens.
     Link(String),
+    /// The `/` and the name of the bot command the message invokes, with
+    /// whose it is, as `strings::command_of` says.
+    Command(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,11 +27,22 @@ pub struct TextRun {
 /// The text of `m` cut into runs, each mention the core marks one of its
 /// own, so every app marks it alike. A name two members share is one run.
 /// Links are found only in the text between mentions, so a link never
-/// splits a mention.
-pub fn text_runs(m: &Message) -> Vec<TextRun> {
+/// splits a mention. The command the server kept on it is a run of its
+/// own, named for its bot in `bots`; a text that only looks like one is
+/// plain.
+pub fn text_runs(m: &Message, bots: &[ExtensionInfo]) -> Vec<TextRun> {
     let text = m.text.as_str();
     let mut runs = Vec::new();
     let mut at = 0;
+    let named = |c: &&howl_client::Invoke| invoked(text).is_some_and(|(name, _)| name == c.name);
+    if let Some(c) = m.command.as_ref().filter(named) {
+        at = 1 + c.name.len();
+        let bot = bots.iter().find(|b| b.id == c.bot).map(|b| b.name.as_str());
+        runs.push(TextRun {
+            text: text[..at].to_owned(),
+            kind: RunKind::Command(strings::command_of(bot)),
+        });
+    }
     for mention in &m.mentions {
         let start = usize::from(mention.start);
         if start < at || mention.span(text).is_none() {
@@ -184,18 +201,64 @@ mod tests {
     }
 
     fn runs(text: &str) -> Vec<TextRun> {
-        text_runs(&said(text, vec![]))
+        text_runs(&said(text, vec![]), &[])
+    }
+
+    /// The command the server kept on a message is a run of its own, named
+    /// for its bot; a text that only looks like one is plain.
+    #[test]
+    fn the_command_a_message_invokes_is_a_run_of_its_own() {
+        let dice = howl_client::ExtensionInfo {
+            name: "骰子".into(),
+            ..crate::fixture::extension(5)
+        };
+        let command = |bot: u8| howl_client::Invoke {
+            bot: UserId([bot; 32]),
+            name: "roll".into(),
+        };
+        let invoked = |text: &str, bot: u8| Message {
+            command: Some(command(bot)),
+            ..said(text, vec![at(1, 6, 13)])
+        };
+        let cmd = |t: &str, whose: &str| TextRun {
+            text: t.into(),
+            kind: RunKind::Command(whose.into()),
+        };
+        let bots = [dice];
+        assert_eq!(
+            text_runs(&invoked("/roll @林舟 2d20", 5), &bots),
+            vec![
+                cmd("/roll", "骰子的命令"),
+                plain(" "),
+                mention("@林舟"),
+                plain(" 2d20")
+            ]
+        );
+        assert_eq!(
+            text_runs(&invoked("/roll", 6), &bots),
+            vec![cmd("/roll", strings::COMMAND.get())],
+            "a bot the server no longer lists"
+        );
+        assert_eq!(
+            text_runs(&invoked("/rolls", 5), &bots),
+            vec![plain("/rolls")],
+            "another name"
+        );
+        assert_eq!(runs("/roll 2d20"), vec![plain("/roll 2d20")], "no command");
     }
 
     #[test]
     fn the_mentions_the_core_marks_are_runs_of_their_own() {
         assert_eq!(
-            text_runs(&said("@林舟 八点半见", vec![at(1, 0, 7)])),
+            text_runs(&said("@林舟 八点半见", vec![at(1, 0, 7)]), &[]),
             vec![mention("@林舟"), plain(" 八点半见")]
         );
         // The name as written stays, whatever the member is called now.
         assert_eq!(
-            text_runs(&said("问@阿岚和@阿岚", vec![at(2, 3, 10), at(3, 3, 10)])),
+            text_runs(
+                &said("问@阿岚和@阿岚", vec![at(2, 3, 10), at(3, 3, 10)]),
+                &[]
+            ),
             vec![plain("问"), mention("@阿岚"), plain("和@阿岚")]
         );
         assert_eq!(runs("@林舟"), vec![plain("@林舟")]);
@@ -376,7 +439,7 @@ mod tests {
     fn a_link_never_splits_a_mention() {
         // "https://x.cn/" then the mention "@林舟" (bytes 13..20).
         assert_eq!(
-            text_runs(&said("https://x.cn/@林舟 好", vec![at(1, 13, 20)])),
+            text_runs(&said("https://x.cn/@林舟 好", vec![at(1, 13, 20)]), &[]),
             vec![
                 link("https://x.cn/", "https://x.cn/"),
                 mention("@林舟"),
@@ -384,7 +447,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            text_runs(&said("@林舟 https://x.cn", vec![at(1, 0, 7)])),
+            text_runs(&said("@林舟 https://x.cn", vec![at(1, 0, 7)]), &[]),
             vec![
                 mention("@林舟"),
                 plain(" "),

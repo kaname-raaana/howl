@@ -7,31 +7,15 @@
 //! caret and take a selection.
 
 use howl_client::{ChannelId, Member, MemberInfo, Person, Room, UserId, mention_text};
-use nsh_core::prelude::{
-    ElementRef, Memo, Selection, Signal, computed, effect, element_ref, signal, untracked,
-};
+use nsh_core::prelude::{Memo, computed};
 use pinyin::ToPinyin;
 
 use crate::drafts::Place;
 use crate::images::{self, Face};
 use crate::language::Word;
 use crate::live::Live;
+use crate::picker::{Field, Keyed, List, Query, byte_at, utf16_len};
 use crate::{scene, strings};
-
-/// The rows the list shows before it scrolls; a phone may show fewer, to stay
-/// under its header.
-pub const SHOWN: usize = 6;
-
-/// The mention the user is writing: an `@` before the caret and what they
-/// typed after it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Query {
-    /// Where the `@` is.
-    pub start: usize,
-    /// The caret, after `text`.
-    pub end: usize,
-    pub text: String,
-}
 
 /// The mention the caret at `caret` writes in `text`: the last `@` before
 /// it, with no space or line break between. An `@` opens a mention at the
@@ -91,6 +75,13 @@ pub struct Row {
     pub bot: bool,
     /// What a pick writes in place of the `@` and the query.
     mention: String,
+}
+
+impl Keyed for Row {
+    type Key = UserId;
+    fn key(&self) -> UserId {
+        self.id
+    }
 }
 
 /// Whom the list offers for `query` in the chat of `channel`: everyone
@@ -170,86 +161,23 @@ pub fn pick(text: &str, query: &Query, row: &Row) -> (String, usize) {
     (head + rest, caret)
 }
 
-/// Which row Up, Down, Return and Tab act on, and whether Escape closed
-/// the list. It follows the query: a new one opens the list again on its
-/// first row.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Cursor {
-    query: Option<Query>,
-    /// Kept by id, so it stays on its row as others come and go.
-    on: Option<UserId>,
-    closed: bool,
-}
-
-impl Cursor {
-    /// Follows the field's query; the same one keeps the row.
-    pub fn follow(&mut self, query: Option<&Query>) {
-        if self.query.as_ref() != query {
-            *self = Cursor {
-                query: query.cloned(),
-                ..Cursor::default()
-            };
-        }
-    }
-
-    /// Whether the list shows `rows` for the query it follows.
-    pub fn shows(&self, rows: &[Row]) -> bool {
-        self.query.is_some() && !self.closed && !rows.is_empty()
-    }
-
-    /// The highlighted row: the one moved to while it is there, else the
-    /// first.
-    pub fn at(&self, rows: &[Row]) -> usize {
-        (self.on)
-            .and_then(|id| rows.iter().position(|r| r.id == id))
-            .unwrap_or(0)
-    }
-
-    /// Down, or Up with `-1`, from the end round to the start.
-    pub fn step(&mut self, rows: &[Row], by: isize) {
-        if rows.is_empty() {
-            return;
-        }
-        let at = self.at(rows).cast_signed() + by;
-        let to = at.rem_euclid(rows.len().cast_signed()).cast_unsigned();
-        self.on = Some(rows[to].id);
-    }
-
-    /// Escape: closed until the query changes.
-    pub fn close(&mut self) {
-        self.closed = true;
-    }
-}
-
 /// The list as a composer holds it, for the conversation the field
-/// writes in: the caret and the focus the field reports, the rows for its
-/// query, and the cursor over them. The app puts `field` on the field, so
-/// a pick leaves the caret after the mention.
+/// writes in.
 #[derive(Clone, Copy)]
 pub struct Picker {
     live: Live,
     place: Memo<Option<Place>>,
-    /// `None` while a range is selected, which writes no mention.
-    caret: Signal<Option<usize>>,
-    focused: Signal<bool>,
-    cursor: Signal<Cursor>,
-    query: Memo<Option<Query>>,
-    rows: Memo<Vec<Row>>,
-    pub field: ElementRef,
+    list: List<Row>,
 }
 
 impl Picker {
-    pub fn new(live: Live, place: impl Fn() -> Option<Place> + 'static) -> Picker {
+    pub fn new(live: Live, field: Field, place: impl Fn() -> Option<Place> + 'static) -> Picker {
         let place = computed(place);
-        let caret = signal(None);
         let query = computed(move || {
-            let (at, caret) = (place.get()?, caret.get()?);
+            let (at, caret) = (place.get()?, field.caret()?);
             live.drafts.with(|d| query(d.get(&at), caret))
         });
-        let rows = computed(move || {
-            let (Some(q), Some(at)) = (query.get(), place.get()) else {
-                return Vec::new();
-            };
+        let list = List::new(field, place, query, move |q: &Query, at: &Place| {
             let listed = live.members.with(|m| m.get(&at.server).cloned());
             live.servers.with(|all| {
                 let server = all.iter().find(|s| s.key == at.server);
@@ -265,82 +193,37 @@ impl Picker {
                 .unwrap_or_default()
             })
         });
-        let cursor = signal(Cursor::default());
-        // Each new query is written back at once: a cursor that only a
-        // copy followed would bring Escape's close, or a moved highlight,
-        // back with an equal query typed later. Another conversation
-        // starts afresh.
-        effect(move || {
-            let (_, q) = (place.get(), query.get());
-            let mut fresh = Cursor::default();
-            fresh.follow(q.as_ref());
-            untracked(|| cursor.set(fresh));
-        });
-        Picker {
-            live,
-            place,
-            caret,
-            focused: signal(false),
-            cursor,
-            query,
-            rows,
-            field: element_ref(),
-        }
-    }
-
-    /// The field's `on_selection_change`.
-    pub fn selected(&self, s: &Selection) {
-        let caret = (s.start == s.end).then_some(s.end as usize);
-        self.caret.set(caret);
-    }
-
-    /// The field's `on_focus` and `on_blur`.
-    pub fn focus(&self, focused: bool) {
-        self.focused.set(focused);
+        Picker { live, place, list }
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        self.rows.get()
-    }
-
-    /// The cursor as it follows the query now.
-    fn cursor(&self) -> Cursor {
-        let mut cursor = self.cursor.get();
-        cursor.follow(self.query.get().as_ref());
-        cursor
+        self.list.rows()
     }
 
     /// Whether the list shows: the field has the focus and its query
     /// finds someone, and Escape did not close it.
     pub fn shows(&self) -> bool {
-        self.focused.get() && self.rows.with(|rows| self.cursor().shows(rows))
+        self.list.shows()
     }
 
     /// Whether row `id` is the highlighted one.
     pub fn on(&self, id: UserId) -> bool {
-        self.rows
-            .with(|rows| rows.get(self.cursor().at(rows)).is_some_and(|r| r.id == id))
+        self.list.on(&id)
     }
 
     /// Down, or Up with `-1`.
     pub fn step(&self, by: isize) {
-        let mut cursor = untracked(|| self.cursor());
-        self.rows.with_untracked(|rows| cursor.step(rows, by));
-        self.cursor.set(cursor);
+        self.list.step(by);
     }
 
     /// Escape.
     pub fn close(&self) {
-        let mut cursor = untracked(|| self.cursor());
-        cursor.close();
-        self.cursor.set(cursor);
+        self.list.close();
     }
 
     /// Return or Tab: picks the highlighted row.
     pub fn choose(&self) {
-        let rows = self.rows.get_untracked();
-        let at = untracked(|| self.cursor()).at(&rows);
-        if let Some(row) = rows.get(at) {
+        if let Some(row) = self.list.highlighted() {
             self.pick(row.id);
         }
     }
@@ -348,40 +231,14 @@ impl Picker {
     /// Writes row `id`'s mention into the draft in place of the query, and
     /// puts the caret after it.
     pub fn pick(&self, id: UserId) {
-        let (Some(at), Some(q)) = (self.place.get_untracked(), self.query.get_untracked()) else {
-            return;
-        };
-        let rows = self.rows.get_untracked();
-        let Some(row) = rows.iter().find(|r| r.id == id) else {
+        let (Some(at), Some((q, row))) = (self.place.get_untracked(), self.list.row(&id)) else {
             return;
         };
         let text = self.live.drafts.with_untracked(|d| d.get(&at).to_owned());
-        let (text, caret) = pick(&text, &q, row);
+        let (text, caret) = pick(&text, &q, &row);
         self.live.drafts.update(|d| d.write(at, &text));
-        // A phone holds a value set while the input method composes, and
-        // drops it at the next key: pinyin typed to filter is composing.
-        self.field.commit_composition();
-        self.caret.set(Some(caret));
-        let caret = u32::try_from(caret).unwrap_or(u32::MAX);
-        self.field.set_selection(caret, caret);
+        self.list.field.put_caret(caret);
     }
-}
-
-/// The byte offset of UTF-16 offset `at` in `text`, at a character's
-/// start: the end for one past it.
-fn byte_at(text: &str, at: usize) -> usize {
-    let mut units = 0;
-    for (i, c) in text.char_indices() {
-        if units + c.len_utf16() > at {
-            return i;
-        }
-        units += c.len_utf16();
-    }
-    text.len()
-}
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 #[cfg(test)]
@@ -390,6 +247,7 @@ mod tests {
 
     use super::*;
     use crate::fixture::{ME, bot, member, room};
+    use crate::picker::Cursor;
 
     /// A query is the text from an `@` to the caret, when the `@` opens a
     /// word and no space follows it.
@@ -589,7 +447,7 @@ mod tests {
         assert!(!c.shows(&all), "no query");
         let q = query("@", 1);
         c.follow(q.as_ref());
-        assert!(c.shows(&all) && !c.shows(&[]));
+        assert!(c.shows(&all) && !c.shows::<Row>(&[]));
         assert_eq!(c.at(&all), 0);
         c.step(&all, 1);
         c.step(&all, 1);

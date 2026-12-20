@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use howl_client::{ChannelId, NotSent, Sent, Server, ServerKey, chat_text};
+use howl_client::{ChannelId, Invoke, NotSent, Sent, Server, ServerKey, chat_text, invoked};
 
 use crate::scene::{self, Phase};
 use crate::strings;
@@ -42,6 +42,9 @@ impl Place {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Draft {
     text: String,
+    /// The bot command the user picked, kept while the text starts with
+    /// its name, as `invoked` reads it.
+    command: Option<Invoke>,
     /// Each edit makes a new version, even of the same text.
     version: u64,
     /// The version on its way to the core, until the core answers.
@@ -59,6 +62,7 @@ pub struct Drafts {
 pub struct Sending {
     pub(crate) at: Place,
     pub(crate) text: String,
+    pub(crate) command: Option<Invoke>,
     version: u64,
 }
 
@@ -105,9 +109,16 @@ impl Drafts {
         self.all.get(at).map_or("", |d| d.text.as_str())
     }
 
+    /// The bot command the user picked for the draft at `at`.
+    pub fn picked(&self, at: &Place) -> Option<&Invoke> {
+        self.all.get(at)?.command.as_ref()
+    }
+
     /// The user's edit: a new version, so a text typed again after it was
     /// sent goes again. Unchanged text keeps the current version so a
     /// redundant change event cannot re-enable a version already in flight.
+    /// An edit that takes the picked command's name from the start drops
+    /// the pick, for good.
     pub fn write(&mut self, at: Place, text: &str) {
         if self.get(&at) == text {
             return;
@@ -119,11 +130,30 @@ impl Drafts {
         }
         let draft = self.all.entry(at).or_insert(Draft {
             text: String::new(),
+            command: None,
             version: 0,
             sending: None,
         });
         draft.text = text.to_owned();
         draft.version = self.edits;
+        let named = |c: &Invoke| invoked(text).is_some_and(|(name, _)| name == c.name);
+        draft.command = draft.command.take().filter(named);
+    }
+
+    /// The user picked bot command `invoke`, from the `/` list or a bot's
+    /// card: the draft at `at` starts with `/` and its name and a space, in
+    /// place of the command it started with, and the message goes to that
+    /// bot. Returns the caret, after the space.
+    pub fn command(&mut self, at: Place, invoke: Invoke) -> usize {
+        let (text, caret) = with_command(self.get(&at), &invoke.name);
+        self.write(at.clone(), &text);
+        let draft = self.all.get_mut(&at).expect("the text is not empty");
+        if draft.command.as_ref() != Some(&invoke) {
+            self.edits += 1;
+            draft.version = self.edits;
+            draft.command = Some(invoke);
+        }
+        caret
     }
 
     /// The draft at `at` to send, unless there is none or this version is
@@ -137,6 +167,7 @@ impl Drafts {
         Some(Sending {
             at: at.clone(),
             text: draft.text.clone(),
+            command: draft.command.clone(),
             version: draft.version,
         })
     }
@@ -165,6 +196,22 @@ impl Drafts {
     /// server or closing its chat keeps them.
     pub fn retain(&mut self, servers: &[Server]) {
         self.all.retain(|at, _| at.saved_in(servers));
+    }
+}
+
+/// `text` with `/` and `name` and a space in place of the command it
+/// starts with, or before it, and the caret after the space. A white
+/// space already after the command serves.
+fn with_command(text: &str, name: &str) -> (String, usize) {
+    let rest = match text.strip_prefix('/') {
+        Some(after) => &after[after.find(char::is_whitespace).unwrap_or(after.len())..],
+        None => text,
+    };
+    let head = format!("/{name}");
+    let caret = head.encode_utf16().count() + 1;
+    match rest.starts_with(char::is_whitespace) {
+        true => (head + rest, caret),
+        false => (format!("{head} {rest}"), caret),
     }
 }
 
@@ -302,5 +349,71 @@ mod tests {
         drafts.retain(std::slice::from_ref(&kept));
         assert_eq!(drafts.get(&here), "", "added again, it starts empty");
         assert_eq!(drafts.get(&there), "上海草稿");
+    }
+
+    /// A command picked goes to its bot while the draft starts with its
+    /// name; an edit that takes the name away drops it for good, and the
+    /// text then goes as typed.
+    #[test]
+    fn a_picked_command_goes_while_the_draft_starts_with_it() {
+        let mut drafts = Drafts::default();
+        let at = Place::of(&server(&["大厅"], 1)).unwrap();
+        let invoke = |n: u8, name: &str| Invoke {
+            bot: howl_client::UserId([n; 32]),
+            name: name.into(),
+        };
+        drafts.write(at.clone(), "/ro");
+        assert_eq!(drafts.command(at.clone(), invoke(5, "roll")), 6);
+        assert_eq!(drafts.get(&at), "/roll ");
+        drafts.write(at.clone(), "/roll 2d20 @阿青");
+        assert_eq!(drafts.picked(&at), Some(&invoke(5, "roll")), "args");
+        let sent = drafts.submit(&at).unwrap();
+        assert_eq!(sent.command, Some(invoke(5, "roll")));
+        drafts.answer(answer(sent, true));
+        assert_eq!(drafts.picked(&at), None, "gone with the draft");
+
+        drafts.command(at.clone(), invoke(5, "roll"));
+        // The other bot's, over the same text: what goes changed.
+        let first = drafts.submit(&at).unwrap();
+        drafts.command(at.clone(), invoke(6, "roll"));
+        let second = drafts.submit(&at).expect("a new version");
+        assert_eq!(
+            (first.command, second.command),
+            (Some(invoke(5, "roll")), Some(invoke(6, "roll")))
+        );
+        drafts.write(at.clone(), "/rol 2");
+        assert_eq!(drafts.picked(&at), None, "the name edited away");
+        drafts.write(at.clone(), "/roll 2");
+        assert_eq!(drafts.picked(&at), None, "for good");
+        assert_eq!(drafts.submit(&at).unwrap().command, None);
+        drafts.command(at.clone(), invoke(5, "roll"));
+        drafts.write(at.clone(), "/rolls");
+        assert_eq!(drafts.picked(&at), None, "a longer name");
+        drafts.command(at.clone(), invoke(5, "roll"));
+        drafts.write(at.clone(), " /roll");
+        assert_eq!(drafts.picked(&at), None, "not at the start");
+        drafts.command(at.clone(), invoke(5, "roll"));
+        drafts.write(at.clone(), "");
+        drafts.write(at.clone(), "/roll");
+        assert_eq!(drafts.picked(&at), None, "cleared");
+    }
+
+    /// A pick writes `/`, the name and a space in place of the command the
+    /// text starts with, and keeps the rest.
+    #[test]
+    fn a_pick_writes_the_command_and_a_space() {
+        assert_eq!(with_command("/", "roll"), ("/roll ".into(), 6));
+        assert_eq!(with_command("/ro", "roll"), ("/roll ".into(), 6));
+        assert_eq!(with_command("/ro 2d20", "roll"), ("/roll 2d20".into(), 6));
+        assert_eq!(
+            with_command("/roll\n2d20", "roll"),
+            ("/roll\n2d20".into(), 6)
+        );
+        assert_eq!(
+            with_command("2d20", "roll"),
+            ("/roll 2d20".into(), 6),
+            "before"
+        );
+        assert_eq!(with_command("", "roll"), ("/roll ".into(), 6));
     }
 }

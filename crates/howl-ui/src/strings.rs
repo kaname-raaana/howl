@@ -814,6 +814,13 @@ words! {
     NOW: "现在", "Now";
     /// Online for less than a minute.
     JUST_CONNECTED: "刚刚连接", "Just connected";
+
+    // The bot commands.
+    /// The list over the field while the user writes a `/` at the start,
+    /// as a screen reader names it.
+    COMMANDS: "命令", "Commands";
+    /// A command in a message whose bot the server no longer lists.
+    COMMAND: "命令", "Command";
 }
 
 /// `zh` in Chinese, `en` in English: a formatter's two forms.
@@ -1293,6 +1300,15 @@ pub fn dotted(parts: &[&str]) -> String {
     parts.join(" · ")
 }
 
+/// Whose a command in a message is, on a hover or a long press: its bot's
+/// name, while the server lists the bot.
+pub fn command_of(bot: Option<&str>) -> String {
+    match bot {
+        Some(bot) => by(|| format!("{bot}的命令"), || format!("{bot}'s command")),
+        None => COMMAND.get().to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1347,6 +1363,7 @@ mod tests {
                 reconnecting(Some(FAILED_TIMEOUT), Some("3 s")),
             ),
             ("dotted", dotted(&["a", "", "b"])),
+            ("command_of", command_of(Some("Dice"))),
             ("version_tag", version_tag("0.3.0")),
             (
                 "downloading_update",

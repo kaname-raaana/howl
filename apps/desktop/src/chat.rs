@@ -9,8 +9,9 @@ use howl_ui::files::{self, Chosen};
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
 use howl_ui::live::{Shell, core};
-use howl_ui::mention::{self, Picker, Row};
+use howl_ui::mention::{Picker, Row};
 use howl_ui::motion::{self, Feedback};
+use howl_ui::picker::{self, Field};
 use howl_ui::scene::{Follow, Head, NoticeLine};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::a11y_selected;
@@ -387,16 +388,18 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                                         }
                                     })
                                     .child(
-                                        said_text(move || scene::text_runs(&get()))
-                                            .font(theme::FONT_MESSAGE_BODY)
-                                            .text_color(move || {
-                                                if mention() {
-                                                    colors().text_primary
-                                                } else {
-                                                    colors().text_body
-                                                }
-                                            })
-                                            .flex_shrink(1.0),
+                                        said_text(move || {
+                                            state.live.text_runs(Shell::chat_shown(state), &get())
+                                        })
+                                        .font(theme::FONT_MESSAGE_BODY)
+                                        .text_color(move || {
+                                            if mention() {
+                                                colors().text_primary
+                                            } else {
+                                                colors().text_body
+                                            }
+                                        })
+                                        .flex_shrink(1.0),
                                     )
                                     .child(when(move || sending() && !author(), spinner))
                                     .child(when(failed, move || {
@@ -770,7 +773,8 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
 /// while the user writes a mention, the list of whom it may name.
 fn composer(state: State) -> impl IntoElement {
     let drafts = state.live.drafts;
-    let picker = Picker::new(state.live, move || state.conversation());
+    let input = Field::new();
+    let picker = Picker::new(state.live, input, move || state.conversation());
     let draft = move || {
         state
             .conversation()
@@ -842,11 +846,11 @@ fn composer(state: State) -> impl IntoElement {
             field.child(
                 theme::field()
                     .value(draft)
-                    .element_ref(&picker.field)
+                    .element_ref(&input.at)
                     .on_change(move |v: &str| write(v))
-                    .on_selection_change(move |s: &Selection| picker.selected(s))
-                    .on_focus(move || picker.focus(true))
-                    .on_blur(move || picker.focus(false))
+                    .on_selection_change(move |s: &Selection| input.selected(s))
+                    .on_focus(move || input.focus(true))
+                    .on_blur(move || input.focus(false))
                     .on_submit(move |_: &str| send())
                     .paste_max_size(files::READ_MAX)
                     .on_paste(move |e: &PasteEvent| send_chosen(state, || files::pasted(e)))
@@ -876,7 +880,7 @@ fn composer(state: State) -> impl IntoElement {
 }
 
 /// Whom the `@` before the caret may name, over the composer, while the
-/// field has the focus: by group, `mention::SHOWN` rows, then it scrolls. A
+/// field has the focus: by group, `picker::SHOWN` rows, then it scrolls. A
 /// click picks; Up and Down move the highlight, Return and Tab pick it,
 /// and Escape closes the list until the query changes. While it shows,
 /// Return picks and sends nothing.
@@ -931,7 +935,7 @@ fn mention_list(picker: Picker) -> impl IntoElement {
 /// heads among them.
 fn list_height(rows: &[Row]) -> f32 {
     let head = theme::SPACE_3 + theme::FONT_SECTION.line + theme::SPACE_2;
-    (rows.iter().take(mention::SHOWN))
+    (rows.iter().take(picker::SHOWN))
         .map(|r| theme::ROW_INSPECTOR + if r.opens { head } else { 0.0 })
         .sum()
 }
@@ -1142,5 +1146,6 @@ fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
         theme::weight(theme::WEIGHT_STRONG),
         theme::RADIUS_MENTION,
         theme::SPACE_2,
+        |span, _| span,
     )
 }

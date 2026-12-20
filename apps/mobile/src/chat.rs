@@ -14,6 +14,7 @@ use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
+use howl_ui::picker::{self, Field};
 use howl_ui::scene::{self, Follow, Head, clock, name_tail, spoken_message};
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, field, weight};
@@ -409,19 +410,22 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                             .child(when(
                                 move || !text().is_empty(),
                                 move || {
-                                    said_text(move || row.with(|(_, m)| scene::text_runs(m)))
-                                        .text_size(px(l.body))
-                                        .line_height(px(l.body_line))
-                                        .text_color(move || colors().text_body)
-                                        .opacity(move || {
-                                            if delivery() == Delivery::Sending {
-                                                l.sending_opacity
-                                            } else {
-                                                1.0
-                                            }
-                                        })
-                                        .flex_shrink(1.0)
-                                        .selectable(true)
+                                    said_text(move || {
+                                        let server = state.chat_server().map(|s| s.key);
+                                        row.with(|(_, m)| state.live.text_runs(server, m))
+                                    })
+                                    .text_size(px(l.body))
+                                    .line_height(px(l.body_line))
+                                    .text_color(move || colors().text_body)
+                                    .opacity(move || {
+                                        if delivery() == Delivery::Sending {
+                                            l.sending_opacity
+                                        } else {
+                                            1.0
+                                        }
+                                    })
+                                    .flex_shrink(1.0)
+                                    .selectable(true)
                                 },
                             ))
                             .child(when(
@@ -465,6 +469,7 @@ fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
         weight(PHONE.semibold),
         PHONE.radius_tag,
         PHONE.mention_x,
+        |span, _| span,
     )
 }
 
@@ -536,7 +541,8 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
 pub fn composer(state: State) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
-    let picker = Picker::new(state.live, move || state.chat_place());
+    let input = Field::new();
+    let picker = Picker::new(state.live, input, move || state.chat_place());
     let online = move || state.live.online();
     let draft = move || {
         state
@@ -632,10 +638,10 @@ pub fn composer(state: State) -> impl IntoElement {
             .text_size(px(l.body))
             .placeholder(move || strings::write_to(&channel(state)))
             .value(draft)
-            .element_ref(&picker.field)
-            .on_selection_change(move |s: &Selection| picker.selected(s))
-            .on_focus(move || picker.focus(true))
-            .on_blur(move || picker.focus(false))
+            .element_ref(&input.at)
+            .on_selection_change(move |s: &Selection| input.selected(s))
+            .on_focus(move || input.focus(true))
+            .on_blur(move || input.focus(false))
             .role(AccessibilityRole::Textbox)
             .label(strings::WRITE)
             .test_id("message")
@@ -667,7 +673,7 @@ pub fn composer(state: State) -> impl IntoElement {
 }
 
 /// Whom the `@` before the caret may name, over the composer's row while
-/// the field has the focus: by group, `mention::SHOWN` rows, then it
+/// the field has the focus: by group, `picker::SHOWN` rows, then it
 /// scrolls.
 /// A tap picks, and the keyboard stays up.
 fn mention_list(picker: Picker) -> impl IntoElement {
@@ -711,7 +717,7 @@ fn mention_list(picker: Picker) -> impl IntoElement {
 fn list_height(rows: &[mention::Row]) -> f32 {
     let l = &PHONE;
     let head = l.mention_head_top + l.mention_head_line + l.mention_head_bottom;
-    let rows: f32 = (rows.iter().take(mention::SHOWN))
+    let rows: f32 = (rows.iter().take(picker::SHOWN))
         .map(|r| l.mention_row + if r.opens { head } else { 0.0 })
         .sum();
     // The header, the composer's row and its gaps, the list's padding.
