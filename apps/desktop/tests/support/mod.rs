@@ -207,16 +207,18 @@ pub fn members_only_server_granting(
     invites: usize,
     granted: Option<Granted>,
 ) -> (SocketAddr, ServerKey, Token, Vec<Token>) {
-    let (addr, key, admin, members, _) = members_only_server_linking(invites, granted, 0);
+    let (addr, key, admin, members, _) =
+        members_only_server_linking(invites, granted.into_iter().collect(), 0);
     (addr, key, admin, members)
 }
 
-/// `members_only_server_granting`, with `links` extension links the
+/// `members_only_server_granting`, with each of `granted` registered and
+/// `links` extension links the
 /// server's operator made, each of which registers one extension that
 /// waits for an admin.
 pub fn members_only_server_linking(
     invites: usize,
-    granted: Option<Granted>,
+    granted: Vec<Granted>,
     links: usize,
 ) -> (SocketAddr, ServerKey, Token, Vec<Token>, Vec<Token>) {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -234,7 +236,7 @@ pub fn members_only_server_linking(
                     .unwrap();
             let admin = server.admin_invite(false).unwrap().unwrap();
             let members = server.member_invites(invites).unwrap();
-            if let Some((id, name, scopes)) = granted {
+            for (id, name, scopes) in granted {
                 server.grant_extension(id, name, scopes).unwrap();
             }
             let links = (0..links)

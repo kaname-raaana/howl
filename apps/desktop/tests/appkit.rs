@@ -1621,7 +1621,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             let me = howl_server::Keypair::generate();
             let granted = (*me.public(), "Dice", DICE_ASKS);
             let (addr, server, admin, _, links) =
-                crate::support::members_only_server_linking(0, Some(granted), 1);
+                crate::support::members_only_server_linking(0, vec![granted], 1);
             let echo = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
             let link = links.into_iter().next();
             let keys = howl_server::Keypair::generate();
