@@ -687,6 +687,17 @@ impl Scopes {
         self & Self::ALL
     }
 
+    /// The scopes an app of wire revision `rev` shows an admin. An older
+    /// app hands back the bits it got without a switch for each, so an
+    /// approval from it decides only these: no admin grants a scope they
+    /// never saw.
+    pub fn shown_at(rev: u16) -> Self {
+        match rev < COMMANDS_REV {
+            true => Self(Self::ALL.0 & !Self::CHAT_COMMANDS.0),
+            false => Self::ALL,
+        }
+    }
+
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }

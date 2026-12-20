@@ -590,14 +590,22 @@ impl Messages {
         };
         if waiting.is_none()
             && let Some((id, kept)) =
-                (self.chats.numbered(said.seq)).map(|l| (l.id, (l.color, l.bot)))
+                (self.chats.numbered(said.seq)).map(|l| (l.id, (l.color, l.bot, l.command.clone())))
         {
             // A cache from before server colors holds a stand-in color,
-            // and one from before the bot mark holds none.
-            if kept != (said.color, said.bot) {
+            // and one from before the bot mark holds none. The sender's
+            // own line holds the command it asked for, which the server
+            // may have dropped: the server's word stands.
+            if kept != (said.color, said.bot, said.command.clone()) {
                 let (channel, line) = self.chats.take(id).unwrap();
-                let (color, bot) = (said.color, said.bot);
-                self.add_line(key, channel, Line { color, bot, ..line }, fx);
+                let (color, bot, command) = (said.color, said.bot, said.command);
+                let line = Line {
+                    color,
+                    bot,
+                    command,
+                    ..line
+                };
+                self.add_line(key, channel, line, fx);
             }
             return;
         }
@@ -612,6 +620,8 @@ impl Messages {
                 color: said.color,
                 at: said.at,
                 mentions: said.mentions,
+                // The server keeps the command only if its bot takes it.
+                command: said.command,
                 delivery: Delivery::Sent,
                 ..line
             },

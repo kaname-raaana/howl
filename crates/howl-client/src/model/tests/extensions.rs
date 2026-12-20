@@ -380,4 +380,29 @@ fn a_typed_command_goes_to_its_one_bot() {
         [("/roll".into(), None)],
         "two bots: the user picks"
     );
+
+    // The server dropped the command (its bot went meanwhile): the line
+    // holds what the server kept, not what this client asked for.
+    t.msg(A, link, ServerMsg::Extensions(vec![roll(5)]));
+    let (_, out) = t.say("/roll 1d6");
+    assert_eq!(say_of(&out), [("/roll 1d6".into(), invoke.clone())]);
+    let dropped = howl_proto::Chat {
+        command: None,
+        ..echoes(&out, 8).remove(0)
+    };
+    t.msg(
+        A,
+        link,
+        ServerMsg::Chat {
+            channel: LOBBY,
+            chat: dropped,
+        },
+    );
+    let e = t.m.servers.iter().find(|e| e.saved.key == A).unwrap();
+    let line = (e.messages.chats().lines(LOBBY)).find(|l| l.seq == Some(8));
+    assert_eq!(
+        line.map(|l| l.command.clone()),
+        Some(None),
+        "the server's word"
+    );
 }

@@ -1000,11 +1000,13 @@ impl Hub {
                 name,
             } => {
                 let before = self.scopes(id);
+                let rev = self.online.get(&by).map_or(WIRE_REV, |s| s.rev);
                 let d = Decision {
                     scopes,
                     enabled,
                     wants,
                     name: &name,
+                    shown: Scopes::shown_at(rev),
                 };
                 (self.book.set_extension(by, id, d, now)).map(|changed| {
                     if changed {
