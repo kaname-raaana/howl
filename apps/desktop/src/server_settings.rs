@@ -6,7 +6,9 @@
 //! 新建频道; 成员 the full member list (online and offline) with the
 //! admin actions, and the server's extensions apart; 扩展 the extensions
 //! with 添加扩展, on a server that has them; 封禁列表 the bans, each with
-//! 解除封禁. An extension pressed on 成员 or 扩展 opens its page in place.
+//! 解除封禁. An extension an admin presses on 成员 or 扩展 opens its page
+//! in place, as a bot card's 管理扩展 does; anyone else's press opens the
+//! bot's card.
 
 use howl_ui::core::{Channel, ChannelId, DEFAULT_RELAY_BITRATE, ServerKey, UserId, VoiceQuality};
 use howl_ui::images::{self, Target};
@@ -113,6 +115,15 @@ fn content(state: State) -> impl IntoElement {
     let chosen = signal(Page::Overview);
     // The extension whose page shows in place of the page chosen.
     let open = signal(None::<UserId>);
+    effect(move || {
+        if let Some(id) = state.extension_asked.get() {
+            untracked(|| {
+                state.extension_asked.set(None);
+                chosen.set(Page::Extensions);
+                open.set(Some(id));
+            });
+        }
+    });
     // A page this user may not open, as after a demotion, shows 成员. A
     // memo, so the pane is made again only for another page: each update
     // of the server would else drop what the user typed there.

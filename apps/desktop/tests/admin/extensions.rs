@@ -1,7 +1,7 @@
 //! The server's extensions: an admin's 扩展 page in the server settings
 //! makes a link that registers one, then approves it with a switch for
 //! each permission, disables, enables and removes it; a member reads them
-//! on 成员, apart from the members, and changes nothing.
+//! on 成员, apart from the members, each opening the bot's card.
 
 use howl_client::Scopes;
 use howl_client::harness::Extension;
@@ -174,10 +174,10 @@ fn an_admin_adds_approves_and_removes_an_extension() {
     drop(dice);
 }
 
-/// Drives `flows::APPROVE_EXTENSION`.
+/// Drives `flows::APPROVE_EXTENSION` and `flows::BOT_CARD`.
 #[test]
 fn a_member_reads_the_extensions_apart_from_the_members() {
-    crate::support::drives(&[howl_ui::flows::APPROVE_EXTENSION]);
+    crate::support::drives(&[howl_ui::flows::APPROVE_EXTENSION, howl_ui::flows::BOT_CARD]);
     let dice = Keypair::generate();
     let granted = (*dice.public(), "Dice", Scopes::PRESENCE);
     let (addr, key, _, invites) = members_only_server_granting(1, Some(granted));
@@ -198,7 +198,7 @@ fn a_member_reads_the_extensions_apart_from_the_members() {
     app.choose_menu_item("成员").unwrap();
     app.wait_id("role:tab[成员]");
     until(&mut app, "Dice under the members", |a| {
-        named(a, "Dice，机器人，待批准 · 离线").is_some()
+        named(a, "Dice，机器人，离线").is_some()
     });
     let texts = app.screen().texts();
     let at = |t: &str| texts.iter().position(|s| *s == t).unwrap();
@@ -207,12 +207,20 @@ fn a_member_reads_the_extensions_apart_from_the_members() {
     assert!(named(&app, "添加扩展").is_none());
     assert_eq!(app.count("role:tab"), 1, "成员 alone");
 
-    // Its page shows what it may do, which a member cannot change.
+    // Its row says whether it is online, as it says nothing of what it
+    // does, and opens its card over the window, with no switch and no
+    // 管理扩展.
+    assert!(app.screen().texts().contains(&"离线"));
     app.press("id:extension-row").unwrap();
-    until(&mut app, "its permissions", |a| {
-        switch(a, "出现在频道") == Some((true, false))
+    until(&mut app, "its card", |a| {
+        a.screen().count("id:bot-card").unwrap() == 1
     });
-    assert_eq!(buttons(&app), Vec::<String>::new());
-    app.press("role:button[返回]").unwrap();
+    assert!(named(&app, "Dice，机器人，离线").is_some());
+    assert_eq!(switch(&app, "出现在频道"), None);
+    assert!(named(&app, "管理扩展").is_none());
+    app.press_key("escape").unwrap();
+    until(&mut app, "the card closed", |a| {
+        a.screen().count("id:bot-card").unwrap() == 0
+    });
     app.wait_id("id:extension-row");
 }

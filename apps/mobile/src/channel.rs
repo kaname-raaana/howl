@@ -15,9 +15,7 @@ use nsh_core::prelude::*;
 
 use nsh_core::element::HeaderTitleAlign;
 
-use crate::look::{
-    admin_tag, avatar, bot_tag, dot, icon, label, signal_icon, styled, voice_mark, you_tag,
-};
+use crate::look::{admin_tag, avatar, dot, icon, label, signal_icon, styled, voice_mark, you_tag};
 use crate::state::{Page, Sheet, Side, State};
 
 fn channel(state: State) -> Option<(ChannelId, String)> {
@@ -169,7 +167,8 @@ fn chat_key(state: State) -> impl IntoElement {
         }))
 }
 
-/// The people of the channel shown, as every list orders them.
+/// Those of the channel shown who take a voice card, as every list
+/// orders them.
 fn people(state: State) -> Vec<UserId> {
     let Some((id, _)) = channel(state) else {
         return Vec::new();
@@ -177,7 +176,7 @@ fn people(state: State) -> Vec<UserId> {
     let Some(room) = state.live.room() else {
         return Vec::new();
     };
-    (scene::people_in(&room, id).into_iter())
+    (scene::seated(&room, id).into_iter())
         .map(|m| m.id)
         .collect()
 }
@@ -548,7 +547,6 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
     let speaking = move || mark() == Mark::Speaking;
     let me = move || state.live.room().is_some_and(|r| r.me == id);
     let admin = move || person().is_some_and(|m| m.admin);
-    let bot = move || person().is_some_and(|m| m.bot);
     let name = move || {
         person()
             .map(|m| full_name(&m.name, m.suffix.as_deref(), false))
@@ -630,8 +628,7 @@ fn member(state: State, id: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                         .flex_shrink(1.0),
                 )
                 .child(when(me, you_tag))
-                .child(when(admin, admin_tag))
-                .child(when(bot, bot_tag)),
+                .child(when(admin, admin_tag)),
         );
     crate::admin::held(state, id, card)
 }

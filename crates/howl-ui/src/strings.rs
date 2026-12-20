@@ -788,6 +788,11 @@ words! {
     REMOVE_EXTENSION: "移除扩展", "Remove extension";
     CONFIRM_REMOVE_EXTENSION_DESC: "它的权限将被删除。再次添加需要新的扩展链接。",
         "Its permissions are deleted. To add it again, you need a new extension link.";
+    // A bot's card, which every place that shows a bot opens.
+    /// The card's list of what to write to the bot.
+    COMMANDS: "命令", "Commands";
+    /// Opens the admin's page of the bot's extension.
+    MANAGE_EXTENSION: "管理扩展", "Manage extension";
     // The network panel: the voice link of the call's server.
     NETWORK: "网络", "Network";
     /// The dock's signal button, which opens the network panel.
@@ -994,6 +999,11 @@ formatters! {
     /// A loss: a point's on its tip, `—` when no voice came, or the
     /// signal's when the loss makes the link poor.
     loss_of(loss: &str => "1.2%") => "丢包 {loss}", "Loss {loss}";
+    /// The admin who last approved a bot, at the foot of its card.
+    added_by(name: &str => "Ann") => "由 {name} 添加", "Added by {name}";
+    /// A command row of a bot's card, which writes it into the message
+    /// field and sends nothing.
+    fill_command(usage: &str => "/roll") => "填入 {usage}", "Insert {usage}";
 }
 
 /// Version string prefixed with `v`.

@@ -505,10 +505,17 @@ pub fn ban_rows(bans: &[Ban]) -> Vec<BanRow> {
 }
 
 /// Whether this user sets `target`'s level and 只对我静音: only for
-/// another person in the room.
+/// another person in the room who `speaks`.
 pub fn has_volume(server: &Server, target: UserId) -> bool {
     (server.room.as_ref())
-        .is_some_and(|r| target != r.me && r.members.iter().any(|m| m.id == target))
+        .is_some_and(|r| target != r.me && r.members.iter().any(|m| m.id == target && speaks(m)))
+}
+
+/// Whether `m` may be heard: a person. No scope lets a bot speak, so a
+/// bot takes no voice card and has no volume; a card that never lights
+/// would show it as a muted person.
+pub fn speaks(m: &Member) -> bool {
+    !m.bot
 }
 
 /// What membership entries the server menu and the invite key offer for
@@ -713,6 +720,14 @@ pub fn people_in(room: &Room, channel: ChannelId) -> Vec<Member> {
     people
 }
 
+/// Those of `people_in` the room page and the stage give a voice card:
+/// those who `speaks`.
+pub fn seated(room: &Room, channel: ChannelId) -> Vec<Member> {
+    let mut people = people_in(room, channel);
+    people.retain(speaks);
+    people
+}
+
 /// The channel the stage shows: this user's while in voice, the one a
 /// move of theirs goes to first; out of it, the one whose chat shows,
 /// whose voice 加入语音 joins.
@@ -725,14 +740,14 @@ pub fn stage_channel(room: &Room) -> Option<ChannelId> {
 }
 
 /// The people in the voice of the channel the stage shows, this user
-/// among them while in it, as `people_in` lists them: in voice, of the
+/// among them while in it, as `seated` lists them: in voice, of the
 /// channel the server holds them in.
 pub fn stage(room: &Room) -> Vec<Member> {
     let channel = match me(room) {
         Some(me) if me.in_voice => Some(me.channel),
         _ => viewed(room),
     };
-    channel.map_or_else(Vec::new, |c| people_in(room, c))
+    channel.map_or_else(Vec::new, |c| seated(room, c))
 }
 
 /// The people online on the server who are in no voice, this user among
@@ -791,12 +806,13 @@ pub fn shows_status(servers: &[Server], settings: Option<&Settings>) -> bool {
     chosen || (servers.iter()).any(|s| s.room.as_ref().is_some_and(|r| r.presence))
 }
 
-/// The dot on a person's avatar that tells whether to reach them. Online
-/// shows none.
+/// The dot on an avatar: on a person's, whether to reach them, and none
+/// while online; on a bot's card, whether its program is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dot {
     Away,
     Busy,
+    Online,
 }
 
 impl Dot {
@@ -804,6 +820,7 @@ impl Dot {
         match self {
             Dot::Away => p.presence_away,
             Dot::Busy => p.presence_busy,
+            Dot::Online => p.presence_online,
         }
     }
 
@@ -812,6 +829,7 @@ impl Dot {
         match self {
             Dot::Away => strings::AWAY,
             Dot::Busy => strings::BUSY,
+            Dot::Online => strings::ONLINE,
         }
     }
 }
@@ -2201,10 +2219,11 @@ mod tests {
         assert_eq!(names, ["阿岚", "Bob", "老许"]);
     }
 
-    /// Bots come after the people of a channel, each group in the order
-    /// of names.
+    /// Bots come after the people of a channel in the tree, each group in
+    /// the order of names; the stage and the room page seat the people
+    /// alone, as no bot speaks.
     #[test]
-    fn bots_come_after_people() {
+    fn bots_come_after_people_and_take_no_card() {
         let named = |m: Member, name: &str| Member {
             name: name.into(),
             ..m
@@ -2225,7 +2244,8 @@ mod tests {
             names(people_in(&r, ChannelId(1))),
             ["Bob", "Zed", "阿骰", "Echo"]
         );
-        assert_eq!(names(stage(&r)), ["Bob", "Zed", "阿骰", "Echo"]);
+        assert_eq!(names(seated(&r, ChannelId(1))), ["Bob", "Zed"]);
+        assert_eq!(names(stage(&r)), ["Bob", "Zed"]);
     }
 
     #[test]
@@ -2308,6 +2328,8 @@ mod tests {
         let p = theme::Theme::Light.palette();
         assert_eq!(Dot::Away.color(&p), p.warning);
         assert_eq!(Dot::Busy.color(&p), p.danger);
+        assert_eq!(Dot::Online.color(&p), p.accent);
+        assert_eq!(Dot::Online.word().get(), "在线");
         let busy = with(Availability::Busy, Some("开会"));
         assert_eq!(status_line(&busy).as_deref(), Some("请勿打扰 · 开会"));
         let online = with(Availability::Online, None);
@@ -3444,6 +3466,7 @@ mod tests {
         let mut with_bot = s.clone();
         with_bot.room.as_mut().unwrap().members.push(dice.clone());
         assert_eq!(person_menu(&with_bot, dice.id, false, false), []);
+        assert!(!has_volume(&with_bot, dice.id), "a bot opens its card");
         assert_eq!(
             person_menu(&with_bot, bob.id, false, false),
             [GrantAdmin, Silence, Kick, Remove, BAN]

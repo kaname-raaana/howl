@@ -18,6 +18,7 @@ use howl_ui::{scene, strings};
 use nsh_core::element::desktop::{MenuItem, popup_menu, popup_menu_at};
 use nsh_core::element::{FileDropEvent, set_clipboard_text};
 use nsh_core::keymap::When;
+use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
@@ -329,7 +330,9 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 }))
                 .child(
                     when(author, move || {
-                        avatar(author_face, theme::AVATAR_CHAT, || false)
+                        let face =
+                            move || view().child(avatar(author_face, theme::AVATAR_CHAT, || false));
+                        opens_card(state, get, face, true)
                     })
                     .otherwise(move || {
                         view()
@@ -355,20 +358,29 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                         .min_w(px(0.0))
                         .gap(px(theme::SPACE_1))
                         .child(when(author, move || {
+                            let who = move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_w(px(0.0))
+                                    .flex_shrink(1.0)
+                                    .gap(px(theme::SPACE_4))
+                                    .child(name_line(
+                                        move || get().name,
+                                        move || get().suffix,
+                                        false,
+                                        theme::FONT_MESSAGE_AUTHOR,
+                                        move || colors().text_primary,
+                                        || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
+                                    ))
+                                    .child(when(move || get().bot, bot_badge))
+                            };
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(theme::SPACE_4))
                                 .test_id("author")
-                                .child(name_line(
-                                    move || get().name,
-                                    move || get().suffix,
-                                    false,
-                                    theme::FONT_MESSAGE_AUTHOR,
-                                    move || colors().text_primary,
-                                    || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
-                                ))
-                                .child(when(move || get().bot, bot_badge))
+                                .child(opens_card(state, get, who, false))
                                 .child(when(sending, spinner).otherwise(move || clock(get)))
                         }))
                         .child(when(
@@ -416,6 +428,56 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 )
                 .child(when(move || hovered.get(), move || tools(state, get))),
         )
+}
+
+/// A bot's avatar or name, as `make` builds it, opens its card at it,
+/// with a click or a right click; a person's stays as it is. The row is
+/// reused for other messages, so which it is follows the message shown.
+/// `spoken` makes it the one of the two that assistive technology and
+/// the keyboard reach.
+fn opens_card(
+    state: State,
+    get: impl Fn() -> Message + Copy + 'static,
+    make: impl Fn() -> View + Copy + 'static,
+    spoken: bool,
+) -> impl IntoElement {
+    when(
+        move || get().bot,
+        move || bot_opens_card(state, get, make(), spoken),
+    )
+    .otherwise(make)
+}
+
+fn bot_opens_card(
+    state: State,
+    get: impl Fn() -> Message + Copy + 'static,
+    v: View,
+    spoken: bool,
+) -> View {
+    let at = element_ref();
+    let open = move |anchor: Option<OverlayAnchor>| {
+        let server = state.server_untracked();
+        let anchor = anchor.or_else(|| at.node().map(OverlayAnchor::Node));
+        if let (Some(server), Some(anchor)) = (server, anchor) {
+            let id = untracked(get).author;
+            state.open_bot_card(state.bot, server.key, id, anchor);
+        }
+    };
+    let v = v
+        .element_ref(&at)
+        .cursor_pointer()
+        .on_press(move || open(None))
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            open(Some(OverlayAnchor::Point(e.page_position)))
+        });
+    if !spoken {
+        return v.accessibility_elements_hidden(true);
+    }
+    v.role(AccessibilityRole::Button)
+        .label(move || strings::spoken(&[&get().name, strings::BOT.get()]))
+        .focusable(true)
+        .focus_ring()
+        .test_id("bot-author")
 }
 
 /// The day between two days' messages, between hairlines.
@@ -771,6 +833,7 @@ fn send_chosen(state: State, chosen: impl FnOnce() -> Vec<Chosen>) {
 fn composer(state: State) -> impl IntoElement {
     let drafts = state.live.drafts;
     let picker = Picker::new(state.live, move || state.conversation());
+    howl_ui::bot_card::follow_fill(state.live, picker.field, move || state.conversation());
     let draft = move || {
         state
             .conversation()

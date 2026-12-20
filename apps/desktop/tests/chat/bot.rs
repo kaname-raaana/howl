@@ -57,18 +57,22 @@ fn a_bot_shows_its_mark_in_its_channel_and_on_its_messages() {
     let said = message_row(&app, "掷出 4").unwrap();
     assert!(said.starts_with("Dice 机器人 "), "{said}");
     assert!(named(&app, "Dice 进入了频道").is_none(), "no notice");
-    // In its channel, on its card and on its message, the tag follows
-    // its name.
+    // In its channel and on its message, the tag follows its name; the
+    // stage gives a bot that only chats no card.
     let texts = app.screen().texts();
     let tags = (texts.iter().enumerate())
         .filter(|(_, t)| **t == "Dice")
         .map(|(i, _)| texts[i + 1..].iter().find(|t| !t.is_empty()))
         .collect::<Vec<_>>();
-    assert_eq!(tags, [Some(&"机器人"); 3], "{texts:?}");
+    assert_eq!(tags, [Some(&"机器人"); 2], "{texts:?}");
 
     drop(dice);
-    until(&mut app, "Dice gone", |a| {
-        named(a, "Dice，机器人").is_none()
+    // Its avatar on its message keeps opening its card.
+    until(&mut app, "Dice gone from its channel", |a| {
+        a.screen()
+            .count("id:tree >> role:button[Dice，机器人]")
+            .unwrap()
+            == 0
     });
     assert!(named(&app, "Dice 离开了频道").is_none(), "no notice");
     let said = message_row(&app, "掷出 4").unwrap();

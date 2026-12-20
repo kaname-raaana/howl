@@ -181,4 +181,11 @@ define_flows! {
     /// opens 网络: the latency now, its trend over 10 分钟 or 1 小时 with
     /// the loss, and the span's numbers.
     NETWORK = "network",
+    /// A press on a bot, in the channel tree, the chat, the notifications
+    /// or a member's extension list, opens its card: what it does, its
+    /// commands, what it may do and who added it. A command opens the
+    /// chat with `/name ` in the field and sends nothing; an online admin
+    /// goes on with 管理扩展. A bot takes no voice card and opens no
+    /// volume.
+    BOT_CARD = "bot_card",
 }
