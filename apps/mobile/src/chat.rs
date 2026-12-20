@@ -326,6 +326,14 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         let server = state.chat_server();
         row.with(|(_, m)| images::author_face(m, settings.as_ref(), server.as_ref()))
     };
+    // A bot's face and name open its card; a person's stay as they are.
+    let bot = move || row.with(|(_, m)| m.bot);
+    let open_card = move || {
+        let author = row.with_untracked(|(_, m)| m.bot.then_some(m.author));
+        if let (Some(server), Some(id)) = (untracked(|| state.chat_server_key()), author) {
+            state.open_bot(server, id);
+        }
+    };
     view()
         .flex_row()
         .gap(px(l.message_gutter))
@@ -334,7 +342,18 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
         .mt(move || px(if joined() { 0.0 } else { l.message_gap }))
         .child(view().w(px(l.avatar_message)).flex_none().child(when(
             move || !joined(),
-            move || avatar(face, l.avatar_message, || false, || None),
+            move || {
+                when(bot, move || {
+                    view()
+                        .role(AccessibilityRole::Button)
+                        .label(move || strings::spoken(&[&name(), strings::BOT.get()]))
+                        .tile_feedback()
+                        .test_id("author-bot")
+                        .on_press(open_card)
+                        .child(avatar(face, l.avatar_message, || false, || None))
+                })
+                .otherwise(move || avatar(face, l.avatar_message, || false, || None))
+            },
         )))
         .child(
             view()
@@ -354,6 +373,7 @@ fn message_body(state: State, row: ReadSignal<Row>) -> View {
                                     .items_baseline()
                                     .min_w(px(0.0))
                                     .flex_shrink(1.0)
+                                    .on_press(open_card)
                                     .child(
                                         label(name, l.emphasis)
                                             .font_weight(weight(l.bold))
@@ -537,6 +557,7 @@ pub fn composer(state: State) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
     let picker = Picker::new(state.live, move || state.chat_place());
+    howl_ui::bot_card::follow_fill(state.live, picker.field, move || state.chat_place());
     let online = move || state.live.online();
     let draft = move || {
         state
