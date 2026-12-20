@@ -26,8 +26,9 @@ define_flows! {
     /// 断开连接 in the server menu disconnects; 加入 comes back.
     LEAVE = "leave",
     /// 离开语音 leaves the voice and stays connected: the chat reads and
-    /// takes messages, a channel opened shows its chat, and the user shows
-    /// under 不在语音. 加入语音 brings the voice back in the channel shown.
+    /// takes messages, and the user shows under 不在语音. On the desktop a
+    /// channel opened shows its chat; on a phone 查看消息 does, and a tap
+    /// joins its voice. 加入语音 brings the voice back in the channel shown.
     VOICE_OFF = "voice_off",
     /// 在线, 暂离 or 请勿打扰, and 状态文字: others see the dot and the text,
     /// and 请勿打扰 shows no message notifications on this device.

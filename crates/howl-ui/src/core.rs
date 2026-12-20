@@ -464,6 +464,13 @@ impl Core {
         self.run(plan::join_channel(server, channel));
     }
 
+    /// A tap on a channel on a phone: this user goes into the voice of
+    /// `channel` on `server`, from out of voice too, and the call comes
+    /// with them.
+    pub fn enter_channel(&self, server: &Server, channel: ChannelId) {
+        self.run(plan::enter_channel(server, channel));
+    }
+
     /// 加入语音: back into the voice of `server`, in the channel whose chat
     /// shows (`scene::viewed`); the call comes with this user. Only while
     /// `scene::can_join_voice`.
@@ -945,6 +952,21 @@ mod plan {
         out
     }
 
+    /// As `join_channel`, but out of voice it joins `channel`'s voice and
+    /// shows no chat alone: a phone's room page is the voice, and 查看消息
+    /// reads a chat without it.
+    pub fn enter_channel(server: &Server, channel: ChannelId) -> Vec<Action> {
+        if !scene::can_join_voice(server) {
+            return join_channel(server, channel);
+        }
+        let mut out = take_call(server);
+        out.push(Action::JoinVoice {
+            server: server.key,
+            channel,
+        });
+        out
+    }
+
     pub fn join_voice(server: &Server) -> Vec<Action> {
         let room = server.room.as_ref();
         let Some(channel) = room.and_then(scene::viewed) else {
@@ -1340,6 +1362,31 @@ mod tests {
             ..out
         };
         assert_eq!(plan::join_voice(&down), []);
+    }
+
+    /// A phone's channel tap goes into that channel's voice, out of voice
+    /// too, with the call; in voice it moves there as any open does.
+    #[test]
+    fn a_phone_tap_goes_into_the_channels_voice() {
+        let online = server(A, Status::Online, true);
+        assert_eq!(
+            plan::enter_channel(&online, ChannelId(2)),
+            plan::join_channel(&online, ChannelId(2))
+        );
+        let out = out_of_voice(A);
+        let into = Action::JoinVoice {
+            server: A,
+            channel: ChannelId(2),
+        };
+        assert_eq!(
+            plan::enter_channel(&out, ChannelId(2)),
+            [Action::SetActive(A), into]
+        );
+        let down = Server {
+            status: Status::Off,
+            ..out
+        };
+        assert_eq!(plan::enter_channel(&down, ChannelId(2)), []);
     }
 
     /// 状态文字 goes without surrounding spaces; empty clears it, and one

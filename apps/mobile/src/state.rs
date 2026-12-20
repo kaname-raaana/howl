@@ -576,34 +576,26 @@ impl State {
         self.reroute(Route::without_room);
     }
 
-    /// Opens `channel`'s page. In voice this user joins it and the call
-    /// comes along; out of voice its chat opens over the page and nothing
-    /// moves. Every tap counts, even one back to the channel this user is
-    /// leaving before the move echoed. While no move can go, only this
-    /// user's own channel opens, as the room last seen.
+    /// Opens `channel`'s page alone: this user goes into its voice, from
+    /// out of voice too, and the call comes along. Every tap counts, even
+    /// one back to the channel this user is leaving before the move
+    /// echoed. While no move can go, only this user's own channel opens,
+    /// as the room last seen.
     pub fn open_channel(&self, channel: ChannelId) {
         let Some(server) = untracked(|| self.live.server()) else {
             return;
         };
-        let room = server.room.as_ref();
-        let here = room.and_then(scene::destination);
+        let here = server.room.as_ref().and_then(scene::destination);
         if Phase::of(Some(&server)).can_join_channel() {
-            core(|c| c.join(&server, channel));
+            core(|c| c.enter_channel(&server, channel));
         } else if here != Some(channel) {
             return;
         }
-        let over = room
-            .is_some_and(|r| !scene::in_voice(r))
-            .then_some(Over::Chat);
-        let page = RoomPage {
-            server: server.key,
-            channel,
-        };
-        self.reroute(|_| Route::Room(page, over));
+        self.show_room(server.key, channel);
     }
 
-    /// 查看消息 on a channel, in voice: its chat opens over its page, and
-    /// this user stays in the voice where they are. Their messages go to
+    /// 查看消息 on a channel: its chat opens over its page, and this user
+    /// stays where they are, in voice or out of it. Their messages go to
     /// that chat while its page shows.
     pub fn view_messages(&self, channel: ChannelId) {
         let Some(server) = untracked(|| self.live.server()) else {
@@ -1250,10 +1242,11 @@ pub(crate) mod tests {
         });
     }
 
-    /// Out of voice a channel opens for its chat, with 加入语音 on its
-    /// page; in voice 查看消息 opens another channel's chat.
+    /// Out of voice a tap opens a channel's room page alone, with no chat
+    /// over it; 查看消息 opens its chat, with 加入语音 on its page, and in
+    /// voice another channel's chat.
     #[test]
-    fn out_of_voice_a_channel_opens_its_chat_and_in_voice_view_messages_does() {
+    fn a_tap_opens_the_room_page_alone_and_view_messages_its_chat() {
         in_app(|| {
             let state = State::new();
             let a = with_channel(mk_server(1, 2, Status::Online), 2, "游戏开黑");
@@ -1262,6 +1255,13 @@ pub(crate) mod tests {
             state.live.apply(state, Update::Servers(vec![out.clone()]));
             state.live.picked.set(Some(a.key));
             state.open_channel(ChannelId(2));
+            assert_eq!(
+                state.route.get_untracked(),
+                Route::Room(on(&a, 2), None),
+                "its page alone"
+            );
+            state.route.set(Route::Root(None));
+            state.view_messages(ChannelId(2));
             assert_eq!(
                 state.route.get_untracked(),
                 Route::Room(on(&a, 2), Some(Over::Chat)),
