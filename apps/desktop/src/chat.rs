@@ -331,7 +331,8 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 }))
                 .child(
                     when(author, move || {
-                        let face = view().child(avatar(author_face, theme::AVATAR_CHAT, || false));
+                        let face =
+                            move || view().child(avatar(author_face, theme::AVATAR_CHAT, || false));
                         opens_card(state, get, face, true)
                     })
                     .otherwise(move || {
@@ -358,21 +359,23 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                         .min_w(px(0.0))
                         .gap(px(theme::SPACE_1))
                         .child(when(author, move || {
-                            let who = view()
-                                .flex_row()
-                                .items_center()
-                                .min_w(px(0.0))
-                                .flex_shrink(1.0)
-                                .gap(px(theme::SPACE_4))
-                                .child(name_line(
-                                    move || get().name,
-                                    move || get().suffix,
-                                    false,
-                                    theme::FONT_MESSAGE_AUTHOR,
-                                    move || colors().text_primary,
-                                    || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
-                                ))
-                                .child(when(move || get().bot, bot_badge));
+                            let who = move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_w(px(0.0))
+                                    .flex_shrink(1.0)
+                                    .gap(px(theme::SPACE_4))
+                                    .child(name_line(
+                                        move || get().name,
+                                        move || get().suffix,
+                                        false,
+                                        theme::FONT_MESSAGE_AUTHOR,
+                                        move || colors().text_primary,
+                                        || FontWeight(theme::FONT_MESSAGE_AUTHOR.weight),
+                                    ))
+                                    .child(when(move || get().bot, bot_badge))
+                            };
                             view()
                                 .flex_row()
                                 .items_center()
@@ -430,18 +433,30 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
         )
 }
 
-/// A bot's avatar or name, `v`, opens its card at it, with a click or a
-/// right click; a person's stays as it is. `spoken` makes it the one of
-/// the two that assistive technology and the keyboard reach.
+/// A bot's avatar or name, as `make` builds it, opens its card at it,
+/// with a click or a right click; a person's stays as it is. The row is
+/// reused for other messages, so which it is follows the message shown.
+/// `spoken` makes it the one of the two that assistive technology and
+/// the keyboard reach.
 fn opens_card(
+    state: State,
+    get: impl Fn() -> Message + Copy + 'static,
+    make: impl Fn() -> View + Copy + 'static,
+    spoken: bool,
+) -> impl IntoElement {
+    when(
+        move || get().bot,
+        move || bot_opens_card(state, get, make(), spoken),
+    )
+    .otherwise(make)
+}
+
+fn bot_opens_card(
     state: State,
     get: impl Fn() -> Message + Copy + 'static,
     v: View,
     spoken: bool,
 ) -> View {
-    if !untracked(get).bot {
-        return v;
-    }
     let at = element_ref();
     let open = move |anchor: Option<OverlayAnchor>| {
         let server = state.server_untracked();
