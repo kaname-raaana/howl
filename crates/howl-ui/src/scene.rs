@@ -806,12 +806,13 @@ pub fn shows_status(servers: &[Server], settings: Option<&Settings>) -> bool {
     chosen || (servers.iter()).any(|s| s.room.as_ref().is_some_and(|r| r.presence))
 }
 
-/// The dot on a person's avatar that tells whether to reach them. Online
-/// shows none.
+/// The dot on an avatar: on a person's, whether to reach them, and none
+/// while online; on a bot's card, whether its program is connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dot {
     Away,
     Busy,
+    Online,
 }
 
 impl Dot {
@@ -819,6 +820,7 @@ impl Dot {
         match self {
             Dot::Away => p.presence_away,
             Dot::Busy => p.presence_busy,
+            Dot::Online => p.presence_online,
         }
     }
 
@@ -827,6 +829,7 @@ impl Dot {
         match self {
             Dot::Away => strings::AWAY,
             Dot::Busy => strings::BUSY,
+            Dot::Online => strings::ONLINE,
         }
     }
 }
@@ -2325,6 +2328,8 @@ mod tests {
         let p = theme::Theme::Light.palette();
         assert_eq!(Dot::Away.color(&p), p.warning);
         assert_eq!(Dot::Busy.color(&p), p.danger);
+        assert_eq!(Dot::Online.color(&p), p.accent);
+        assert_eq!(Dot::Online.word().get(), "在线");
         let busy = with(Availability::Busy, Some("开会"));
         assert_eq!(status_line(&busy).as_deref(), Some("请勿打扰 · 开会"));
         let online = with(Availability::Online, None);

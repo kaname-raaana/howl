@@ -11,7 +11,7 @@ use crate::extensions::SCOPES;
 use crate::images::{self, Face};
 use crate::language::Word;
 use crate::live::{Live, core};
-use crate::scene::{self, Phase};
+use crate::scene::{self, Dot, Phase};
 use crate::strings;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +44,14 @@ pub struct CommandRow {
     pub args: String,
     /// What it does; may be empty.
     pub about: String,
+}
+
+impl BotCard {
+    /// The dot on its avatar: 在线 while its program is connected, and
+    /// none while it is not.
+    pub fn dot(&self) -> Option<Dot> {
+        self.online.then_some(Dot::Online)
+    }
 }
 
 impl CommandRow {
@@ -288,6 +296,7 @@ mod tests {
         assert_eq!(scopes, ["接收发给它的命令", "发消息"]);
         assert_eq!(c.added_by.as_deref(), Some("由 阿岚 添加"));
         assert!(!c.manage, "a member");
+        assert_eq!(c.dot(), Some(Dot::Online));
     }
 
     /// Only an online admin goes on to the extension's sheet.
@@ -340,6 +349,7 @@ mod tests {
         let c = card(&s, quiet);
         assert_eq!((c.about.as_str(), c.commands.len()), ("", 0));
         assert!(!c.online);
+        assert_eq!(c.dot(), None, "no dot while offline");
         assert_eq!(c.face.color, Color::of(&DICE.0));
     }
 
