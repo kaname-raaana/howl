@@ -255,6 +255,12 @@ impl Entry {
         let addr = self.saved.addr.clone();
         let invite = self.saved.invite;
         let off = !self.saved.voice;
+        // The session starts where the user chose, so a login shows in no
+        // other channel on its way there.
+        let channel = match self.want {
+            presence::Want::Channel(c) => Some(c),
+            presence::Want::First | presence::Want::Named(_) => None,
+        };
         self.conn = Conn::Dialing {
             link,
             tries,
@@ -270,6 +276,7 @@ impl Entry {
             avatar,
             invite,
             off,
+            channel,
         });
     }
 

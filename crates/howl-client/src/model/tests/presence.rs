@@ -72,8 +72,9 @@ fn the_mic_goes_to_the_active_server_and_the_others_hold_the_user_muted() {
     assert_eq!((t.settings().active, t.m.uplink()), (Some(B), None));
 }
 
-/// A login lands in the first channel, and the move back to the one the
-/// user was in follows. The view holds the user where the server does,
+/// A login that lands in another channel than the user was in, as one to
+/// a server before wire revision 5 lands in the first, is followed by the
+/// move back. The view holds the user where the server does,
 /// and names the channel the move goes to, whose chat shows, while the
 /// mic waits for the echo. A move of the user's own shows so too.
 #[test]
@@ -389,7 +390,7 @@ fn a_disconnect_forgets_the_channel_chosen() {
 
 /// An invite link's `c` field chooses the channel after join, for a new
 /// server and a saved one; a channel the server lacks leaves the user in
-/// the first channel, where a login lands.
+/// the first channel, where a login that names no channel lands.
 #[test]
 fn an_invite_channel_is_entered_after_welcome() {
     const C: ServerKey = ServerKey([0xc; 32]);

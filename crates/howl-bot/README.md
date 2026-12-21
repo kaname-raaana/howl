@@ -75,6 +75,7 @@ It works with `run` and `dev`.
 | `chat.read` | hear every chat message in every channel |
 | `chat.write` | `say` in any channel |
 | `chat.commands` | hear each chat message that invokes one of its commands |
+| `presence.read` | see who is in voice: `voice` on each user, and the `voice` event |
 
 Without a scope the bot still gets `hello`, `joined`, `left`, `moved`, `renamed` and `server`.
 An action without its scope gets `denied` with `why` `no_scope`.
@@ -116,11 +117,27 @@ Everyone in the channel sees the message.
 The online list and the server:
 
 ```json
-{"t":"joined","user":{"id":"41ab…","name":"阿青","channel":1,"bot":false}}
-{"t":"left","id":"41ab…"}
-{"t":"moved","id":"41ab…","channel":2}
+{"t":"joined","user":{"id":"41ab…","name":"阿青","channel":1,"bot":false},"at":1766000000200}
+{"t":"left","id":"41ab…","channel":2,"at":1766000000300}
+{"t":"moved","id":"41ab…","channel":2,"from":1,"at":1766000000250}
 {"t":"renamed","id":"41ab…","name":"青"}
 {"t":"server","name":"自习室","channels":[{"id":1,"name":"Lobby"},{"id":2,"name":"Games"}]}
+```
+
+1. `at` is the server's time of the change, in ms since the Unix epoch.
+2. `left` names the channel the user left. `moved` names the channel the user came `from`.
+3. A server of Howl 0.1.6 or older sends no `at`, no `channel` in `left` and no `from`.
+4. A user whose link drops, goes silent, or is closed by the server as too slow or for a bad message stays online to the bot for 30 s, in `hello` too. If the user connects again within that time, the bot gets no `left` and no `joined`. If not, `left` comes after 30 s, and its `at` is the time the link dropped. A bot's own link counts as dropped when its runner stops.
+5. A user who disconnects on purpose makes `left` at once. So does a user the server refuses: kicked, removed, banned, or a bot an admin disabled.
+6. A server of Howl 0.1.6 or older has no 30 s wait: `left` comes as soon as the link ends.
+
+`voice`: a user joined (`on` true) or left the voice of `channel`, and stays in the channel. Only with `presence.read`.
+With `presence.read`, each user in `hello` and `joined` also has `voice`: true when the user is in the voice of their channel. A bot is never in voice.
+A user who changes channel and voice at once, as when they connect again, makes `moved`, then `voice` in the new channel, with the same `at`.
+A server of Howl 0.1.6 or older never sends `voice`.
+
+```json
+{"t":"voice","id":"41ab…","channel":1,"on":false,"at":1766000000400}
 ```
 
 `granted`: an admin changed the scopes.
@@ -128,6 +145,8 @@ The online list and the server:
 ```json
 {"t":"granted","scopes":["presence","chat.mentions"]}
 ```
+
+When a grant adds `presence`, a `joined` of the bot itself follows; when it takes `presence` away, a `left` of the bot itself follows.
 
 `done` and `denied` answer an action that had a `re`. `seq` names the message a `say` stored.
 `why` is `no_scope`, `no_channel` or another reason in snake case.

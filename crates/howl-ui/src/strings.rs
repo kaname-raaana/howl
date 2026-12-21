@@ -773,6 +773,7 @@ words! {
     SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
     SCOPE_CHAT_READ: "读取所有消息", "Read all messages";
     SCOPE_CHAT_WRITE: "发消息", "Send messages";
+    SCOPE_PRESENCE_READ: "读取成员上下线和语音状态", "Read who is online and in voice";
     /// On a permission asked for since an admin last approved.
     NEW_REQUEST: "新请求", "New request";
     /// Before the name an extension's program asks for, which an admin

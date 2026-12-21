@@ -1703,4 +1703,33 @@ mod tests {
             "the shown ones apply"
         );
     }
+
+    /// An admin's app of revision 4 shows no switch for `PRESENCE_READ`:
+    /// its approval neither grants it nor takes it away.
+    #[test]
+    fn an_app_of_revision_4_leaves_presence_read_as_it_was() {
+        let mut book = book();
+        let (link, _) = book.extension_link(Some(ANN), NOW).unwrap();
+        register(&mut book, DICE, Some(link), Scopes::ALL, NOW).unwrap();
+        let old = |scopes| Decision {
+            scopes,
+            enabled: true,
+            wants: Scopes::ALL,
+            name: "Dice",
+            shown: Scopes::shown_at(4),
+        };
+        book.set_extension(ANN, DICE, old(Scopes::ALL), NOW)
+            .unwrap();
+        let e = &book.extensions[&DICE];
+        assert!(
+            !e.grant.contains(Scopes::PRESENCE_READ),
+            "not granted unseen"
+        );
+        assert!(e.grant.contains(Scopes::CHAT_COMMANDS), "shown at 4");
+        decide(&mut book, ANN, DICE, Scopes::ALL, true, NOW).unwrap();
+        book.set_extension(ANN, DICE, old(Scopes::PRESENCE), NOW)
+            .unwrap();
+        let e = &book.extensions[&DICE];
+        assert!(e.grant.contains(Scopes::PRESENCE_READ), "not taken unseen");
+    }
 }

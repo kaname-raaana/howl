@@ -14,10 +14,10 @@ use howl_proto::probe;
 use howl_proto::{
     ChannelId, Chat, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair, Link,
     LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES, MAX_MEMBERS,
-    MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PublicKey, Purpose, Sealer,
-    ServerInfo, ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup,
-    benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink, valid_mentions,
-    valid_name, valid_say,
+    MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PRESENCE_LINES, Presence, PublicKey,
+    Purpose, Sealer, ServerInfo, ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId,
+    VoiceId, VoiceSetup, benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink,
+    valid_mentions, valid_name, valid_say,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -84,6 +84,9 @@ pub struct Dial {
     pub invite: Option<Token>,
     /// The session opens out of voice.
     pub off: bool,
+    /// The channel the session opens in; the server's first for `None`, or
+    /// for one it lacks.
+    pub channel: Option<ChannelId>,
 }
 
 pub enum FromLink {
@@ -274,12 +277,13 @@ pub async fn connect(
 async fn login(dial: &Dial) -> Result<Welcome, LinkFailure> {
     let (mut link, peer, from) = connect(dial).await?;
     let name = dial.name.clone();
-    let (avatar, invite, off) = (dial.avatar, dial.invite, dial.off);
+    let (avatar, invite, off, channel) = (dial.avatar, dial.invite, dial.off, dial.channel);
     link.send(&Open::Session {
         name,
         avatar,
         invite,
         off,
+        channel,
     })
     .await?;
     match link.recv().await? {
@@ -373,6 +377,13 @@ impl Rules {
         self.allow_channel(channel) && Self::allow_said(chat)
     }
 
+    /// At most `max` presence lines, in seq order, each before `before`.
+    fn allow_events(events: &[Presence], before: u64) -> bool {
+        events.len() <= PRESENCE_LINES
+            && events.is_sorted_by_key(|e| e.seq)
+            && (events.iter()).all(|e| e.seq < before && valid_name(&e.name))
+    }
+
     fn allow_said(chat: &Chat) -> bool {
         let fits = |p: &howl_proto::Picture| Purpose::Full.allows(p.width, p.height, 0);
         valid_say(&chat.text, chat.image.is_some(), chat.file.as_ref())
@@ -389,15 +400,31 @@ impl Rules {
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
             ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
-            ServerMsg::History { channel, chats } => {
-                self.allow_channel(*channel) && chats.iter().all(|c| self.allow_chat(*channel, c))
+            ServerMsg::History {
+                channel,
+                chats,
+                events,
+            } => {
+                self.allow_channel(*channel)
+                    && chats.iter().all(|c| self.allow_chat(*channel, c))
+                    && Self::allow_events(events, u64::MAX)
             }
             // The channel is the one asked for, which an admin may have
             // deleted since.
-            ServerMsg::Page { before, chats, .. } => {
+            ServerMsg::Page {
+                before,
+                chats,
+                events,
+                ..
+            } => {
                 chats.len() <= PAGE
                     && chats.is_sorted_by_key(|c| c.seq)
                     && chats.iter().all(|c| c.seq < *before && Self::allow_said(c))
+                    && Self::allow_events(events, *before)
+            }
+            // A spot may name a channel deleted since.
+            ServerMsg::Presence { channel, presence } => {
+                self.allow_channel(*channel) && valid_name(&presence.name)
             }
             ServerMsg::Unread { channels, mentions } => {
                 mentions.len() <= UNREAD_MENTIONS

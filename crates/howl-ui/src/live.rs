@@ -2055,6 +2055,7 @@ mod tests {
     #[test]
     fn a_chat_is_read_up_to_its_newest_message_shown() {
         let chat = |messages| Chat {
+            events: Vec::new(),
             channel: ChannelId(2),
             older: Default::default(),
             messages,
@@ -2076,6 +2077,7 @@ mod tests {
     fn only_a_connected_server_is_unread() {
         with_live(|live, _app| {
             let chat = Chat {
+                events: Vec::new(),
                 channel: ChannelId(1),
                 older: Default::default(),
                 messages: Vec::new(),
@@ -2215,6 +2217,7 @@ mod tests {
             let chat = |messages| Update::Chat {
                 server: A,
                 chat: Some(Chat {
+                    events: Vec::new(),
                     channel: howl_client::ChannelId(1),
                     older: Default::default(),
                     messages,
@@ -2266,6 +2269,7 @@ mod tests {
             live.fetch_file(A, &file, Some(to.clone()));
             // The user moved: the chat of the new channel lacks the file.
             let moved = Chat {
+                events: Vec::new(),
                 channel: howl_client::ChannelId(2),
                 older: Default::default(),
                 messages: Vec::new(),

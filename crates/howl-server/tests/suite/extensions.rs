@@ -148,12 +148,10 @@ async fn presence_shows_a_bot_online_and_lets_it_move() {
             channel: SIDE,
         })
         .await;
-        let moved = ExtEvent::Moved {
-            id: bot.id,
-            channel: SIDE,
-        };
         loop {
-            if bot.next().await == moved {
+            if let ExtEvent::Moved { id, channel, .. } = bot.next().await
+                && (id, channel) == (bot.id, SIDE)
+            {
                 break;
             }
         }

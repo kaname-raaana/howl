@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use howl_proto::{
     Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, Command, DEFAULT_RELAY_BITRATE,
-    HISTORY, Hash, Invoke, KEPT_MENTIONS, Mention, PAGE, PART, Picture, Posted, RELAY_BITRATES,
-    SayId, Scopes, ServerInfo, Token, UserId, VoiceQuality, now_ms,
+    HISTORY, Hash, Invoke, KEPT_MENTIONS, Mention, PAGE, PART, PRESENCE_LINES, Picture, Posted,
+    Presence, RELAY_BITRATES, SayId, Scopes, ServerInfo, Spot, Token, UserId, VoiceQuality, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -30,14 +30,14 @@ use crate::reads::Reads;
 /// The wait before a batch the disk refused is tried again.
 pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// The oldest schema `open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// `STEPS[i]` brings schema `OLDEST + i` to the next. Each takes the seed
 /// channels that `open` takes. A new database takes schema `OLDEST` and
 /// every step, so it ends as a migrated one does.
 type Step = fn(&Transaction, &[String]) -> io::Result<()>;
-const STEPS: [Step; (VERSION - OLDEST) as usize] = [extensions, commands];
+const STEPS: [Step; (VERSION - OLDEST) as usize] = [extensions, commands, presence];
 /// How many copies from before a migration stay beside the database.
 const KEPT_COPIES: usize = 3;
 
@@ -89,12 +89,25 @@ pub struct Get {
     pub found: oneshot::Sender<rusqlite::Result<Option<Vec<u8>>>>,
 }
 
-/// A read of the channel's last `PAGE` messages before `before`.
+/// A read of the channel's last `PAGE` messages before `before`, with at
+/// most `PRESENCE_LINES` presence lines among them when `events`, as
+/// `lines` bounds them.
 pub struct PageRead {
     pub channel: ChannelId,
     pub before: u64,
-    /// Hears them, oldest first, and whether they reach the first one.
-    pub found: oneshot::Sender<rusqlite::Result<(VecDeque<Chat>, bool)>>,
+    pub events: bool,
+    /// Hears them, oldest first.
+    pub found: oneshot::Sender<rusqlite::Result<Lines>>,
+}
+
+/// A run of a channel's lines with none between them left out, each kind
+/// oldest first.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub chats: VecDeque<Chat>,
+    pub events: VecDeque<Presence>,
+    /// They reach the channel's first line.
+    pub start: bool,
 }
 
 /// A read of the newest `KEPT_MENTIONS` messages that mention `user`,
@@ -114,6 +127,7 @@ pub struct MentionRead {
 #[derive(Default)]
 pub struct Batch {
     pub chats: VecDeque<(ChannelId, Chat)>,
+    pub events: VecDeque<(ChannelId, Presence)>,
     /// The newest read mark of each member in each channel.
     pub reads: HashMap<(UserId, ChannelId), u64>,
     pub book: Option<Book>,
@@ -130,8 +144,17 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// The seq of the newest chat message or presence line queued: the
+    /// hub queues both in seq order.
+    fn last_seq(&self) -> Option<u64> {
+        let chat = self.chats.back().map(|(_, c)| c.seq);
+        let event = self.events.back().map(|(_, e)| e.seq);
+        chat.max(event)
+    }
+
     fn is_empty(&self) -> bool {
         self.chats.is_empty()
+            && self.events.is_empty()
             && self.reads.is_empty()
             && self.book.is_none()
             && self.blobs.is_empty()
@@ -149,6 +172,8 @@ impl Batch {
         }
         taken.chats.append(&mut self.chats);
         self.chats = taken.chats;
+        taken.events.append(&mut self.events);
+        self.events = taken.events;
         taken.blobs.append(&mut self.blobs);
         self.blobs = taken.blobs;
         for (hash, at) in taken.used {
@@ -165,9 +190,9 @@ impl Batch {
 pub struct Saved {
     /// The number of the newest book on the disk.
     pub book: u64,
-    /// The seq of the newest chat message the disk is done with: each
-    /// queued up to it is on the disk, or `Writes::take_dropped` gives it
-    /// as one that failed on its own.
+    /// The seq of the newest chat message or presence line the disk is
+    /// done with: each queued up to it is on the disk, or
+    /// `Writes::take_dropped` gives it as one that failed on its own.
     pub chat: u64,
 }
 
@@ -177,8 +202,9 @@ struct Queue {
     /// How many books were ever queued: the last one's number.
     queued: u64,
     saved: watch::Sender<Saved>,
-    /// The seqs of the chat messages the disk dropped, until the hub takes
-    /// them. At most the hub's `WRITES`, as each is one it holds.
+    /// The seqs of the chat messages and presence lines the disk dropped,
+    /// until the hub takes them. At most the hub's `WRITES`, as each is one
+    /// it holds.
     dropped: Vec<u64>,
     closed: bool,
     /// The writer is gone: a blob job finds no one to answer it.
@@ -229,7 +255,7 @@ impl Writes {
     pub fn land(&self) {
         let mut q = self.shared.0.lock().unwrap();
         let batch = std::mem::take(&mut q.waiting);
-        let chat = batch.chats.back().map(|(_, c)| c.seq);
+        let chat = batch.last_seq();
         let book = q.queued;
         q.landed(chat, Some(book), Vec::new());
     }
@@ -240,6 +266,14 @@ impl Writes {
     pub fn send_chat(&self, channel: ChannelId, chat: Chat) {
         let mut q = self.shared.0.lock().unwrap();
         q.waiting.chats.push_back((channel, chat));
+        self.shared.1.notify_one();
+    }
+
+    /// Queues a presence line, as `send_chat` a message: the two share
+    /// their seqs and the hub's `WRITES`.
+    pub fn send_presence(&self, channel: ChannelId, presence: Presence) {
+        let mut q = self.shared.0.lock().unwrap();
+        q.waiting.events.push_back((channel, presence));
         self.shared.1.notify_one();
     }
 
@@ -756,6 +790,32 @@ fn commands(db: &Transaction, _: &[String]) -> io::Result<()> {
     .map_err(io::Error::other)
 }
 
+/// Schema 4: the presence lines of each channel.
+fn presence(db: &Transaction, _: &[String]) -> io::Result<()> {
+    db.execute_batch(
+        "-- id is the line's seq, from the numbers of chat messages. A change
+         -- of channel is a row in each channel, each with a seq of its own.
+         -- Both from_ columns are NULL for a member who was offline, both
+         -- to_ ones for one who went offline.
+         CREATE TABLE presence (
+             id INTEGER PRIMARY KEY,
+             channel INTEGER NOT NULL,
+             user BLOB NOT NULL,
+             name TEXT NOT NULL,
+             color INTEGER NOT NULL,
+             at INTEGER NOT NULL,
+             from_channel INTEGER,
+             from_voice INTEGER,
+             to_channel INTEGER,
+             to_voice INTEGER,
+             CHECK ((from_channel IS NULL) = (from_voice IS NULL)),
+             CHECK ((to_channel IS NULL) = (to_voice IS NULL))
+         ) STRICT;
+         CREATE INDEX presence_by_channel ON presence (channel, id);",
+    )
+    .map_err(io::Error::other)
+}
+
 fn put_channel(db: &Connection, position: usize, c: &ChannelInfo) -> rusqlite::Result<usize> {
     db.prepare_cached(
         "INSERT OR REPLACE INTO channel (id, position, name, icon, voice)
@@ -923,15 +983,26 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
     read().map_err(io::Error::other)
 }
 
-/// Each channel's last `HISTORY` messages, oldest first.
-pub fn recent(db: &Connection) -> io::Result<HashMap<ChannelId, VecDeque<Chat>>> {
+/// Each channel's last `HISTORY` messages and last `PRESENCE_LINES`
+/// presence lines, oldest first.
+#[allow(clippy::type_complexity)]
+pub fn recent(
+    db: &Connection,
+) -> io::Result<(
+    HashMap<ChannelId, VecDeque<Chat>>,
+    HashMap<ChannelId, VecDeque<Presence>>,
+)> {
     let read = || -> rusqlite::Result<_> {
         let ids: Vec<_> = query_all(db, "SELECT id FROM channel", |row| {
             row.get(0).map(ChannelId)
         })?;
-        ids.into_iter()
-            .map(|id| Ok((id, older(db, id, u64::MAX, HISTORY)?.0)))
-            .collect()
+        let mut chats = HashMap::new();
+        let mut events = HashMap::new();
+        for id in ids {
+            chats.insert(id, older(db, id, u64::MAX, HISTORY)?.0);
+            events.insert(id, older_events(db, id, u64::MAX, PRESENCE_LINES)?.0);
+        }
+        Ok((chats, events))
     };
     read().map_err(io::Error::other)
 }
@@ -1011,6 +1082,87 @@ pub fn older(
     chats.truncate(limit);
     chats.make_contiguous().reverse();
     Ok((chats, first))
+}
+
+/// The channel's last `limit` presence lines before the seq `before`,
+/// oldest first, and whether the first of them is the channel's first.
+pub fn older_events(
+    db: &Connection,
+    channel: ChannelId,
+    before: u64,
+    limit: usize,
+) -> rusqlite::Result<(VecDeque<Presence>, bool)> {
+    let mut query = db.prepare_cached(
+        "SELECT id, user, name, color, at, from_channel, from_voice, to_channel, to_voice
+         FROM presence WHERE channel = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+    )?;
+    let before = before.min(i64::MAX as u64) as i64;
+    let spot = |row: &rusqlite::Row, i| -> rusqlite::Result<Option<Spot>> {
+        let channel: Option<u32> = row.get(i)?;
+        let voice: Option<bool> = row.get(i + 1)?;
+        Ok(channel.zip(voice).map(|(channel, voice)| Spot {
+            channel: ChannelId(channel),
+            voice,
+        }))
+    };
+    let rows = query.query_map(params![channel.0, before, limit as i64 + 1], |row| {
+        Ok(Presence {
+            seq: row.get::<_, i64>(0)? as u64,
+            user: UserId(row.get(1)?),
+            name: row.get(2)?,
+            color: color(row, 3)?,
+            at: row.get::<_, i64>(4)? as u64,
+            from: spot(row, 5)?,
+            to: spot(row, 7)?,
+        })
+    })?;
+    let mut events = rows.collect::<rusqlite::Result<VecDeque<_>>>()?;
+    let first = events.len() <= limit;
+    events.truncate(limit);
+    events.make_contiguous().reverse();
+    Ok((events, first))
+}
+
+/// The channel's lines before the seq `before`: the newest ones with at
+/// most `limits` messages and presence lines, and no presence line when
+/// not `events`.
+pub fn page(
+    db: &Connection,
+    channel: ChannelId,
+    before: u64,
+    (chats, presences): (usize, usize),
+    events: bool,
+) -> rusqlite::Result<Lines> {
+    let chats = older(db, channel, before, chats)?;
+    let events = match events {
+        true => older_events(db, channel, before, presences)?,
+        false => (VecDeque::new(), true),
+    };
+    Ok(lines(chats, events))
+}
+
+/// `chats` and `events`, each the newest of its kind before one bound and
+/// oldest first, with whether each reaches the channel's first: without
+/// the lines of either kind older than the oldest of a kind that does
+/// not, so none between them is left out. Read with more presence lines
+/// than messages, it drops a message only when every presence line read
+/// is newer and more lie before them.
+pub fn lines(
+    (mut chats, chats_start): (VecDeque<Chat>, bool),
+    (mut events, events_start): (VecDeque<Presence>, bool),
+) -> Lines {
+    let floor = |start: bool, oldest: Option<u64>| (!start).then_some(oldest).flatten();
+    let floor = floor(chats_start, chats.front().map(|c| c.seq))
+        .max(floor(events_start, events.front().map(|e| e.seq)));
+    if let Some(floor) = floor {
+        chats.retain(|c| c.seq >= floor);
+        events.retain(|e| e.seq >= floor);
+    }
+    Lines {
+        chats,
+        events,
+        start: chats_start && events_start,
+    }
 }
 
 /// What each member has read.
@@ -1103,9 +1255,12 @@ pub fn blobs(db: &Connection) -> io::Result<HashMap<Hash, Meta>> {
 /// clock stepped back.
 pub fn next_seq(db: &Connection, now_ms: u64) -> io::Result<u64> {
     let kept: i64 = db
-        .query_row("SELECT coalesce(max(id), 0) FROM chat", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT max((SELECT coalesce(max(id), 0) FROM chat),
+                        (SELECT coalesce(max(id), 0) FROM presence))",
+            [],
+            |row| row.get(0),
+        )
         .map_err(io::Error::other)?;
     Ok((kept as u64 + 1).max(now_ms))
 }
@@ -1134,7 +1289,7 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
             // The writer takes every write queued, so the last one taken
             // is the last one queued.
             let last = q.queued;
-            let last_chat = batch.chats.back().map(|(_, chat)| chat.seq);
+            let last_chat = batch.last_seq();
             drop(q);
             let error = match write_batch(&mut db, &mut batch) {
                 Ok(Landed { dropped, book }) => {
@@ -1158,8 +1313,9 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
                     ""
                 };
                 let waiting = format!(
-                    "{book}{} chat messages and {} blob writes",
+                    "{book}{} chat messages, {} presence lines and {} blob writes",
                     w.chats.len(),
+                    w.events.len(),
                     w.blobs.len()
                 );
                 if q.closed {
@@ -1197,17 +1353,17 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
 
 /// What a committed transaction left out of its batch.
 pub struct Landed {
-    /// The seqs of the chat messages that failed on their own: dropped, as
-    /// one may fail every time.
+    /// The seqs of the chat messages and presence lines that failed on
+    /// their own: dropped, as one may fail every time.
     pub dropped: Vec<u64>,
     /// Why the book did not land, if it did not: it stays in the batch.
     pub book: rusqlite::Result<()>,
 }
 
 /// Writes what waits in one transaction, as a commit costs far more than a
-/// row. Each chat row fails on its own, and the book lands whole or not at
-/// all. What did not land stays in `batch`, but for the chat messages
-/// dropped: all of it with an error when the transaction failed.
+/// row. Each chat and presence row fails on its own, and the book lands
+/// whole or not at all. What did not land stays in `batch`, but for the
+/// rows dropped: all of it with an error when the transaction failed.
 pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<Landed> {
     let mut write = || -> rusqlite::Result<Landed> {
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1220,6 +1376,16 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
             if let Err(e) = saved {
                 eprintln!("a chat message was not saved: {e}");
                 dropped.push(chat.seq);
+            }
+        }
+        for (channel, event) in &batch.events {
+            let saved = tx.savepoint().and_then(|sp| {
+                apply_presence(&sp, *channel, event)?;
+                sp.commit()
+            });
+            if let Err(e) = saved {
+                eprintln!("a presence line was not saved: {e}");
+                dropped.push(event.seq);
             }
         }
         // Before the book, which drops the marks of those no longer
@@ -1260,6 +1426,7 @@ pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<L
     };
     write().inspect(|landed| {
         batch.chats.clear();
+        batch.events.clear();
         batch.reads.clear();
         batch.used.clear();
         for write in batch.blobs.drain(..) {
@@ -1294,10 +1461,11 @@ pub fn read_batch(db: &Connection, batch: &mut Batch) {
     for PageRead {
         channel,
         before,
+        events,
         found,
     } in batch.pages.drain(..)
     {
-        let page = older(db, channel, before, PAGE);
+        let page = page(db, channel, before, (PAGE, PRESENCE_LINES), events);
         if let Err(e) = &page {
             eprintln!("a page of chat was not read: {e}");
         }
@@ -1375,6 +1543,7 @@ fn write_book(tx: &Connection, book: &Book) -> rusqlite::Result<()> {
             [id.0],
         )?;
         tx.execute("DELETE FROM chat WHERE channel = ?1", [id.0])?;
+        tx.execute("DELETE FROM presence WHERE channel = ?1", [id.0])?;
         tx.execute("DELETE FROM channel WHERE id = ?1", [id.0])?;
     }
     for (position, c) in info.channels.iter().enumerate() {
@@ -1503,6 +1672,27 @@ fn apply_chat(tx: &Connection, channel: ChannelId, chat: &Chat) -> rusqlite::Res
     for m in &chat.mentions {
         mention.execute(params![chat.seq as i64, m.user.0, m.start, m.end])?;
     }
+    Ok(())
+}
+
+fn apply_presence(tx: &Connection, channel: ChannelId, p: &Presence) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO presence (id, channel, user, name, color, at, from_channel, from_voice,
+             to_channel, to_voice)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?
+    .execute(params![
+        p.seq as i64,
+        channel.0,
+        p.user.0,
+        p.name,
+        p.color.index(),
+        p.at as i64,
+        p.from.map(|s| s.channel.0),
+        p.from.map(|s| s.voice),
+        p.to.map(|s| s.channel.0),
+        p.to.map(|s| s.voice)
+    ])?;
     Ok(())
 }
 
@@ -1650,7 +1840,7 @@ mod tests {
         };
         let landed = write_batch(&mut db, &mut batch).unwrap();
         assert_eq!(landed.dropped, [2], "the hub hears which");
-        let saved = recent(&db).unwrap().remove(&LOBBY).unwrap();
+        let saved = recent(&db).unwrap().0.remove(&LOBBY).unwrap();
         let texts: Vec<_> = saved.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["before", "after"]);
     }
@@ -1847,7 +2037,7 @@ mod tests {
             read.info.relay_bitrate, 8_000_000,
             "the admin's, not the ceiling's"
         );
-        let kept = recent(&db).unwrap();
+        let kept = recent(&db).unwrap().0;
         assert_eq!(kept[&LOBBY], [pictured, filed]);
         assert!(!kept.contains_key(&ChannelId(2)));
         let (side, first) = older(&db, ChannelId(2), u64::MAX, HISTORY).unwrap();
@@ -1874,6 +2064,92 @@ mod tests {
         assert_eq!(seqs(20), (vec![10], true));
         assert_eq!(seqs(40), (vec![10, 20, 30], true), "exactly the rest");
         assert_eq!(seqs(10), (vec![], true));
+    }
+
+    fn line(seq: u64, from: Option<(u32, bool)>, to: Option<(u32, bool)>) -> Presence {
+        let spot = |s: Option<(u32, bool)>| {
+            s.map(|(channel, voice)| Spot {
+                channel: ChannelId(channel),
+                voice,
+            })
+        };
+        Presence {
+            seq,
+            user: UserId([2; 32]),
+            name: "阿青".into(),
+            color: Color::new(3).unwrap(),
+            at: seq * 1000,
+            from: spot(from),
+            to: spot(to),
+        }
+    }
+
+    /// A page holds a channel's messages and presence lines in one order,
+    /// at most its limit of each kind and none between them left out, and
+    /// reaches the start once both kinds do. Presence lines past their
+    /// limit crowd older messages out; a looser limit keeps them. Without
+    /// presence lines, as a peer before revision 5 reads, it holds its
+    /// messages whatever lines lie between them.
+    #[test]
+    fn a_page_holds_messages_and_presence_lines_in_one_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
+        // Messages 10, 20, 30; presence lines 11..=15 and 31, and one in
+        // Side.
+        let online = Some((1, true));
+        let events = (11..=15)
+            .chain([31])
+            .map(|seq| (LOBBY, line(seq, None, online)));
+        let mut batch = Batch {
+            chats: (1..=3).map(|n| (LOBBY, chat(n * 10, "hi"))).collect(),
+            events: events
+                .chain([(SIDE, line(16, None, Some((2, false))))])
+                .collect(),
+            ..Batch::default()
+        };
+        write_batch(&mut db, &mut batch).unwrap();
+        let seqs = |before, limits, events| {
+            let lines = page(&db, LOBBY, before, limits, events).unwrap();
+            let mut seqs: Vec<u64> = lines.chats.iter().map(|c| c.seq).collect();
+            seqs.extend(lines.events.iter().map(|e| e.seq));
+            seqs.sort();
+            (seqs, lines.start)
+        };
+        // The newest three presence lines reach back to 14 only.
+        let tight = (3, 3);
+        assert_eq!(
+            seqs(u64::MAX, tight, true),
+            (vec![14, 15, 20, 30, 31], false)
+        );
+        assert_eq!(seqs(14, tight, true), (vec![10, 11, 12, 13], true));
+        assert_eq!(seqs(u64::MAX, tight, false), (vec![10, 20, 30], true));
+        let all: Vec<u64> = [10, 11, 12, 13, 14, 15, 20, 30, 31].into();
+        assert_eq!(seqs(u64::MAX, (3, 6), true), (all, true));
+        let side = page(&db, SIDE, u64::MAX, tight, true).unwrap();
+        assert_eq!(side.events, [line(16, None, Some((2, false)))]);
+        assert!(side.chats.is_empty() && side.start);
+        assert_eq!(
+            recent(&db).unwrap().1[&LOBBY].back(),
+            Some(&line(31, None, online))
+        );
+        assert_eq!(next_seq(&db, 0).unwrap(), 32, "above every line kept");
+    }
+
+    /// A channel's presence lines go with it.
+    #[test]
+    fn a_channel_deleted_takes_its_presence_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut db, _lock) = open(&dir.path().join("chat.db")).unwrap();
+        let mut book = book(&db, 0).unwrap();
+        let mut batch = Batch {
+            events: [(SIDE, line(5, None, Some((2, true))))].into(),
+            ..Batch::default()
+        };
+        write_batch(&mut db, &mut batch).unwrap();
+        book.info.channels.retain(|c| c.id != SIDE);
+        keep(&mut db, &book).unwrap();
+        let (side, start) = older_events(&db, SIDE, u64::MAX, HISTORY).unwrap();
+        assert!(side.is_empty() && start);
     }
 
     /// Every row of every table in the database at `path`, by table.
@@ -2270,6 +2546,44 @@ mod tests {
         let copies = fs::read_dir(dir.path()).unwrap().filter(|f| {
             let name = f.as_ref().unwrap().file_name();
             name.to_str().unwrap().starts_with("server.db.schema-2.")
+        });
+        assert_eq!(copies.count(), 1);
+        let (fresh, _fresh_lock) =
+            super::open(&dir.path().join("new.db"), &["Lobby".into()]).unwrap();
+        assert_eq!(columns(&db), columns(&fresh));
+    }
+
+    /// A database of schema 3 keeps its messages and a copy of itself, and
+    /// ends as a new one, with no presence line.
+    #[test]
+    fn a_schema_3_database_keeps_its_messages_and_ends_as_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.db");
+        {
+            let mut db = Connection::open(&path).unwrap();
+            let tx = db.transaction().unwrap();
+            create(&tx, &["Lobby".into()]).unwrap();
+            extensions(&tx, &[]).unwrap();
+            commands(&tx, &[]).unwrap();
+            tx.pragma_update(None, "user_version", 3).unwrap();
+            tx.commit().unwrap();
+            // As a schema 3 server wrote it.
+            db.execute(
+                "INSERT INTO chat (id, channel, sender, name, color, at, text, say_id)
+                 VALUES (7, 1, ?1, 'Ann', 6, 0, '4', ?2)",
+                params![[1u8; 32], [0u8; 6]],
+            )
+            .unwrap();
+        }
+        let (db, _lock) = super::open(&path, &[]).unwrap();
+        let (chats, _) = older(&db, ChannelId(1), u64::MAX, 1).unwrap();
+        assert_eq!(chats, [chat(7, "4")]);
+        let (events, start) = older_events(&db, ChannelId(1), u64::MAX, 1).unwrap();
+        assert!(events.is_empty() && start);
+        assert_eq!(next_seq(&db, 0).unwrap(), 8);
+        let copies = fs::read_dir(dir.path()).unwrap().filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_str().unwrap().starts_with("server.db.schema-3.")
         });
         assert_eq!(copies.count(), 1);
         let (fresh, _fresh_lock) =

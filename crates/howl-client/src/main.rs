@@ -1121,6 +1121,7 @@ mod tests {
         let said = |server| Update::Chat {
             server: ServerKey([server; 32]),
             chat: Some(Chat {
+                events: Vec::new(),
                 channel: ChannelId(1),
                 older: Default::default(),
                 messages: vec![Message {

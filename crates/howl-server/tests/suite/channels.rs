@@ -186,6 +186,7 @@ async fn moves_and_states_reach_everyone_once_and_a_newcomer_sees_them() {
         let history = ServerMsg::History {
             channel: SIDE,
             chats: Vec::new(),
+            events: Vec::new(),
         };
         let want = vec![
             bob_moved.clone(),
@@ -206,7 +207,15 @@ async fn moves_and_states_reach_everyone_once_and_a_newcomer_sees_them() {
             want.sort_by_key(|m| format!("{m:?}"));
             let mut got = Vec::new();
             while !(got.contains(&bob_last) && got.contains(&ann_last) && got.contains(&history)) {
-                got.push(member.next().await);
+                // The presence lines of the history are another test's.
+                got.push(match member.next().await {
+                    ServerMsg::History { channel, chats, .. } => ServerMsg::History {
+                        channel,
+                        chats,
+                        events: Vec::new(),
+                    },
+                    msg => msg,
+                });
             }
             got.sort_by_key(|m| format!("{m:?}"));
             assert_eq!(got, want);

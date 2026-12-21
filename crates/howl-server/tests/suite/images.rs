@@ -41,6 +41,7 @@ async fn log_in(
         avatar,
         invite,
         off: false,
+        channel: None,
     };
     Session::log_in(addr, &key, me, &open).await.unwrap()
 }

@@ -466,6 +466,7 @@ mod tests {
             avatar: None,
             invite: None,
             off: false,
+            channel: None,
         })
         .await
         .unwrap();
