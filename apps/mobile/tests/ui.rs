@@ -5353,6 +5353,46 @@ fn a_request_android_could_not_ask_in_the_back_is_asked_in_front() {
     });
 }
 
+/// Android shows the call's notification, with its keys, only with the
+/// permission to notify, so the first call asks for it. Once the user
+/// answered, the next call asks no more. iOS asks nothing for a call.
+#[test]
+fn the_first_call_on_android_asks_to_notify() {
+    both_os(|os, dir| {
+        for answer in ["denied", "granted"] {
+            let (link, _) = server("杭州");
+            let mut app = start(os, &dir.join(answer));
+            app.set_environment("a platform that shows notifications", |e| {
+                e.notifications = true;
+            })
+            .unwrap();
+            welcome(&mut app, &link);
+            open_my_channel(&mut app);
+            if os == Os::Ios {
+                app.tick(300);
+                assert_eq!(asked(&app), [], "a call on iOS");
+                break;
+            }
+            until(&mut app, "the call asks", |a| asked(a).len() == 1);
+            assert!(
+                matches!(
+                    asked(&app)[0],
+                    NotificationCommand::Permission { ask: true, .. }
+                ),
+                "{answer}: {:?}",
+                asked(&app)
+            );
+            permit(&mut app, 0, answer);
+            howl_client::press_call_control(CallControl::Leave);
+            until(&mut app, "out of voice", |a| a.count("id:join-voice") == 1);
+            app.tap("id:join-voice");
+            until(&mut app, "back in voice", |a| a.count("id:join-voice") == 0);
+            app.tick(300);
+            assert_eq!(asked(&app).len(), 1, "{answer}: the next call");
+        }
+    });
+}
+
 /// A member's one mark follows each change of their state, as the screen
 /// reader hears it: mic off, sound off, both back, then mic off again.
 #[test]
