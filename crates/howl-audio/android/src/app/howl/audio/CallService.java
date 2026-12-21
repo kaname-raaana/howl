@@ -21,7 +21,10 @@ import android.os.IBinder;
  * buttons come back to it as intents and go to Rust as they are.
  */
 public final class CallService extends Service {
-    private static final String CHANNEL_ID = "howl_call";
+    // A channel keeps the importance it was made with, so a new one takes
+    // the call off the silent one, which the lock screen hides by default.
+    private static final String CHANNEL_ID = "howl_voice_call";
+    private static final String SILENT_CHANNEL_ID = "howl_call";
     private static final int NOTIFICATION_ID = 1;
     private static final String ACTION_CONTROL = "app.howl.audio.CONTROL";
     private static final String EXTRA_CONTROL = "control";
@@ -169,8 +172,11 @@ public final class CallService extends Service {
     }
 
     private static void ensureChannel(NotificationManager nm) {
+        nm.deleteNotificationChannel(SILENT_CHANNEL_ID);
         NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID, notice.category, NotificationManager.IMPORTANCE_LOW);
+                CHANNEL_ID, notice.category, NotificationManager.IMPORTANCE_DEFAULT);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
     }
@@ -180,6 +186,7 @@ public final class CallService extends Service {
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
                 .setContentTitle(n.title)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_CALL)
                 // The buttons work on the lock screen, as a call app's do.
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
