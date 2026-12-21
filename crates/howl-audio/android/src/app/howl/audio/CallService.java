@@ -61,6 +61,9 @@ public final class CallService extends Service {
     // two of Rust's notices.
     private static volatile Notice notice = new Notice("", "", "", null, false, -1, null, -1);
     private static volatile boolean running = false;
+    // When the call began. Android's status-bar call timer counts from the
+    // notification's `when`, so every update of one call keeps it.
+    private static volatile long since = System.currentTimeMillis();
 
     /** Registered by howl-audio via JNI RegisterNatives. */
     private static native void nativeControl(int control);
@@ -74,8 +77,14 @@ public final class CallService extends Service {
             Context context, String title, String category, String channel,
             String micLabel, boolean micMuted, int micPress,
             String leaveLabel, int leavePress) {
-        notice = new Notice(
+        Notice next = new Notice(
                 title, category, channel, micLabel, micMuted, micPress, leaveLabel, leavePress);
+        // Rust gives a leave key exactly while there is a call, so one
+        // that comes back is a new call in the same run of the service.
+        if (notice.leaveLabel == null && next.leaveLabel != null) {
+            since = System.currentTimeMillis();
+        }
+        notice = next;
         if (running && context != null) {
             NotificationManager nm = context.getSystemService(NotificationManager.class);
             if (nm != null) {
@@ -142,6 +151,10 @@ public final class CallService extends Service {
             }
             return START_NOT_STICKY;
         }
+        // A run of the service is one open microphone: a new call.
+        if (!running) {
+            since = System.currentTimeMillis();
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             ensureChannel(nm);
@@ -187,6 +200,7 @@ public final class CallService extends Service {
                 .setContentTitle(n.title)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setWhen(since)
                 .setCategory(Notification.CATEGORY_CALL)
                 // The buttons work on the lock screen, as a call app's do.
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
