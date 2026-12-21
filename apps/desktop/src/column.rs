@@ -25,8 +25,8 @@ use crate::controls::{Button, button};
 use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, admin_badge, bot_badge, card_avatar, card_selected, face_of, icon, icon_picture,
-    live_badge, mark_slot, name_line, tip, unread_dot, you_tag,
+    Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of, icon,
+    icon_picture, live_badge, mark_slot, name_line, tip, unread_dot, you_tag,
 };
 use crate::rail;
 use crate::state::State;
@@ -248,9 +248,7 @@ fn name_editor(
                 .flex_row()
                 .items_center()
                 .gap(px(theme::SPACE_4))
-                .child(icon("channel", theme::ICON_ROW, move || {
-                    colors().text_tertiary
-                }))
+                .child(icon("channel", theme::ICON_ROW, card_tertiary))
                 .child(
                     theme::field()
                         .value(move || draft.get())
@@ -431,7 +429,7 @@ fn channel(
         } else if current() || people() {
             colors().text_primary
         } else {
-            colors().text_tertiary
+            card_tertiary()
         }
     };
     let weight = move || {
@@ -506,7 +504,7 @@ fn channel(
                                 } else if people() {
                                     colors().text_secondary
                                 } else {
-                                    colors().text_tertiary
+                                    card_tertiary()
                                 }
                             })
                         },
@@ -560,12 +558,12 @@ fn out_of_voice(state: State) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .child(icon("headphones-off", theme::ICON_ROW, move || {
-                            colors().text_tertiary
+                            card_tertiary()
                         }))
                         .child(
                             text(strings::NOT_IN_VOICE)
                                 .font(theme::FONT_BODY)
-                                .text_color(move || colors().text_tertiary)
+                                .text_color(card_tertiary)
                                 .role(AccessibilityRole::Header)
                                 .flex_1()
                                 .one_line(),

@@ -418,7 +418,6 @@ mod tests {
             ("primary", p.text_primary),
             ("body", p.text_body),
             ("secondary", p.text_secondary),
-            ("tertiary", p.text_tertiary),
             ("accent", p.accent_text),
             ("action", p.action),
         ] {
@@ -429,10 +428,27 @@ mod tests {
             let ratio = contrast(ink, p.fill_selected_mica);
             assert!(ratio >= 4.5, "{name} on a selection: {ratio:.2}:1");
         }
+        // The card's faintest text, wherever it stands: a row as the
+        // pointer is over it, a row that mentions this user, a selection.
+        let tertiary = p.text_tertiary_mica;
+        for (name, ground) in [
+            ("card", card),
+            ("hovered row", card.blend(p.fill_pressed)),
+            ("mention row", card.blend(p.fill_mention_row)),
+            ("selection", p.fill_selected_mica),
+        ] {
+            let ratio = contrast(tertiary, ground);
+            assert!(ratio >= 4.5, "tertiary on the {name}: {ratio:.2}:1");
+        }
+        assert!(
+            above(p.text_secondary, tertiary),
+            "secondary stays above tertiary on the card"
+        );
         for theme in [Theme::Light, Theme::Warm] {
             let p = theme.palette();
             assert_eq!(p.surface_window_mica, p.surface_window, "{theme:?}");
             assert_eq!(p.fill_selected_mica, p.fill_selected, "{theme:?}");
+            assert_eq!(p.text_tertiary_mica, p.text_tertiary, "{theme:?}");
         }
     }
 

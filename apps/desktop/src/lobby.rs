@@ -10,7 +10,7 @@ use howl_ui::theme::{self, colors};
 use nsh_core::prelude::*;
 
 use crate::controls::Field;
-use crate::parts::{Typeset, card_selected, fluent, icon};
+use crate::parts::{Typeset, card_selected, card_tertiary, fluent, icon};
 use crate::state::State;
 use crate::volume::ask;
 use howl_ui::motion::Feedback;
@@ -162,7 +162,7 @@ fn saved_stage(state: State) -> impl IntoElement {
                     if refused() {
                         icon("alert-triangle", theme::ICON_EMPTY, move || colors().danger)
                     } else {
-                        icon("plug", theme::ICON_EMPTY, move || colors().text_tertiary)
+                        icon("plug", theme::ICON_EMPTY, card_tertiary)
                     }
                 })),
         )

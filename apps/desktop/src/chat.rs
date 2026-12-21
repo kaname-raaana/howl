@@ -24,7 +24,7 @@ use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
 use crate::parts::{
-    Typeset, avatar, bot_badge, card_avatar, card_fill, face, icon, name_line, tip,
+    Typeset, avatar, bot_badge, card_avatar, card_fill, card_tertiary, face, icon, name_line, tip,
 };
 use crate::state::State;
 
@@ -227,7 +227,7 @@ fn older_line(state: State) -> impl IntoElement {
                             if more() {
                                 colors().text_secondary
                             } else {
-                                colors().text_tertiary
+                                card_tertiary()
                             }
                         })
                         .accessibility_elements_hidden(true),
@@ -506,7 +506,7 @@ fn day_line(day: impl Fn() -> Option<String> + Copy + 'static) -> impl IntoEleme
             text(move || day().unwrap_or_default())
                 .font(theme::FONT_META)
                 .font_weight(theme::weight(theme::WEIGHT_STRONG))
-                .text_color(move || colors().text_tertiary)
+                .text_color(card_tertiary)
                 .role(AccessibilityRole::Header),
         )
         .child(line())
@@ -516,7 +516,7 @@ fn clock(get: impl Fn() -> Message + Copy + 'static) -> Text {
     text(move || scene::clock(get().at_ms))
         .font(theme::FONT_META)
         .tabular_nums()
-        .text_color(move || colors().text_tertiary)
+        .text_color(card_tertiary)
         .flex_none()
 }
 
@@ -527,9 +527,7 @@ fn spinner() -> impl IntoElement {
         .animate_spin()
         .accessibility_elements_hidden(true)
         .test_id("sending")
-        .child(icon("spinner", theme::ICON_XS, move || {
-            colors().text_tertiary
-        }))
+        .child(icon("spinner", theme::ICON_XS, card_tertiary))
 }
 
 /// Under a message the server did not take: a press sends it again
@@ -738,10 +736,10 @@ fn picture(
                 .size_full()
                 .test_id("thumbnail")
                 .into_element(),
-            Shown::Waiting => icon("image", theme::ICON_EMPTY, move || colors().text_tertiary),
+            Shown::Waiting => icon("image", theme::ICON_EMPTY, card_tertiary),
             Shown::Expired => text(strings::IMAGE_EXPIRED)
                 .font(theme::FONT_META)
-                .text_color(move || colors().text_tertiary)
+                .text_color(card_tertiary)
                 .into_element(),
         }))
 }
@@ -818,7 +816,7 @@ fn file(
                     text(detail)
                         .font(theme::FONT_META)
                         .tabular_nums()
-                        .text_color(move || colors().text_tertiary),
+                        .text_color(card_tertiary),
                 ),
         )
 }
@@ -1257,7 +1255,7 @@ fn notice_strip(state: State) -> impl IntoElement {
         .items_center()
         .overflow_hidden()
         .child(each(lines, NoticeLine::key, move |line, _| {
-            motion::enter(notice(line), theme::SPACE_2, 1.0)
+            motion::enter(notice(line, card_tertiary), theme::SPACE_2, 1.0)
         }))
         .child(dynamic(move || {
             why().map(|_| motion::enter(problem(why), theme::SPACE_2, 1.0))
@@ -1296,22 +1294,23 @@ pub fn toast(state: State) -> impl IntoElement {
                         .rounded(px(crate::look::radius_float())),
                 )
                 .map(|v| motion::enter(v.origin_top(), -theme::SPACE_4, 0.93))
-                .child(notice(line))
+                .child(notice(line, || colors().text_tertiary))
             },
         ))
 }
 
 /// A notice of the room: who and what they did; why the server refused
-/// this user, which names no one; or 已复制邀请链接.
-fn notice(line: ReadSignal<NoticeLine>) -> View {
+/// this user, which names no one; or 已复制邀请链接. `faint` inks its
+/// mark: the strip stands on the card, the toast floats off it.
+fn notice(line: ReadSignal<NoticeLine>, faint: fn() -> Rgba) -> View {
     let mark = move || {
         let line = line.get();
         if line.problem() {
             ("alert", colors().danger)
         } else if line == NoticeLine::Copied {
-            ("check", colors().text_tertiary)
+            ("check", faint())
         } else {
-            ("info", colors().text_tertiary)
+            ("info", faint())
         }
     };
     let who = move || match line.get() {

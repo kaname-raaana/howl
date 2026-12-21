@@ -104,6 +104,16 @@ pub fn card_selected() -> Rgba {
     }
 }
 
+/// Tertiary ink on the card: over Mica the card is a step lighter, so its
+/// faintest text is too, to keep 4.5:1 on its hovered and mentioned rows.
+pub fn card_tertiary() -> Rgba {
+    if mica() {
+        colors().text_tertiary_mica
+    } else {
+        colors().text_tertiary
+    }
+}
+
 /// A tooltip: NSH shows the element given as it is, with no bubble, so
 /// every hint takes this one. A solid popover layer with its stroke and
 /// shadow on every platform, as AppKit's and WinUI's tooltips are; glass
