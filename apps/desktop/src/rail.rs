@@ -14,7 +14,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::parts::{Typeset, dot, fluent, icon, icon_picture, tip};
+use crate::parts::{Typeset, base, base_ring, dot, fluent, icon, icon_picture, mica, tip};
 use crate::state::State;
 use crate::volume;
 
@@ -33,7 +33,7 @@ pub fn rail(state: State, system_title_bar: bool) -> View {
         .w(px(theme::RAIL_WIDTH))
         .flex_none()
         .pt(px(top))
-        .bg(move || colors().surface_rail)
+        .bg(base)
         .window_drag(true)
         .test_id("rail")
         .child(
@@ -82,6 +82,10 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
                 colors().fill_selected
             }
         })
+        // Over Mica the fill alone nearly vanishes: a hairline outlines it,
+        // as WinUI's controls on Mica take a stroke.
+        .border(move || px(if mica() { theme::SPACE_HAIRLINE } else { 0.0 }))
+        .border_color(move || colors().line)
         .key_feedback()
         .hover(move |s| s.bg(colors().fill_key))
         .role(AccessibilityRole::Button)
@@ -211,10 +215,7 @@ fn server_tile(
                 .child(when(call_here, voice_badge))
                 .child(when(
                     move || scene::needs_user(&state.live.shown(s.get())),
-                    || {
-                        dot(move || colors().warning, move || colors().surface_rail)
-                            .test_id("needs-user")
-                    },
+                    || dot(move || colors().warning, base_ring).test_id("needs-user"),
                 )),
         )
 }
@@ -228,7 +229,7 @@ fn voice_badge() -> impl IntoElement {
         .bottom(px(-theme::RAIL_BADGE_OFFSET))
         .p(px(theme::RAIL_BADGE_RING))
         .rounded_full()
-        .bg(move || colors().surface_rail)
+        .bg(base_ring)
         .map(|v| motion::enter(v, 0.0, 0.7))
         .test_id("in-call")
         .accessibility_elements_hidden(true)

@@ -18,7 +18,7 @@ use nsh_core::overlay::{Align, Placement};
 use nsh_core::prelude::*;
 
 use crate::look::{self, floating};
-use crate::parts::{Face, Typeset, avatar, fluent, icon, sized_avatar, tip};
+use crate::parts::{Face, Typeset, avatar, base_ring, fluent, icon, sized_avatar, tip};
 use crate::state::{DockPopover, Page, State};
 use crate::{inbox, network};
 
@@ -212,7 +212,7 @@ fn face(state: State) -> impl IntoElement {
         .top(px(-theme::DOCK_RING))
         .p(px(theme::DOCK_RING))
         .rounded_full()
-        .bg(move || colors().surface_rail)
+        .bg(base_ring)
         // Where no server knows a status, the adjacent name is the
         // keyboard and accessibility target.
         .focusable(status)
@@ -242,7 +242,7 @@ fn face(state: State) -> impl IntoElement {
             face,
             || theme::DOCK_AVATAR,
             speaking,
-            move || colors().surface_rail,
+            base_ring,
         ))
 }
 
