@@ -449,7 +449,7 @@ fn picked(filter: &SCContentFilter) -> Result<Source, Error> {
 /// screen. Menu bar items and other windows above the apps' layer are
 /// left out.
 #[cfg(target_os = "macos")]
-pub fn sources() -> Result<Vec<crate::Shareable>, Error> {
+pub(crate) fn listed() -> Result<Vec<crate::Shareable>, Error> {
     use crate::Shareable;
 
     content(|content| {
@@ -491,12 +491,13 @@ pub fn sources() -> Result<Vec<crate::Shareable>, Error> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::Codec;
     use crate::encode::Compressor;
     use crate::size::fit;
+    use crate::{Codec, sources};
 
-    /// Each display and window has the size its share starts at: the
-    /// app's picker drops a source without one.
+    /// Each listed display and window has the size its share starts at,
+    /// and none is empty, even while the system keeps a 0×0 window on
+    /// screen.
     #[test]
     fn each_listed_source_has_the_size_its_share_starts_at() {
         let sources = sources().expect("this process may record the screen");

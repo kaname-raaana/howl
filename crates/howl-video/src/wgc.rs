@@ -433,7 +433,7 @@ fn winrt(device: &ID3D11Device) -> Result<IDirect3DDevice, Error> {
 /// What a share may show now: each monitor, left to right, then each
 /// window a user would pick, front to back. One the system would not
 /// capture is left out.
-pub fn sources() -> Result<Vec<Shareable>, Error> {
+pub(crate) fn listed() -> Result<Vec<Shareable>, Error> {
     supported()?;
     let screens = monitors().into_iter().filter_map(|m| {
         let source = Source::Screen(m.id);
