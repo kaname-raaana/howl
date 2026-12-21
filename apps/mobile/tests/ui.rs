@@ -1165,8 +1165,11 @@ fn flows(os: Os) -> Vec<&'static str> {
     covered.push(flows::CHAT_SEND);
     open_chat(&mut app);
     app.wait_id("id:message");
-    // The chat has no message yet: no line about older ones.
-    assert_eq!(older_line(&app), None, "{os:?}: an empty chat");
+    // The chat has no message yet, only this user's own coming online:
+    // the line over it says the chat starts there.
+    until(&mut app, "the chat's start", |a| {
+        older_line(a).as_deref() == Some("没有更早的消息") && a.count("id:presence") == 1
+    });
     assert_eq!(
         input_role(&app, "id:message"),
         Some(AccessibilityRole::Textbox),
