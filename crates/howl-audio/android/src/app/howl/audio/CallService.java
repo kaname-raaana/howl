@@ -206,10 +206,15 @@ public final class CallService extends Service {
         }
         if (n.leaveLabel != null) {
             PendingIntent leave = control(context, n.leavePress);
-            // CallStyle's person needs a name. It names the hang-up key
+            // CallStyle's person needs a name; without an icon Android
+            // draws the name's first letter. It names the hang-up key
             // itself, and Android shows the call in the status bar.
             if (Build.VERSION.SDK_INT >= 31 && !n.title.isEmpty()) {
-                Person person = new Person.Builder().setName(n.title).build();
+                Person person = new Person.Builder()
+                        .setName(n.title)
+                        .setIcon(Icon.createWithResource(
+                                context, context.getApplicationInfo().icon))
+                        .build();
                 builder.setStyle(Notification.CallStyle.forOngoingCall(person, leave));
             } else {
                 builder.addAction(action(
