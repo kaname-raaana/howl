@@ -65,9 +65,7 @@ private func start(_ state: HowlCallAttributes.ContentState) -> Activity<HowlCal
 
 /// Every process on the device shares Darwin notifications, so the names
 /// carry the app's bundle id: another build of Howl hears its own keys.
-private func scoped(_ name: String) -> String {
-    "\(Bundle.main.bundleIdentifier ?? "").\(name)"
-}
+private let scope = "\(Bundle.main.bundleIdentifier ?? "")."
 
 private var relay: (@convention(c) (UnsafePointer<CChar>) -> Void)?
 
@@ -81,8 +79,8 @@ public func howlActivityListen(
         CFNotificationCenterGetDarwinNotifyCenter(), nil,
         { _, _, posted, _, _ in
             guard let posted = posted?.rawValue as String?, let relay else { return }
-            relay(String(posted.dropFirst(scoped("").count)))
-        }, scoped(String(cString: name)) as CFString, nil, .deliverImmediately)
+            relay(String(posted.dropFirst(scope.count)))
+        }, (scope + String(cString: name)) as CFString, nil, .deliverImmediately)
 }
 
 /// A key shows when both its label and its name are there.
@@ -94,7 +92,7 @@ public func howlActivityShow(
 ) {
     func key(_ label: UnsafePointer<CChar>?, _ press: UnsafePointer<CChar>?) -> HowlCallAttributes.Key? {
         guard let label, let press else { return nil }
-        return .init(label: String(cString: label), press: scoped(String(cString: press)))
+        return .init(label: String(cString: label), press: scope + String(cString: press))
     }
     let state = HowlCallAttributes.ContentState(
         title: String(cString: title),
