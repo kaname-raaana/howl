@@ -7,7 +7,9 @@
 
 use crate::{Codec, Encoded, Error, Layout, Pick, ShareNotice, Shareable, Source, Still};
 
-pub fn sources() -> Result<Vec<Shareable>, Error> {
+/// Nothing for the app's own picker to list: a phone's system picker
+/// asks what to share.
+pub fn listed() -> Result<Vec<Shareable>, Error> {
     Err(Error::Unsupported)
 }
 

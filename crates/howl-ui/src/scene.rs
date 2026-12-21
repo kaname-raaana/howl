@@ -774,6 +774,32 @@ pub fn can_leave_voice(server: &Server) -> bool {
     Phase::of(Some(server)) == Phase::Online && room.is_some_and(|r| r.presence && in_voice(r))
 }
 
+/// The call's leave key, wherever it shows: 离开语音 where
+/// `can_leave_voice`, else 离开, which ends the link to the server with
+/// the call. The call bar and the system's call controls both follow it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    Voice,
+    Server,
+}
+
+impl Leave {
+    pub fn of(server: &Server) -> Leave {
+        if can_leave_voice(server) {
+            Leave::Voice
+        } else {
+            Leave::Server
+        }
+    }
+
+    pub fn label(self) -> Word {
+        match self {
+            Leave::Voice => strings::LEAVE_VOICE,
+            Leave::Server => strings::LEAVE,
+        }
+    }
+}
+
 /// Whether 加入语音 shows for `server`: online and out of its voice. It
 /// joins the voice of the channel whose chat shows, `viewed`.
 pub fn can_join_voice(server: &Server) -> bool {

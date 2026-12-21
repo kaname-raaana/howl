@@ -13,7 +13,7 @@ use std::task::{Context, Poll};
 
 pub use howl_client::trigger::Hotkey;
 use howl_client::{
-    Action, AdminChange, Client, Codec, IdentityError, Imported, Opened, valid_name,
+    Action, AdminChange, CallControl, Client, Codec, IdentityError, Imported, Opened, valid_name,
 };
 pub use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, AudioPlayback, Availability, Ban,
@@ -37,7 +37,7 @@ use crate::images::Target;
 use crate::invite::Named;
 pub use crate::invite::{FieldProblem, InviteInfo};
 use crate::language::Word;
-use crate::scene::{MicButton, PersonAction, Phase};
+use crate::scene::{Leave, MicButton, PersonAction, Phase};
 use crate::share::{Asked, ShareChoices};
 use crate::{grace, invite, scene, theme};
 
@@ -77,10 +77,13 @@ pub struct Core {
 type Waiting = (Sending, Pin<Box<dyn Future<Output = Sent> + Send>>);
 
 /// What the core tells the app, in order: its blocks of state, its
-/// answers to drafts sent, and once what the device shows and shares. The app's one loop over them outlives every page, so an answer
-/// lands even after the page that sent it closed.
+/// answers to drafts sent, once what the device shows and shares, and the
+/// presses on the system's call controls. The app's one loop over them
+/// outlives every page, so an answer lands even after the page that sent
+/// it closed.
 pub struct Updates {
     blocks: mpsc::UnboundedReceiver<(Vec<Update>, Option<Held>)>,
+    controls: mpsc::UnboundedReceiver<CallControl>,
     sending: mpsc::UnboundedReceiver<Waiting>,
     waiting: Vec<Waiting>,
     /// `Event::Device`, until it comes.
@@ -124,6 +127,9 @@ pub enum Event {
     /// window. Until then a sharer's badge does not watch, and the share
     /// button does nothing.
     Device(Device),
+    /// A press on the system's controls of the call, such as Android's
+    /// call notification.
+    Control(CallControl),
 }
 
 impl Updates {
@@ -138,6 +144,10 @@ impl Updates {
         {
             self.device = None;
             return Poll::Ready(Some(Event::Device(found.unwrap_or_default())));
+        }
+        // Before the blocks, which a call may send without a pause.
+        if let Poll::Ready(Some(control)) = self.controls.poll_recv(cx) {
+            return Poll::Ready(Some(Event::Control(control)));
         }
         while let Poll::Ready(Some(w)) = self.sending.poll_recv(cx) {
             self.waiting.push(w);
@@ -215,8 +225,13 @@ impl Core {
                 })
             })?;
         let (sending, waiting) = mpsc::unbounded_channel();
+        let (pressed, controls) = mpsc::unbounded_channel();
+        howl_client::on_call_control(move |control| {
+            let _ = pressed.send(control);
+        });
         let updates = Updates {
             blocks,
+            controls,
             sending: waiting,
             waiting: Vec::new(),
             device: Some(device),
@@ -628,6 +643,14 @@ impl Core {
         self.run(plan::open_settings());
     }
 
+    /// The call's leave key on `server`, by `Leave::of`; returns which
+    /// went.
+    pub fn leave_call(&self, server: &Server) -> Leave {
+        let (action, leave) = plan::leave_call(server);
+        self.run(vec![action]);
+        leave
+    }
+
     /// A press of the mic button; true when the app shows settings.
     pub fn press_mic(&self, button: MicButton) -> bool {
         let (actions, settings) = plan::press_mic(button);
@@ -900,6 +923,15 @@ mod plan {
     /// opening one.
     pub fn open_settings() -> Vec<Action> {
         vec![Action::RefreshAudio]
+    }
+
+    pub fn leave_call(server: &Server) -> (Action, Leave) {
+        let leave = Leave::of(server);
+        let action = match leave {
+            Leave::Voice => Action::LeaveVoice(server.key),
+            Leave::Server => Action::Disconnect(server.key),
+        };
+        (action, leave)
     }
 
     /// The mic button mutes and unmutes. While the device is broken it
@@ -1480,6 +1512,32 @@ mod tests {
         let down = server(A, retrying, true);
         assert!(!scene::can_resend(Some(&down), &mine));
         assert!(!scene::can_resend(None, &mine));
+    }
+
+    /// The call's leave key, on the call bar and on the system's call
+    /// controls alike: 离开语音 where the server knows voice apart from
+    /// being online, else 离开, which disconnects.
+    #[test]
+    fn the_leave_key_leaves_the_voice_where_it_can_else_disconnects() {
+        let online = server(A, Status::Online, true);
+        assert!(scene::can_leave_voice(&online));
+        assert_eq!(
+            plan::leave_call(&online),
+            (Action::LeaveVoice(A), Leave::Voice)
+        );
+        let mut old = online.clone();
+        old.room.as_mut().unwrap().presence = false;
+        assert_eq!(
+            plan::leave_call(&old),
+            (Action::Disconnect(A), Leave::Server)
+        );
+        let connecting = server(A, Status::Connecting { attempt: 0 }, true);
+        assert_eq!(
+            plan::leave_call(&connecting),
+            (Action::Disconnect(A), Leave::Server)
+        );
+        assert_eq!(Leave::Voice.label(), strings::LEAVE_VOICE);
+        assert_eq!(Leave::Server.label(), strings::LEAVE);
     }
 
     /// With the sound off, the mic offers to unmute, and a press brings

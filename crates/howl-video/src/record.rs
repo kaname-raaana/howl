@@ -25,8 +25,7 @@ use crate::rate::ceiling;
 use crate::sink::Sink;
 use crate::size::fit;
 use crate::{
-    Codec, Encoded, Error, Frame, Layout, Lens, Pick, ShareNotice, Shareable, Source, camera_size,
-    lock,
+    Codec, Encoded, Error, Frame, Layout, Lens, Pick, ShareNotice, Source, camera_size, lock,
 };
 
 /// How long an encoder waits for the screen's recording to start.
@@ -261,12 +260,6 @@ pub fn cameras() -> usize {
 /// it may not use fails as the share starts.
 pub fn allow_camera(done: impl FnOnce(Result<(), Error>) + Send + 'static) {
     done(Ok(()));
-}
-
-/// Android lists nothing to share: the system's question picks the
-/// screen.
-pub fn sources() -> Result<Vec<Shareable>, Error> {
-    Err(Error::Unsupported)
 }
 
 type Picking = Box<dyn FnOnce(Result<Option<Pick>, Error>) + Send>;
