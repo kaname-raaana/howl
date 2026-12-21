@@ -199,6 +199,7 @@ impl Member {
             avatar: None,
             invite,
             off: false,
+            channel: None,
         };
         link.send(&open).await.map_err(io::Error::other)?;
         loop {

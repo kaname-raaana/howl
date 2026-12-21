@@ -119,6 +119,15 @@ pub fn card_tertiary() -> Rgba {
 /// shadow on every platform, as AppKit's and WinUI's tooltips are; glass
 /// would leave the hint unreadable over a busy stage.
 pub fn tip(hint: impl IntoReactive<SharedString>) -> AnyElement {
+    tip_of(
+        text(hint)
+            .font(theme::FONT_META)
+            .text_color(move || colors().text_primary),
+    )
+}
+
+/// A tooltip of `content` on the popover layer, as `tip` draws one.
+pub fn tip_of(content: impl IntoElement) -> AnyElement {
     let radius = if fluent() {
         theme::RADIUS_FLUENT_ROW
     } else {
@@ -132,11 +141,7 @@ pub fn tip(hint: impl IntoReactive<SharedString>) -> AnyElement {
         .border(px(theme::SPACE_HAIRLINE))
         .border_color(move || colors().line_border)
         .style_with(move |s| s.shadow(box_shadow(shadows().shadow_e2)))
-        .child(
-            text(hint)
-                .font(theme::FONT_META)
-                .text_color(move || colors().text_primary),
-        )
+        .child(content)
         .into_element()
 }
 

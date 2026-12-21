@@ -7,9 +7,9 @@ use crate::{
     Availability, Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId,
     ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color,
     Command, Denied, ExtAct, ExtEvent, ExtensionInfo, Hash, InviteInfo, Invoke, LaneId, LaneSetup,
-    MemberInfo, Mention, Open, Picture, Posted, Reach, Role, SayId, Scopes, ServerInfo, ServerMsg,
-    ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Token, User, UserId, VoiceId,
-    VoiceQuality, VoiceSetup, VoiceState, Wants,
+    MemberInfo, Mention, Open, Picture, Posted, Presence, Reach, Role, SayId, Scopes, ServerInfo,
+    ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, User, UserId,
+    VoiceId, VoiceQuality, VoiceSetup, VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -186,12 +186,14 @@ fn samples() -> Vec<(String, Sample, u16)> {
             avatar: None,
             invite: Some(Token([7; 16])),
             off: false,
+            channel: None,
         }),
         O(Open::Session {
             name: "Bob".into(),
             avatar: Some(hash(1)),
             invite: None,
             off: true,
+            channel: None,
         }),
         O(Open::Blobs),
         Client(C::Ping),
@@ -314,11 +316,13 @@ fn samples() -> Vec<(String, Sample, u16)> {
                     channel: ChannelId(1),
                     last: 42,
                     read: 40,
+                    tail: 0,
                 },
                 ChannelRead {
                     channel: ChannelId(70_000),
                     last: 0,
                     read: 0,
+                    tail: 0,
                 },
             ],
             mentions: vec![Posted {
@@ -354,6 +358,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
         Server(S::History {
             channel: ChannelId(1),
             chats: vec![chat(1), chat(2)],
+            events: Vec::new(),
         }),
         Server(S::Pong),
         Server(S::Renamed {
@@ -445,6 +450,7 @@ fn samples() -> Vec<(String, Sample, u16)> {
             before: 3,
             chats: vec![chat(2)],
             start: true,
+            events: Vec::new(),
         }),
         Server(S::Silenced {
             id: id(3),
@@ -573,11 +579,13 @@ fn samples() -> Vec<(String, Sample, u16)> {
             more: 1,
         }),
         Event(ExtEvent::Online(vec![user(2)])),
-        Event(ExtEvent::Joined(bot(3))),
-        Event(ExtEvent::Left(id(3))),
+        Event(ExtEvent::Joined(bot(3), 0)),
+        Event(ExtEvent::Left(id(3), None, 0)),
         Event(ExtEvent::Moved {
             id: id(3),
             channel: ChannelId(70_000),
+            from: None,
+            at: 0,
         }),
         Event(ExtEvent::Renamed {
             id: id(3),
@@ -684,9 +692,9 @@ fn samples() -> Vec<(String, Sample, u16)> {
             name: "骰子".into(),
             avatar: None,
             version: "0.2.0".into(),
-            wants: Scopes::ALL,
+            wants: Scopes(0b1_1111),
             grant: Scopes::CHAT_COMMANDS,
-            decided: Scopes::ALL,
+            decided: Scopes(0b1_1111),
             enabled: true,
             online: true,
             by: Some(id(1)),
@@ -714,13 +722,86 @@ fn samples() -> Vec<(String, Sample, u16)> {
             },
         }),
     ]);
+    // Revision 5: presence lines, the channel a login asks for, and the
+    // presence fields of an extension's events.
+    let from_5 = out.len();
+    let spot = |channel, voice| {
+        Some(Spot {
+            channel: ChannelId(channel),
+            voice,
+        })
+    };
+    let presence = |seq, from, to| Presence {
+        seq,
+        user: id(2),
+        name: "阿青".into(),
+        color: Color::new(3).unwrap(),
+        at: 1_766_325_480_000,
+        from,
+        to,
+    };
+    out.extend([
+        O(Open::Session {
+            name: "Ann".into(),
+            avatar: None,
+            invite: None,
+            off: false,
+            channel: Some(ChannelId(70_000)),
+        }),
+        Server(S::Unread {
+            channels: vec![ChannelRead {
+                channel: ChannelId(1),
+                last: 42,
+                read: 40,
+                tail: 45,
+            }],
+            mentions: Vec::new(),
+        }),
+        Server(S::History {
+            channel: ChannelId(1),
+            chats: vec![chat(2)],
+            events: vec![
+                presence(1, None, spot(1, true)),
+                presence(3, spot(1, true), None),
+            ],
+        }),
+        Server(S::Page {
+            channel: ChannelId(1),
+            before: 3,
+            chats: Vec::new(),
+            start: false,
+            events: vec![presence(2, spot(70_000, false), spot(1, false))],
+        }),
+        Server(S::Presence {
+            channel: ChannelId(1),
+            presence: presence(4, spot(1, false), spot(1, true)),
+        }),
+        Event(ExtEvent::Joined(user(2), 1_766_325_480_000)),
+        Event(ExtEvent::Left(id(2), Some(ChannelId(1)), 1_766_325_480_001)),
+        Event(ExtEvent::Moved {
+            id: id(2),
+            channel: ChannelId(1),
+            from: Some(ChannelId(70_000)),
+            at: 1_766_325_480_002,
+        }),
+        Event(ExtEvent::Voice {
+            id: id(2),
+            channel: ChannelId(1),
+            on: true,
+            at: 1_766_325_480_003,
+        }),
+    ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
             .iter()
             .filter(|(_, s, _): &&(String, Sample, u16)| s.root() == sample.root())
             .count();
-        let first = if i < from_4 { 1 } else { 4 };
+        let first = match i {
+            _ if i < from_4 => 1,
+            _ if i < from_5 => 4,
+            _ => 5,
+        };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }
     named

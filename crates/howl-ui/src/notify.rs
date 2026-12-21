@@ -520,6 +520,7 @@ mod tests {
         Update::Chat {
             server,
             chat: Some(Chat {
+                events: Vec::new(),
                 channel: ChannelId(2),
                 older: Default::default(),
                 messages,

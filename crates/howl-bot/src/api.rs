@@ -14,12 +14,13 @@ use serde_json::Value;
 pub const API: u16 = 1;
 
 /// Each scope by its name in `plugin.json` and in events.
-pub const SCOPES: [(&str, Scopes); 5] = [
+pub const SCOPES: [(&str, Scopes); 6] = [
     ("presence", Scopes::PRESENCE),
     ("chat.mentions", Scopes::CHAT_MENTIONS),
     ("chat.read", Scopes::CHAT_READ),
     ("chat.write", Scopes::CHAT_WRITE),
     ("chat.commands", Scopes::CHAT_COMMANDS),
+    ("presence.read", Scopes::PRESENCE_READ),
 ];
 
 pub fn scope(name: &str) -> Option<Scopes> {
@@ -49,15 +50,39 @@ pub enum Event {
         server: Server,
         users: Vec<UserLine>,
     },
+    /// `at`, here and in `left`, `moved` and `voice`, is the server's time
+    /// of the change in ms; a server of Howl 0.1.6 or older gives none.
     Joined {
         user: UserLine,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
     },
+    /// `channel` is the one the user left; a server of Howl 0.1.6 or older
+    /// gives none.
     Left {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        channel: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
     },
+    /// `from` is the channel the user left; a server of Howl 0.1.6 or
+    /// older gives none.
     Moved {
         id: String,
         channel: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    /// A user joined (`on`) or left the voice of `channel`, which they
+    /// stay in. Only with `presence.read`.
+    Voice {
+        id: String,
+        channel: u32,
+        on: bool,
+        at: u64,
     },
     Renamed {
         id: String,
@@ -116,6 +141,9 @@ pub struct UserLine {
     name: String,
     channel: u32,
     bot: bool,
+    /// In the voice of `channel`. Only with `presence.read`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -148,13 +176,22 @@ fn id(id: &UserId) -> String {
     hex(&id.0)
 }
 
-fn user(u: &User) -> UserLine {
+/// `u` as a bot of `grant` may see it.
+fn user(u: &User, grant: Scopes) -> UserLine {
     UserLine {
         id: id(&u.id),
         name: u.name.clone(),
         channel: u.channel.0,
         bot: u.bot,
+        voice: grant
+            .contains(Scopes::PRESENCE_READ)
+            .then_some(!u.state.off),
     }
+}
+
+/// A time stamp from a server before wire revision 5 is 0: none.
+fn stamp(at: u64) -> Option<u64> {
+    (at > 0).then_some(at)
 }
 
 fn server(s: &ServerInfo) -> Server {
@@ -178,7 +215,7 @@ pub fn hello(me: &UserId, name: &str, grant: Scopes, s: &ServerInfo, users: &[Us
         scopes: scope_names(grant),
         gates: [],
         server: server(s),
-        users: users.iter().map(user).collect(),
+        users: users.iter().map(|u| user(u, grant)).collect(),
     }
 }
 
@@ -215,16 +252,42 @@ fn chat(channel: ChannelId, c: &Chat, me: &UserId) -> Event {
     }
 }
 
-/// The line of an event that needs no state of the runner's; `None` for
-/// the ones the runner answers itself (`Welcome`, `Online`, `Done`,
-/// `Denied`, `Pong`, `Closed`).
-pub fn event(event: &ExtEvent, me: &UserId) -> Option<Event> {
+/// The line of an event to a bot of `grant`, from no other state of the
+/// runner's; `None` for the ones the runner answers itself (`Welcome`,
+/// `Online`, `Done`, `Denied`, `Pong`, `Closed`).
+pub fn event(event: &ExtEvent, me: &UserId, grant: Scopes) -> Option<Event> {
     Some(match event {
-        ExtEvent::Joined(u) => Event::Joined { user: user(u) },
-        ExtEvent::Left(u) => Event::Left { id: id(u) },
-        ExtEvent::Moved { id: u, channel } => Event::Moved {
+        ExtEvent::Joined(u, at) => Event::Joined {
+            user: user(u, grant),
+            at: stamp(*at),
+        },
+        ExtEvent::Left(u, channel, at) => Event::Left {
+            id: id(u),
+            channel: channel.map(|c| c.0),
+            at: stamp(*at),
+        },
+        ExtEvent::Moved {
+            id: u,
+            channel,
+            from,
+            at,
+        } => Event::Moved {
             id: id(u),
             channel: channel.0,
+            from: from.map(|c| c.0),
+            at: stamp(*at),
+        },
+        // The server sends it only with the scope.
+        ExtEvent::Voice {
+            id: u,
+            channel,
+            on,
+            at,
+        } => Event::Voice {
+            id: id(u),
+            channel: channel.0,
+            on: *on,
+            at: *at,
         },
         ExtEvent::Renamed { id: u, name } => Event::Renamed {
             id: id(u),
@@ -395,6 +458,9 @@ mod tests {
 
     use super::*;
 
+    /// A time the server stamped.
+    const AT: u64 = 1_766_000_000_456;
+
     fn value(event: Event) -> Value {
         serde_json::to_value(event).unwrap()
     }
@@ -493,17 +559,33 @@ mod tests {
                 }),
             ),
             (
-                ExtEvent::Joined(a_user(2, "阿青", false)),
-                json!({"t": "joined", "user": {"id": "02".repeat(32), "name": "阿青", "channel": 1, "bot": false}}),
+                ExtEvent::Joined(a_user(2, "阿青", false), AT),
+                json!({"t": "joined", "user": {"id": "02".repeat(32), "name": "阿青", "channel": 1, "bot": false}, "at": AT}),
             ),
             (
-                ExtEvent::Left(uid(2)),
+                ExtEvent::Left(uid(2), Some(ChannelId(1)), AT),
+                json!({"t": "left", "id": "02".repeat(32), "channel": 1, "at": AT}),
+            ),
+            (
+                ExtEvent::Moved {
+                    id: uid(2),
+                    channel: ChannelId(3),
+                    from: Some(ChannelId(1)),
+                    at: AT,
+                },
+                json!({"t": "moved", "id": "02".repeat(32), "channel": 3, "from": 1, "at": AT}),
+            ),
+            // As a server of wire revision 4 or older sends them.
+            (
+                ExtEvent::Left(uid(2), None, 0),
                 json!({"t": "left", "id": "02".repeat(32)}),
             ),
             (
                 ExtEvent::Moved {
                     id: uid(2),
                     channel: ChannelId(3),
+                    from: None,
+                    at: 0,
                 },
                 json!({"t": "moved", "id": "02".repeat(32), "channel": 3}),
             ),
@@ -524,11 +606,12 @@ mod tests {
             ),
         ];
         for (event, line) in cases {
-            assert_eq!(super::event(&event, &me).map(value), Some(line));
+            let read = Scopes::CHAT_READ;
+            assert_eq!(super::event(&event, &me, read).map(value), Some(line));
         }
         let other = ann_says("hi", Vec::new());
         assert_eq!(
-            value(super::event(&other, &me).unwrap())["mentions_me"],
+            value(super::event(&other, &me, Scopes::CHAT_READ).unwrap())["mentions_me"],
             false
         );
         for answered in [
@@ -536,8 +619,42 @@ mod tests {
             ExtEvent::Done { re: 1, seq: None },
             ExtEvent::Online(Vec::new()),
         ] {
-            assert!(super::event(&answered, &me).is_none());
+            assert!(super::event(&answered, &me, Scopes::ALL).is_none());
         }
+    }
+
+    /// With `presence.read`, each user says whether they are in voice, in
+    /// `hello` and in `joined`, and `voice` reads with its time.
+    #[test]
+    fn presence_read_adds_voice() {
+        let read = Scopes::PRESENCE | Scopes::PRESENCE_READ;
+        let out = VoiceState {
+            off: true,
+            ..VoiceState::default()
+        };
+        let users = [User {
+            state: out,
+            ..a_user(2, "阿青", false)
+        }];
+        let line = value(hello(&uid(1), "骰子", read, &info(), &users));
+        assert_eq!(line["scopes"], json!(["presence", "presence.read"]));
+        assert_eq!(line["users"][0]["voice"], json!(false));
+        let line = value(hello(&uid(1), "骰子", Scopes::PRESENCE, &info(), &users));
+        assert_eq!(line["users"][0].get("voice"), None);
+        let joined = ExtEvent::Joined(a_user(2, "阿青", false), AT);
+        let line = value(super::event(&joined, &uid(1), read).unwrap());
+        assert_eq!(line["user"]["voice"], json!(true));
+        let voice = ExtEvent::Voice {
+            id: uid(2),
+            channel: ChannelId(1),
+            on: false,
+            at: AT,
+        };
+        assert_eq!(
+            super::event(&voice, &uid(1), read).map(value),
+            Some(json!({"t": "voice", "id": "02".repeat(32), "channel": 1, "on": false, "at": AT}))
+        );
+        assert_eq!(scope("presence.read"), Some(Scopes::PRESENCE_READ));
     }
 
     /// A message that invokes this bot's command reads as `command`
@@ -557,7 +674,7 @@ mod tests {
                 chat: Chat { command, ..chat },
             }
         };
-        let line = super::event(&invoking(1), &uid(1)).unwrap();
+        let line = super::event(&invoking(1), &uid(1), Scopes::CHAT_COMMANDS).unwrap();
         assert!(line.line().starts_with(r#"{"t":"command","#));
         assert_eq!(
             value(line),
@@ -567,7 +684,7 @@ mod tests {
                 "name": "roll", "args": "2d20",
             })
         );
-        let other = value(super::event(&invoking(3), &uid(1)).unwrap());
+        let other = value(super::event(&invoking(3), &uid(1), Scopes::CHAT_COMMANDS).unwrap());
         assert_eq!(
             (other["t"].as_str(), other["text"].as_str()),
             (Some("chat"), Some("/roll  2d20 "))

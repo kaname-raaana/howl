@@ -31,6 +31,7 @@ use std::time::Duration;
 // needs no howl-proto.
 pub use howl_proto::{Keypair, PublicKey, Scopes, Token};
 use howl_proto::{MAX_CHANNELS, host_of, now_ms, valid_name};
+pub use hub::OFFLINE_GRACE;
 use rusqlite::Connection;
 pub use store::backup;
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -113,11 +114,13 @@ impl Server {
         let (conn, lock) = store::open(db, &seed)?;
         let incoming = store::incoming(db)?;
         let db = conn;
+        let (recent, events) = store::recent(&db)?;
         let kept = Kept {
             next_seq: store::next_seq(&db, now_ms())?,
             book: store::book(&db, now_ms())?,
             index: Index::new(store::blobs(&db)?, BLOB_QUOTA),
-            recent: store::recent(&db)?,
+            recent,
+            events,
             reads: store::reads(&db)?,
         };
         let (listener, udp) = bind_port_pair(addr, |addr| async move {

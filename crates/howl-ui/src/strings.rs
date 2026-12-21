@@ -158,6 +158,25 @@ words! {
     /// After the admin's name, in the channel the admin moved this user to.
     MOVED_YOU: "将你移至此频道", "moved you to this channel";
 
+    // A presence line of the chat: what a person did, after their name.
+    // `{}` stands for a channel's name, which shows apart from the words.
+    WENT_ONLINE: "上线", "came online";
+    WENT_ONLINE_IN_VOICE: "上线并加入语音", "came online and joined voice";
+    JOINED_VOICE: "加入语音", "joined voice";
+    LEFT_VOICE: "离开语音", "left voice";
+    WENT_OFFLINE: "下线", "went offline";
+    MOVED_IN_FROM: "从 {} 移入", "moved in from {}";
+    MOVED_OUT_TO: "移至 {}", "moved to {}";
+    /// One thing a person did, then another: 上线后下线, 下线后上线.
+    FIRST_THEN: "{}后{}", "{}, then {}";
+    /// Between the different things the people of one line did.
+    THEN_ALSO: "，", "; ";
+    /// The title of the list of a presence line's events.
+    PRESENCE_EVENTS: "上下线记录", "Who came and went";
+    /// A channel a presence line names that this device does not know,
+    /// such as one deleted since.
+    OTHER_CHANNEL: "其他频道", "another channel";
+
     WELCOME: "欢迎来到 Howl", "Welcome to Howl";
     WELCOME_VOICE: "和朋友语音聊天、发消息、共享屏幕。", "Talk, chat and share your screen with friends.";
     WELCOME_INVITE: "确认名字，加入朋友的语音频道。", "Check your name before joining voice chat.";
@@ -773,6 +792,7 @@ words! {
     SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
     SCOPE_CHAT_READ: "读取所有消息", "Read all messages";
     SCOPE_CHAT_WRITE: "发消息", "Send messages";
+    SCOPE_PRESENCE_READ: "读取成员上下线和语音状态", "Read who is online and in voice";
     /// On a permission asked for since an admin last approved.
     NEW_REQUEST: "新请求", "New request";
     /// Before the name an extension's program asks for, which an admin
@@ -886,6 +906,33 @@ fn listed(names: &[&str]) -> String {
             || format!("{} and {last}", rest.join(", ")),
         ),
     }
+}
+
+/// The people of one part of a presence line, then what comes between
+/// them and what they did: `names`, three at most, of `total` people.
+/// `阿青、老陈、小林` and a space, or `阿青、老陈、小林` and `等 5 人`, which
+/// takes the words without a space.
+pub fn presence_people(names: &[&str], total: usize) -> (String, String) {
+    let more = total.saturating_sub(names.len());
+    if more == 0 {
+        return (listed(names), " ".to_owned());
+    }
+    by(
+        || (names.join("、"), format!("等 {total} 人")),
+        || {
+            let others = if more == 1 { "other" } else { "others" };
+            (names.join(", "), format!(" and {more} {others} "))
+        },
+    )
+}
+
+/// The end of a presence line that shows only some of what its people
+/// did: how many more people it leaves out.
+pub fn presence_more(people: usize) -> String {
+    by(
+        || format!("另有 {people} 人"),
+        || format!("and {people} more"),
+    )
 }
 
 /// Where the call is: the channel, then the server; only the server
@@ -1341,6 +1388,11 @@ mod tests {
             ("spoken", spoken(&["a", "b"])),
             ("call_place", call_place("Lobby", "Hangzhou")),
             ("did", did("Ann", ENTERED.get())),
+            ("presence_people", {
+                let (who, then) = presence_people(&["阿岚", "Bob", "Cy"], 5);
+                who + &then
+            }),
+            ("presence_more", presence_more(3)),
             ("address_example", address_example()),
             ("bar_place", bar_place("Lobby", "Hangzhou")),
             ("count", count(120)),
@@ -1422,6 +1474,7 @@ mod tests {
         assert_eq!(zh["speaking"], "Ann 正在说话");
         assert_eq!(zh["who_watches"], "阿岚、Bob 等 3 人");
         assert_eq!(zh["watched_by"], "Bob、Cy 正在观看");
+        assert_eq!(zh["presence_people"], "阿岚、Bob、Cy等 5 人");
         assert_eq!(zh["tenths"], "5.0");
         assert_eq!(zh["percent"], "6.2%");
         assert_eq!(zh["connected_for"], "已连接 1 小时 2 分钟");

@@ -336,6 +336,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let key = Keypair::generate();
         let dial = Dial {
+            channel: None,
             addr: listener.local_addr().unwrap().to_string(),
             me: Keypair::generate(),
             server: *key.public(),
@@ -508,6 +509,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let key = Keypair::generate();
             let dial = Dial {
+                channel: None,
                 addr: listener.local_addr().unwrap().to_string(),
                 me: Keypair::generate(),
                 server: *key.public(),
@@ -591,6 +593,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let key = Keypair::generate();
         let dial = Dial {
+            channel: None,
             addr: listener.local_addr().unwrap().to_string(),
             me: Keypair::generate(),
             server: *key.public(),

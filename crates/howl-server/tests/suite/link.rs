@@ -189,7 +189,15 @@ async fn a_ping_sent_with_the_open_is_answered_after_the_welcome() {
         assert!(matches!(link.recv().await, Ok(ServerMsg::Unread { .. })));
         assert!(matches!(link.recv().await, Ok(ServerMsg::Shares(_))));
         assert!(matches!(link.recv().await, Ok(ServerMsg::Admins(1))));
-        assert_eq!(link.recv::<ServerMsg>().await.unwrap(), ServerMsg::Pong);
+        // Ann's own presence line comes once the disk keeps it, before or
+        // after the answer.
+        let answer = loop {
+            match link.recv::<ServerMsg>().await.unwrap() {
+                ServerMsg::Presence { .. } => {}
+                msg => break msg,
+            }
+        };
+        assert_eq!(answer, ServerMsg::Pong);
     })
     .await;
 }

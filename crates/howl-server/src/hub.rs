@@ -6,13 +6,14 @@ use howl_proto::{
     Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
     ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, Invoke, KEPT_MENTIONS, KEPT_SAYS,
-    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PUT_BURST, PUT_REFILL,
-    Picture, Posted, Purpose, RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd,
-    ShareRefusal, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV,
-    Wants, invoked, now_ms,
+    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PRESENCE_LINES,
+    PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, RELAY_BITRATES, SayId,
+    Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId,
+    VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
@@ -21,7 +22,7 @@ use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
-use crate::store::{MentionRead, Put, Saved, Writes};
+use crate::store::{self, MentionRead, Put, Saved, Writes};
 use crate::voice::{Place, ToVoice};
 
 pub const INBOX: usize = 1024;
@@ -33,9 +34,10 @@ const UNNAMED: usize = 2;
 /// so that it cannot slow down the others.
 pub const OUTBOX: usize = 256;
 
-/// Chat messages the hub holds until the disk keeps them. When that many
-/// wait, the hub refuses new ones with `SayBusy`, so a stalled disk neither
-/// holds the hub nor grows its memory. The disk may keep them all at once,
+/// Chat messages and presence lines the hub holds until the disk keeps
+/// them. When that many wait, the hub refuses new messages with `SayBusy`
+/// and drops new presence lines, so a stalled disk neither holds the hub
+/// nor grows its memory. The disk may keep them all at once,
 /// and the hub then sends them all at once: half of `OUTBOX`, so a link
 /// that kept up still has room.
 pub(crate) const WRITES: usize = OUTBOX / 2;
@@ -44,6 +46,12 @@ pub(crate) const WRITES: usize = OUTBOX / 2;
 /// for more is dropped as too slow, so a disk that refuses writes holds at
 /// most `MAX_ONLINE` times this.
 const HELD: usize = 16;
+
+/// How long the history and the extensions still count a user as where
+/// they were after their link was lost. A phone's link drops as it changes
+/// network or goes to the background, and it logs in again within seconds:
+/// its user never left, so that makes no line and no `Left`.
+pub const OFFLINE_GRACE: Duration = Duration::from_secs(30);
 
 /// The addresses no new link may come from, which each link reads as it
 /// starts.
@@ -64,14 +72,22 @@ pub enum Ending {
 }
 
 impl Ending {
-    /// A share ends for good unless its sharer may be back soon: a new
-    /// login of theirs replaced the link, or their client logs in again,
-    /// as it does after these ends.
-    fn share_end(self) -> ShareEnd {
+    /// The user may be back soon: a new login of theirs replaced the link,
+    /// or their client logs in again, as it does after these ends. Only a
+    /// `Bye` or the server's refusal means they left.
+    fn may_return(self) -> bool {
         use CloseReason::{BadMessage, Replaced, TooSlow};
-        match self {
-            Self::Lost | Self::Closed(Replaced | TooSlow | BadMessage) => ShareEnd::Lost,
-            Self::HungUp | Self::Closed(_) => ShareEnd::Stopped,
+        matches!(
+            self,
+            Self::Lost | Self::Closed(Replaced | TooSlow | BadMessage)
+        )
+    }
+
+    /// A share ends for good unless its sharer may be back soon.
+    fn share_end(self) -> ShareEnd {
+        match self.may_return() {
+            true => ShareEnd::Lost,
+            false => ShareEnd::Stopped,
         }
     }
 }
@@ -152,6 +168,8 @@ pub struct Login {
     pub invite: Option<Token>,
     /// The session starts out of voice.
     pub off: bool,
+    /// The channel the session starts in, as `Open::Session` names it.
+    pub channel: Option<ChannelId>,
     /// The link's address, the only one voice may come from.
     pub ip: IpAddr,
     pub conn: u64,
@@ -284,6 +302,8 @@ pub struct Kept {
     /// database's tail, kept here so that no one entering a channel waits
     /// for the disk.
     pub recent: HashMap<ChannelId, VecDeque<Chat>>,
+    /// As `recent`: each channel's last `PRESENCE_LINES` presence lines.
+    pub events: HashMap<ChannelId, VecDeque<Presence>>,
     pub book: Book,
     pub index: Index,
     pub next_seq: u64,
@@ -299,6 +319,7 @@ pub fn relay_ceiling(relay_mbps: u32) -> u32 {
 
 struct Hub {
     recent: HashMap<ChannelId, VecDeque<Chat>>,
+    events: HashMap<ChannelId, VecDeque<Presence>>,
     reads: Reads,
     online: HashMap<UserId, Session>,
     /// By user, while online or while what they spent still counts.
@@ -310,8 +331,11 @@ struct Hub {
     /// on the disk, oldest first, so one sent again is stored once.
     ext_said: HashMap<UserId, VecDeque<(SayId, u64)>>,
     /// The chat messages queued for the disk, in seq order: each reaches
-    /// no one before the disk keeps it. At most `WRITES`.
+    /// no one before the disk keeps it. With `unsaved_events`, at most
+    /// `WRITES`.
     unsaved: VecDeque<Unsaved>,
+    /// As `unsaved`, the presence lines.
+    unsaved_events: VecDeque<(ChannelId, Presence)>,
     voice: mpsc::UnboundedSender<ToVoice>,
     writes: Writes,
     book: Book,
@@ -332,6 +356,20 @@ struct Hub {
     /// Logins, oldest first, each held until the disk reads the mentions
     /// its user has not read.
     parked: VecDeque<Parked>,
+    /// Users shown online whose session ended as one they may return
+    /// from, each until its `OFFLINE_GRACE` passes: the history and the
+    /// extensions still have them where they were.
+    dropped: HashMap<UserId, Dropped>,
+}
+
+/// A user whose session ended while shown, as the history and the
+/// extensions last saw them.
+struct Dropped {
+    user: User,
+    spot: Spot,
+    /// When the session ended, which its presence line keeps.
+    at: u64,
+    due: Instant,
 }
 
 /// A chat message that waits for the disk.
@@ -364,9 +402,11 @@ pub async fn run(
     hub.evict();
     loop {
         let lost = hub.shares.lost_until();
+        let dropped = hub.dropped.values().map(|d| d.due).min();
         tokio::select! {
             msg = rx.recv() => match msg {
-                None | Some(ToHub::Stop) => return,
+                None => return,
+                Some(ToHub::Stop) => return hub.stop(),
                 Some(ToHub::Join(login)) => hub.park(login),
                 Some(ToHub::Extension(login)) => hub.join_extension(login),
                 Some(ToHub::Leave { conn, ending }) => hub.leave(conn, ending),
@@ -377,6 +417,9 @@ pub async fn run(
             () = sleep_until(lost.unwrap_or_else(Instant::now)), if lost.is_some() => {
                 let news = hub.shares.expire(Instant::now());
                 hub.deliver(news);
+            }
+            () = sleep_until(dropped.unwrap_or_else(Instant::now)), if dropped.is_some() => {
+                hub.offline(Instant::now());
             }
             // `Writes` keeps the sender, so this never fails.
             _ = hub.saved.changed() => hub.release(),
@@ -400,6 +443,7 @@ impl Hub {
     ) -> Self {
         let Kept {
             recent,
+            events,
             mut book,
             index,
             next_seq,
@@ -412,12 +456,14 @@ impl Hub {
         let saved = writes.saved();
         let hub = Self {
             recent,
+            events,
             reads,
             online: HashMap::new(),
             budgets: HashMap::new(),
             ext_logins: HashMap::new(),
             ext_said: HashMap::new(),
             unsaved: VecDeque::new(),
+            unsaved_events: VecDeque::new(),
             voice,
             writes,
             book,
@@ -432,6 +478,7 @@ impl Hub {
             admins: book_admins,
             saved,
             parked: VecDeque::new(),
+            dropped: HashMap::new(),
         };
         hub.tell_voice();
         hub.ip_bans.send_replace(hub.book.ip_bans());
@@ -500,6 +547,7 @@ impl Hub {
             avatar,
             invite,
             off,
+            channel,
             ip,
             conn,
             rev,
@@ -524,7 +572,7 @@ impl Hub {
         }
         // A new member has read what came before them.
         if new {
-            for (channel, last) in self.lasts(WIRE_REV) {
+            for (channel, last, _) in self.lasts(WIRE_REV) {
                 self.mark(id, channel, last);
             }
         }
@@ -532,6 +580,12 @@ impl Hub {
         self.last_ips.retain(|m, _| members.contains_key(m));
         self.last_ips.insert(id, ip);
         let kept = self.keep_book();
+        // The session this login replaces, or one lost within the grace,
+        // makes no presence line: the login makes one only when its whole
+        // spot differs, as a login to the same channel may come in or out
+        // of voice.
+        let was = (self.online.get(&id)).map(|s| (spot(&s.place), s.name.clone()));
+        let was = was.or_else(|| (self.dropped.remove(&id)).map(|d| (d.spot, d.user.name)));
         self.end(id, Ending::Closed(CloseReason::Replaced));
         // One the server lacks counts as none; the client sees so in the
         // Welcome and uploads it.
@@ -540,7 +594,10 @@ impl Hub {
             self.touch(hash);
         }
         let voice = VoiceSetup::generate(VoiceId(self.new_id()));
-        let mut place = Place::new(self.book.info.channels[0].id, self.book.is_silenced(id));
+        let info = &self.book.info;
+        let channel = channel.filter(|c| info.channel(*c).is_some());
+        let channel = channel.unwrap_or(info.channels[0].id);
+        let mut place = Place::new(channel, self.book.is_silenced(id));
         place.state.off = off;
         let _ = self.voice.send(ToVoice::Add(voice.clone(), ip, place));
         let mut users = self.shown_users();
@@ -562,7 +619,7 @@ impl Hub {
         users.push(me.clone());
         let info = self.book.info.clone();
         let welcome = ServerMsg::welcome(users, info, voice.clone(), rev);
-        let history = self.history(place.channel);
+        let history = self.history(place.channel, rev);
         let unread = self.reads.unread(id, &self.lasts(rev), mentions, rev);
         let shares = ServerMsg::Shares(self.shares.all());
         let admins = self.book.admins();
@@ -599,7 +656,18 @@ impl Hub {
         (self.budgets).retain(|id, b| online.contains_key(id) || !b.idle(now));
         // The new user is online before the news, so it also hears of every
         // session the news ends.
-        self.send(To::AllBut(id), ServerMsg::Joined(me));
+        self.send(To::AllBut(id), ServerMsg::Joined(me.clone()));
+        let (from, old_name) = was.unzip();
+        if old_name.is_some_and(|old| old != me.name) {
+            let name = &me.name;
+            self.tell_extensions(|_, _| {
+                vec![ExtEvent::Renamed {
+                    id,
+                    name: name.clone(),
+                }]
+            });
+        }
+        self.went(&me, from, Some(spot(&place)), now_ms());
         // An admin invite may have made one more.
         if admins != self.admins {
             self.admins = admins;
@@ -677,8 +745,12 @@ impl Hub {
                 let Some(s) = self.online.get_mut(&id) else {
                     return;
                 };
+                let from = spot(&s.place);
                 s.place.state = state;
                 let _ = self.voice.send(ToVoice::Place(s.voice, s.place));
+                let (to, user) = (spot(&s.place), self.user(id, &self.online[&id]));
+                // Before the news, whose delivery may end the session.
+                self.went(&user, Some(from), Some(to), now_ms());
                 self.send(To::All, ServerMsg::State { id, state });
             }
             ClientMsg::SetState(_) => {}
@@ -866,10 +938,17 @@ impl Hub {
         let Some(s) = self.online.get_mut(&id) else {
             return;
         };
+        let from = spot(&s.place);
         s.place.channel = channel;
         let _ = self.voice.send(ToVoice::Place(s.voice, s.place));
+        let (to, rev) = (spot(&s.place), s.rev);
+        let user = self.user(id, &self.online[&id]);
+        // Before the news, whose delivery may end the session.
+        if self.shown(id) {
+            self.went(&user, Some(from), Some(to), now_ms());
+        }
         self.send(To::All, ServerMsg::Moved { id, channel, by });
-        self.send(To::User(id), self.history(channel));
+        self.send(To::User(id), self.history(channel, rev));
     }
 
     /// Every request about the server gets an answer or news, but one
@@ -1156,6 +1235,7 @@ impl Hub {
             self.relocate(id, to, Some(by));
         }
         self.recent.remove(&channel);
+        self.events.remove(&channel);
         self.set_info(by, |info| info.channels.retain(|c| c.id != channel))
     }
 
@@ -1390,6 +1470,8 @@ impl Hub {
     fn release(&mut self) {
         let saved = *self.saved.borrow_and_update();
         for seq in self.writes.take_dropped() {
+            // A presence line the disk refused tells no one.
+            self.unsaved_events.retain(|(_, e)| e.seq != seq);
             let at = self.unsaved.iter().position(|u| u.chat.seq == seq);
             if let Some(Unsaved { chat, re, .. }) = at.and_then(|at| self.unsaved.remove(at)) {
                 // As for a `Say` refused while the disk is behind: the
@@ -1402,8 +1484,21 @@ impl Hub {
                 }
             }
         }
-        while let Some(unsaved) = self.unsaved.pop_front_if(|u| u.chat.seq <= saved.chat) {
-            self.publish(unsaved);
+        // In seq order, so each channel's lines come as they stand.
+        loop {
+            let chat = self.unsaved.front().map(|u| u.chat.seq);
+            let event = self.unsaved_events.front().map(|(_, e)| e.seq);
+            match (chat, event) {
+                (Some(c), e) if c <= saved.chat && e.is_none_or(|e| c < e) => {
+                    let unsaved = self.unsaved.pop_front().unwrap();
+                    self.publish(unsaved);
+                }
+                (_, Some(e)) if e <= saved.chat => {
+                    let (channel, presence) = self.unsaved_events.pop_front().unwrap();
+                    self.publish_presence(channel, presence);
+                }
+                _ => break,
+            }
         }
         let ids: Vec<UserId> = self.online.keys().copied().collect();
         for id in ids {
@@ -1443,7 +1538,7 @@ impl Hub {
     /// Queues `chat`, which takes the next seq, for the disk, unless
     /// `WRITES` wait already. It reaches everyone once the disk keeps it.
     fn say(&mut self, channel: ChannelId, chat: Chat, re: Option<(u64, u32)>) -> bool {
-        if self.unsaved.len() >= WRITES {
+        if self.unsaved.len() + self.unsaved_events.len() >= WRITES {
             eprintln!("a chat message was not saved: the database is behind");
             return false;
         }
@@ -1457,6 +1552,20 @@ impl Hub {
     /// The message `say_id` of `from` that waits for the disk.
     fn unsaved_of(&mut self, from: UserId, say_id: SayId) -> Option<&mut Unsaved> {
         (self.unsaved.iter_mut()).find(|u| u.chat.from == from && u.chat.say_id == say_id)
+    }
+
+    /// Tells everyone of a presence line the disk keeps.
+    fn publish_presence(&mut self, channel: ChannelId, presence: Presence) {
+        // Its channel went meanwhile, its lines with it.
+        if self.book.info.channel(channel).is_none() {
+            return;
+        }
+        let events = self.events.entry(channel).or_default();
+        if events.len() == PRESENCE_LINES {
+            events.pop_front();
+        }
+        events.push_back(presence.clone());
+        self.send(To::All, ServerMsg::Presence { channel, presence });
     }
 
     /// Tells everyone of a chat message the disk keeps, and its extension
@@ -1511,17 +1620,20 @@ impl Hub {
     }
 
     /// Each channel, in order, with the seq of its newest message that a
-    /// peer of `rev` reads, 0 for none. An older client takes a newest
-    /// message past those it holds as a gap, and drops the lines it holds,
-    /// so it never hears of one it does not get.
-    fn lasts(&self, rev: u16) -> Vec<(ChannelId, u64)> {
+    /// peer of `rev` reads, 0 for none, and of its newest line of either
+    /// kind. An older client takes a newest message past those it holds as
+    /// a gap, and drops the lines it holds, so it never hears of one it
+    /// does not get.
+    fn lasts(&self, rev: u16) -> Vec<(ChannelId, u64, u64)> {
         let channels = self.book.info.channels.iter();
         let last = |c| {
             let recent = self.recent.get(&c).into_iter().flatten();
             let readable = recent.rev().find(|m| m.readable_at(rev));
-            readable.map_or(0, |m| m.seq)
+            let last = readable.map_or(0, |m| m.seq);
+            let event = self.events.get(&c).and_then(|e| e.back());
+            (c, last, last.max(event.map_or(0, |e| e.seq)))
         };
-        channels.map(|c| (c.id, last(c.id))).collect()
+        channels.map(|c| last(c.id)).collect()
     }
 
     /// `user` has read `channel` up to `seq`, at most its newest message.
@@ -1533,11 +1645,124 @@ impl Hub {
         }
     }
 
-    fn history(&self, channel: ChannelId) -> ServerMsg {
-        let chats = self.recent.get(&channel).into_iter().flatten();
+    /// The channel's newest lines as a peer of `rev` reads them, as
+    /// `store::lines` bounds them: before revision 5, its last messages.
+    fn history(&self, channel: ChannelId, rev: u16) -> ServerMsg {
+        let chats = self.recent.get(&channel).cloned().unwrap_or_default();
+        let events = match rev < PRESENCE_REV {
+            true => VecDeque::new(),
+            false => self.events.get(&channel).cloned().unwrap_or_default(),
+        };
+        let chats_start = chats.len() < HISTORY;
+        let events_start = events.len() < PRESENCE_LINES;
+        let lines = store::lines((chats, chats_start), (events, events_start));
         ServerMsg::History {
             channel,
-            chats: chats.cloned().collect(),
+            chats: lines.chats.into(),
+            events: lines.events.into(),
+        }
+    }
+
+    /// The user shown online as `user` went from `from` to `to` `at` a
+    /// time, `None` being offline: a member's presence line goes to the
+    /// disk in each channel it touches that the server still has, and
+    /// each extension hears of it as its grant lets it. Nothing when the
+    /// two are the same.
+    fn went(&mut self, user: &User, from: Option<Spot>, to: Option<Spot>, at: u64) {
+        if from == to {
+            return;
+        }
+        let id = user.id;
+        if !user.bot {
+            let mut channels: Vec<_> = from.iter().chain(&to).map(|s| s.channel).collect();
+            channels.dedup();
+            // A user lost within the grace may come back to, or never
+            // return from, a channel deleted since.
+            channels.retain(|c| self.book.info.channel(*c).is_some());
+            for channel in channels {
+                if self.unsaved.len() + self.unsaved_events.len() >= WRITES {
+                    eprintln!("a presence line was not saved: the database is behind");
+                    break;
+                }
+                let presence = Presence {
+                    seq: self.next_seq,
+                    user: id,
+                    name: user.name.clone(),
+                    color: user.color,
+                    at,
+                    from,
+                    to,
+                };
+                self.next_seq += 1;
+                self.writes.send_presence(channel, presence.clone());
+                self.unsaved_events.push_back((channel, presence));
+            }
+        }
+        // A change of channel and of voice at once, as a login that
+        // replaces a session may bring, is a move, then the voice there.
+        self.tell_extensions(|scopes, rev| {
+            let reads = scopes.contains(Scopes::PRESENCE_READ) && rev >= PRESENCE_REV;
+            let voice = |t: Spot| ExtEvent::Voice {
+                id,
+                channel: t.channel,
+                on: t.voice,
+                at,
+            };
+            match (from, to) {
+                (None, Some(_)) => vec![ExtEvent::Joined(seen_by(user, scopes), at)],
+                (Some(f), None) => vec![ExtEvent::Left(id, Some(f.channel), at)],
+                (Some(f), Some(t)) => {
+                    let moved = (f.channel != t.channel).then_some(ExtEvent::Moved {
+                        id,
+                        channel: t.channel,
+                        from: Some(f.channel),
+                        at,
+                    });
+                    let voiced = (reads && f.voice != t.voice).then(|| voice(t));
+                    moved.into_iter().chain(voiced).collect()
+                }
+                (None, None) => Vec::new(),
+            }
+        });
+    }
+
+    /// Tells each extension online what `events` gives it, by its scopes
+    /// and its link's revision.
+    fn tell_extensions(&mut self, events: impl Fn(Scopes, u16) -> Vec<ExtEvent>) {
+        let links: Vec<_> = (self.online.iter())
+            .filter(|(_, s)| matches!(s.out, Out::Extension(_)))
+            .map(|(ext, s)| (*ext, self.scopes(*ext), s.rev))
+            .collect();
+        for (ext, scopes, rev) in links {
+            for event in events(scopes, rev) {
+                self.tell(ext, event);
+            }
+        }
+    }
+
+    /// Each user lost whose grace has passed by `now` goes offline, as of
+    /// when their session ended.
+    fn offline(&mut self, now: Instant) {
+        let due: Vec<_> = (self.dropped.iter())
+            .filter(|(_, d)| d.due <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            let d = self.dropped.remove(&id).unwrap();
+            self.went(&d.user, Some(d.spot), None, d.at);
+        }
+    }
+
+    /// The server stops: each member online, and each one lost within the
+    /// grace, goes offline in the history.
+    fn stop(&mut self) {
+        self.offline(Instant::now() + OFFLINE_GRACE);
+        let members: Vec<_> = (self.online.iter())
+            .filter(|(_, s)| matches!(s.out, Out::Session(_)))
+            .map(|(id, s)| (self.user(*id, s), spot(&s.place)))
+            .collect();
+        for (user, at) in members {
+            self.went(&user, Some(at), None, now_ms());
         }
     }
 
@@ -1552,6 +1777,23 @@ impl Hub {
             let Some(s) = self.online.remove(&id) else {
                 continue;
             };
+            // A new login of the same user replaced it: the login tells.
+            // One lost waits for the grace, in which a login tells.
+            if shown && why != Ending::Closed(CloseReason::Replaced) {
+                let (user, was, at) = (self.user(id, &s), spot(&s.place), now_ms());
+                if why.may_return() {
+                    let due = Instant::now() + OFFLINE_GRACE;
+                    let dropped = Dropped {
+                        user,
+                        spot: was,
+                        at,
+                        due,
+                    };
+                    self.dropped.insert(id, dropped);
+                } else {
+                    self.went(&user, Some(was), None, at);
+                }
+            }
             let bot = matches!(s.out, Out::Extension(_));
             let _ = self.voice.send(ToVoice::Remove(s.voice));
             if let Ending::Closed(reason) = why {
@@ -1749,6 +1991,8 @@ impl Hub {
         }
         self.ext_logins.get_mut(&id).unwrap().spend(1, at);
         let kept = self.keep_book();
+        let was = (self.online.get(&id).filter(|s| s.shown)).map(|s| spot(&s.place));
+        let was = was.or_else(|| self.dropped.remove(&id).map(|d| d.spot));
         self.end(id, Ending::Closed(CloseReason::Replaced));
         if let Some(hash) = avatar {
             self.touch(hash);
@@ -1780,6 +2024,7 @@ impl Hub {
         if present {
             users.push(me.clone());
         }
+        let users = self.online_to_extensions(users, scopes);
         let info = self.book.info.clone();
         let welcome = ExtEvent::welcome(id, scopes, info, users, rev);
         for (permit, event) in first.zip(welcome) {
@@ -1803,10 +2048,12 @@ impl Hub {
             stored: VecDeque::new(),
             held: VecDeque::new(),
         };
+        // Before its link is online: its welcome holds it as it lands.
+        self.went(&me, was, present.then_some(spot(&place)), now_ms());
         self.online.insert(id, session);
         self.hold(id, kept, Held::Welcome(saved));
         if present {
-            self.send(To::AllBut(id), ServerMsg::Joined(me));
+            self.send(To::AllBut(id), ServerMsg::Joined(me.clone()));
         }
         self.send(To::All, self.extensions());
     }
@@ -1830,9 +2077,18 @@ impl Hub {
         }
     }
 
+    /// `shown` and those within their grace, who are still online to
+    /// extensions, so one back in time makes no `Joined`; each as an
+    /// extension of `scopes` sees them.
+    fn online_to_extensions(&self, mut shown: Vec<User>, scopes: Scopes) -> Vec<User> {
+        shown.extend(self.dropped.values().map(|d| d.user.clone()));
+        shown.iter().map(|u| seen_by(u, scopes)).collect()
+    }
+
     /// The extension `id`'s grant changed from `before`: its link ends if
-    /// it is disabled, or hears its new scopes, and shows in the list or
-    /// leaves it as `PRESENCE` came or went.
+    /// it is disabled, or hears its new scopes and, from `PRESENCE_REV`
+    /// on, all it may see by them in a new `Welcome`, and shows in the
+    /// list or leaves it as `PRESENCE` came or went.
     fn regranted(&mut self, id: UserId, before: Scopes) {
         if !self.online.contains_key(&id) {
             return;
@@ -1847,6 +2103,14 @@ impl Hub {
         let now = e.scopes();
         if now != before {
             self.tell(id, ExtEvent::Granted(now));
+            let rev = self.online.get(&id).map_or(0, |s| s.rev);
+            if rev >= PRESENCE_REV {
+                let users = self.online_to_extensions(self.shown_users(), now);
+                let info = self.book.info.clone();
+                for event in ExtEvent::welcome(id, now, info, users, rev) {
+                    self.tell(id, event);
+                }
+            }
         }
         let first = self.book.info.channels[0].id;
         // The tell may have ended its link.
@@ -1858,12 +2122,17 @@ impl Hub {
             return;
         }
         s.shown = present;
+        let was = spot(&s.place);
         if present {
             s.place.channel = first;
+            let to = spot(&s.place);
             let me = self.user(id, &self.online[&id]);
-            self.send(To::All, ServerMsg::Joined(me));
+            self.send(To::All, ServerMsg::Joined(me.clone()));
+            self.went(&me, None, Some(to), now_ms());
         } else {
+            let me = self.user(id, &self.online[&id]);
             self.send(To::All, ServerMsg::Left(id));
+            self.went(&me, Some(was), None, now_ms());
         }
     }
 
@@ -1933,20 +2202,15 @@ impl Hub {
     }
 }
 
-/// What an extension with `scopes` hears of `msg`, as `me`: the online
-/// list and the server as every user does, and the chat its scopes let
+/// What an extension with `scopes` hears of `msg`, as `me`: renames and
+/// the server as every user does (`Hub::went` tells who comes, goes and
+/// moves), and the chat its scopes let
 /// through, but never a message an extension said, so no two answer each
 /// other forever. A message that invokes its command it hears with
 /// `CHAT_COMMANDS` alone, once, with the `command`; any other extension
 /// hears it as plain chat.
 fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
     Some(match msg {
-        ServerMsg::Joined(user) => ExtEvent::Joined(user.clone()),
-        ServerMsg::Left(id) => ExtEvent::Left(*id),
-        ServerMsg::Moved { id, channel, .. } => ExtEvent::Moved {
-            id: *id,
-            channel: *channel,
-        },
         ServerMsg::Renamed { id, name } => ExtEvent::Renamed {
             id: *id,
             name: name.clone(),
@@ -1976,6 +2240,35 @@ fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
     })
 }
 
+/// The voice state an extension sees of one whose voice it may not see.
+const NO_VOICE: VoiceState = VoiceState {
+    muted: false,
+    deafened: false,
+    off: true,
+};
+
+/// `user` as an extension of `scopes` sees them: in voice or not only
+/// with `PRESENCE_READ`, else out of it, as everyone, so the state tells
+/// nothing. A bot holds no voice, so it is never in it.
+fn seen_by(user: &User, scopes: Scopes) -> User {
+    let state = match scopes.contains(Scopes::PRESENCE_READ) && !user.bot {
+        true => user.state,
+        false => NO_VOICE,
+    };
+    User {
+        state,
+        ..user.clone()
+    }
+}
+
+/// Where a user is, as presence lines tell it.
+fn spot(place: &Place) -> Spot {
+    Spot {
+        channel: place.channel,
+        voice: !place.state.off,
+    }
+}
+
 impl Hub {
     fn user(&self, id: UserId, session: &Session) -> User {
         User {
@@ -1999,7 +2292,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality, VoiceState};
+    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality};
 
     use super::*;
     use crate::index::Meta;
@@ -2013,6 +2306,13 @@ mod tests {
     impl Link {
         fn received(&mut self) -> Vec<ServerMsg> {
             std::iter::from_fn(|| self.rx.try_recv().ok()).collect()
+        }
+
+        /// As `received`, without the presence lines.
+        fn heard(&mut self) -> Vec<ServerMsg> {
+            let mut got = self.received();
+            got.retain(|m| !matches!(m, ServerMsg::Presence { .. }));
+            got
         }
     }
 
@@ -2039,6 +2339,7 @@ mod tests {
         ];
         let kept = Kept {
             recent: HashMap::new(),
+            events: HashMap::new(),
             book,
             index: Index::new(HashMap::new(), 1 << 30),
             next_seq: 1,
@@ -2060,6 +2361,7 @@ mod tests {
             avatar: None,
             invite,
             off: false,
+            channel: None,
             ip: [127, 0, 0, 1].into(),
             conn,
             rev: howl_proto::WIRE_REV,
@@ -2377,6 +2679,7 @@ mod tests {
     fn a_join_tells_everyone_of_the_user_before_chat_that_waits_for_the_hub() {
         let (mut hub, _voice) = hub();
         let mut ann = join(&mut hub, [1; 32], 1, 64);
+        land(&mut hub);
         ann.received();
         hub.act(ann.id, 1, say_to(None, SayId::generate()));
         // The disk keeps it; the hub has not heard yet.
@@ -2390,7 +2693,7 @@ mod tests {
             "{got:?}"
         );
         hub.release();
-        let got = ann.received();
+        let got = ann.heard();
         assert!(
             matches!(&got[..], [ServerMsg::Chat { .. }, ServerMsg::Left(id)] if *id == bob.id),
             "{got:?}"
@@ -2441,8 +2744,8 @@ mod tests {
         admin.received();
         bob.received();
         land(&mut hub);
-        assert!(admin.received().is_empty());
-        assert_eq!(bob.received(), [ServerMsg::NotSaid(say_id)]);
+        assert!(admin.heard().is_empty());
+        assert_eq!(bob.heard(), [ServerMsg::NotSaid(say_id)]);
     }
 
     /// Registers and logs in an extension of `key` that may write chat, on
@@ -2462,9 +2765,24 @@ mod tests {
         (grant, wants): (Scopes, Scopes),
         commands: &[&str],
     ) -> mpsc::Receiver<ExtEvent> {
+        let (login, mut rx) = ext_login(hub, (key, conn), name, (grant, wants), commands);
+        hub.join_extension(login);
+        assert!(hub.online.contains_key(&UserId(key)));
+        while rx.try_recv().is_ok() {}
+        rx
+    }
+
+    /// As `join_ext`, the login alone, which the hub has yet to take.
+    fn ext_login(
+        hub: &mut Hub,
+        (key, conn): ([u8; 32], u64),
+        name: &str,
+        (grant, wants): (Scopes, Scopes),
+        commands: &[&str],
+    ) -> (ExtLogin, mpsc::Receiver<ExtEvent>) {
         let id = UserId(key);
         hub.book.grant_extension(id, name, grant, now_ms());
-        let (tx, mut rx) = mpsc::channel(64);
+        let (tx, rx) = mpsc::channel(64);
         let commands = (commands.iter())
             .map(|c| howl_proto::Command {
                 name: (*c).into(),
@@ -2479,7 +2797,7 @@ mod tests {
             about: String::new(),
             commands,
         };
-        hub.join_extension(ExtLogin {
+        let login = ExtLogin {
             id,
             name: name.into(),
             avatar: None,
@@ -2493,10 +2811,8 @@ mod tests {
                 close: oneshot::channel().0,
             },
             saved: oneshot::channel().0,
-        });
-        assert!(hub.online.contains_key(&id));
-        while rx.try_recv().is_ok() {}
-        rx
+        };
+        (login, rx)
     }
 
     fn bot_say(re: u32, say_id: SayId, text: &str) -> Act {
@@ -3299,6 +3615,7 @@ mod tests {
         let (hub, _voice) = hub();
         let kept = Kept {
             recent: hub.recent,
+            events: hub.events,
             book: hub.book,
             index: Index::new(HashMap::new(), quota),
             next_seq: 1,
@@ -3607,7 +3924,7 @@ mod tests {
             }),
         );
         land(&mut hub);
-        let [ServerMsg::Chat { channel, chat }] = &ann.received()[..] else {
+        let [ServerMsg::Chat { channel, chat }] = &ann.heard()[..] else {
             panic!("no Chat")
         };
         let said = Posted {
@@ -3650,6 +3967,8 @@ mod tests {
         let queue = WRITES + 64;
         let mut ann = join(&mut hub, [1; 32], 1, queue);
         let mut bob = join(&mut hub, [2; 32], 2, queue);
+        // Their presence lines, which count toward `WRITES` too.
+        land(&mut hub);
         ann.received();
         bob.received();
         for _ in 0..WRITES {
@@ -3686,7 +4005,8 @@ mod tests {
         land(&mut hub);
         let got = bob.received();
         let seqs: Vec<u64> = chats(&got).iter().map(|(_, c)| c.seq).collect();
-        assert_eq!(seqs, (1..seq_before).collect::<Vec<_>>());
+        let first = seq_before - WRITES as u64;
+        assert_eq!(seqs, (first..seq_before).collect::<Vec<_>>());
         assert_eq!(hub.reads.mark_of(ann.id, LOBBY), seq_before - 1);
         let say_id = SayId::generate();
         hub.act(ann.id, 1, say_to(None, say_id));
@@ -3700,6 +4020,12 @@ mod tests {
 
     const LOBBY: ChannelId = ChannelId(1);
     const SIDE: ChannelId = ChannelId(2);
+    /// Out of voice, as a login with `off` starts.
+    const OUT: VoiceState = VoiceState {
+        off: true,
+        muted: false,
+        deafened: false,
+    };
     /// Out of voice, with the user's mute and deafen kept for their return.
     const OFF: VoiceState = VoiceState {
         off: true,
@@ -3709,6 +4035,709 @@ mod tests {
 
     fn set_state(state: VoiceState) -> Act {
         Act::Msg(ClientMsg::SetState(state))
+    }
+
+    /// Each presence line in `got`: its channel, and where its user went
+    /// from and to, as (channel, in voice).
+    #[allow(clippy::type_complexity)]
+    fn lines(
+        got: &[ServerMsg],
+    ) -> Vec<(ChannelId, UserId, Option<(u32, bool)>, Option<(u32, bool)>)> {
+        let spot = |s: Option<Spot>| s.map(|s| (s.channel.0, s.voice));
+        (got.iter())
+            .filter_map(|m| match m {
+                ServerMsg::Presence {
+                    channel,
+                    presence: p,
+                } => Some((*channel, p.user, spot(p.from), spot(p.to))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn voice_off(off: bool) -> Act {
+        Act::Msg(ClientMsg::SetState(VoiceState {
+            off,
+            ..VoiceState::default()
+        }))
+    }
+
+    /// A member coming online, leaving and joining voice, changing channel
+    /// and leaving the server makes one presence line in each channel each
+    /// step touches, in seq order, and each reaches everyone once the disk
+    /// keeps it. A change of mute makes none.
+    #[test]
+    fn each_step_of_a_member_makes_its_presence_lines() {
+        let (mut hub, _voice) = hub();
+        let mut cy = join(&mut hub, [3; 32], 3, 64);
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        assert!(
+            lines(&cy.received()).is_empty(),
+            "none before the disk keeps it"
+        );
+        hub.act(ann, 1, voice_off(true));
+        let muted = VoiceState {
+            muted: true,
+            off: true,
+            ..VoiceState::default()
+        };
+        hub.act(ann, 1, Act::Msg(ClientMsg::SetState(muted)));
+        hub.act(ann, 1, Act::Msg(ClientMsg::Move(SIDE)));
+        hub.act(ann, 1, voice_off(false));
+        hub.leave(1, Ending::HungUp);
+        land(&mut hub);
+        let got = cy.received();
+        let (lobby, side) = (Some((1, true)), Some((2, true)));
+        let (lobby_off, side_off) = (Some((1, false)), Some((2, false)));
+        assert_eq!(
+            lines(&got),
+            [
+                (LOBBY, UserId([3; 32]), None, lobby),
+                (LOBBY, ann, None, lobby),
+                (LOBBY, ann, lobby, lobby_off),
+                (LOBBY, ann, lobby_off, side_off),
+                (SIDE, ann, lobby_off, side_off),
+                (SIDE, ann, side_off, side),
+                (SIDE, ann, side, None),
+            ]
+        );
+        let seqs: Vec<u64> = (got.iter())
+            .filter_map(|m| match m {
+                ServerMsg::Presence { presence, .. } => Some(presence.seq),
+                _ => None,
+            })
+            .collect();
+        assert!(seqs.is_sorted() && seqs.windows(2).all(|w| w[0] < w[1]));
+        // The newest lines stand in each channel's history.
+        let ServerMsg::History { events, chats, .. } = hub.history(SIDE, WIRE_REV) else {
+            panic!("no History")
+        };
+        assert!(chats.is_empty());
+        assert_eq!(events.len(), 3);
+    }
+
+    /// A new login of a member online replaces its session and makes no
+    /// presence line where it lands as the old one was; nor does any
+    /// extension hear it leave and join. One that lands elsewhere makes
+    /// the line of that change alone.
+    #[test]
+    fn a_login_that_replaces_a_session_makes_only_the_change_it_brings() {
+        let (mut hub, _voice) = hub();
+        let mut cy = join(&mut hub, [3; 32], 3, 64);
+        let mut bot = join_ext(
+            &mut hub,
+            ([9; 32], 9),
+            "dice",
+            (Scopes::PRESENCE_READ, Scopes::PRESENCE_READ),
+            &[],
+        );
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        hub.act(ann, 1, Act::Msg(ClientMsg::Move(SIDE)));
+        land(&mut hub);
+        cy.received();
+        while bot.try_recv().is_ok() {}
+
+        let (back, _link) = login([1; 32], 2, 64, None);
+        hub.join(
+            Login {
+                channel: Some(SIDE),
+                name: "u1".into(),
+                ..back
+            },
+            Vec::new(),
+        );
+        land(&mut hub);
+        assert_eq!(lines(&cy.received()), []);
+        assert_eq!(bot.try_recv().ok(), None, "no Left and Joined");
+
+        let (elsewhere, _link) = login([1; 32], 3, 64, None);
+        hub.join(
+            Login {
+                channel: Some(LOBBY),
+                off: true,
+                name: "u1".into(),
+                ..elsewhere
+            },
+            Vec::new(),
+        );
+        land(&mut hub);
+        let (side, lobby_off) = (Some((2, true)), Some((1, false)));
+        assert_eq!(
+            lines(&cy.received()),
+            [(SIDE, ann, side, lobby_off), (LOBBY, ann, side, lobby_off)]
+        );
+        let moved = bot.try_recv().unwrap();
+        assert!(
+            matches!(moved, ExtEvent::Moved { id, channel: LOBBY, from: Some(SIDE), at }
+                if id == ann && at > 0),
+            "{moved:?}"
+        );
+    }
+
+    /// Presence lines and the voice of others are news an extension hears
+    /// with each change, each stamped with its time: who comes, goes and
+    /// moves to every one, and who joins or leaves voice only with
+    /// `PRESENCE_READ` on a link of revision 5: an older one cannot read it.
+    /// One without the scope sees no voice state of whoever joins.
+    #[test]
+    fn an_extension_hears_presence_with_its_time_and_voice_with_its_scope() {
+        let (mut hub, _voice) = hub();
+        let read = Scopes::PRESENCE_READ;
+        let mut reads = join_ext(&mut hub, ([8; 32], 8), "feed", (read, read), &[]);
+        let mut plain = join_bot(&mut hub, [9; 32], 9);
+        let mut old = join_ext(&mut hub, ([7; 32], 7), "old", (read, read), &[]);
+        hub.online.get_mut(&UserId([7; 32])).unwrap().rev = PRESENCE_REV - 1;
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        hub.act(ann, 1, voice_off(true));
+        hub.act(ann, 1, Act::Msg(ClientMsg::Move(SIDE)));
+        hub.leave(1, Ending::HungUp);
+        let heard = |rx: &mut mpsc::Receiver<ExtEvent>| -> Vec<ExtEvent> {
+            std::iter::from_fn(|| rx.try_recv().ok()).collect()
+        };
+        let (full, base) = (heard(&mut reads), heard(&mut plain));
+        let old = heard(&mut old);
+        let at = |e: &ExtEvent| match e {
+            ExtEvent::Joined(_, at)
+            | ExtEvent::Left(_, _, at)
+            | ExtEvent::Moved { at, .. }
+            | ExtEvent::Voice { at, .. } => *at,
+            other => panic!("{other:?}"),
+        };
+        assert!(full.iter().chain(&base).all(|e| at(e) > 0));
+        assert!(matches!(&full[0], ExtEvent::Joined(u, _) if u.id == ann));
+        assert!(matches!(
+            full[1],
+            ExtEvent::Voice { id, channel: LOBBY, on: false, .. } if id == ann
+        ));
+        assert!(matches!(
+            full[2],
+            ExtEvent::Moved { id, channel: SIDE, from: Some(LOBBY), .. } if id == ann
+        ));
+        assert!(matches!(full[3], ExtEvent::Left(id, Some(SIDE), _) if id == ann));
+        assert_eq!(full.len(), 4);
+        let without_voice: Vec<_> = (full.iter())
+            .filter(|e| !matches!(e, ExtEvent::Voice { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(old, without_voice);
+        let unscoped: Vec<_> = (without_voice.into_iter())
+            .map(|e| match e {
+                ExtEvent::Joined(u, at) => ExtEvent::Joined(
+                    User {
+                        state: NO_VOICE,
+                        ..u
+                    },
+                    at,
+                ),
+                e => e,
+            })
+            .collect();
+        assert_eq!(base, unscoped);
+    }
+
+    /// The users of an extension's welcome, with the `Online` after it.
+    fn welcomed(hub: &mut Hub, (key, conn): ([u8; 32], u64), scopes: Scopes) -> Vec<User> {
+        let (login, mut rx) = ext_login(hub, (key, conn), "late", (scopes, scopes), &[]);
+        hub.join_extension(login);
+        (ext_heard(&mut rx).into_iter())
+            .flat_map(|e| match e {
+                ExtEvent::Welcome { users, .. } | ExtEvent::Online(users) => users,
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// An extension sees who is in voice only with `PRESENCE_READ`: to one
+    /// without it, a member who logs in in voice and one who logs in out
+    /// of it look the same, as they join and in its welcome. No extension
+    /// sees a bot in voice: it holds none.
+    #[test]
+    fn an_extension_sees_voice_only_with_its_scope_and_never_a_bots() {
+        let (mut hub, _voice) = hub();
+        let (read, shown) = (Scopes::PRESENCE_READ, Scopes::PRESENCE);
+        let dice = UserId([6; 32]);
+        let _dice = join_ext(&mut hub, ([6; 32], 6), "dice", (shown, shown), &[]);
+        let mut plain = join_bot(&mut hub, [9; 32], 9);
+        let mut reads = join_ext(&mut hub, ([8; 32], 8), "feed", (read, read), &[]);
+        let mut links = Vec::new();
+        for (n, off) in [(1, false), (2, true)] {
+            let invite = Some(hub.book.member_invite());
+            let (login, link) = login([n; 32], n.into(), 64, invite);
+            hub.join(Login { off, ..login }, Vec::new());
+            links.push(link);
+        }
+        let [ann, bob] = [UserId([1; 32]), UserId([2; 32])];
+        let states = |events: Vec<ExtEvent>| -> Vec<(UserId, VoiceState)> {
+            (events.into_iter())
+                .filter_map(|e| match e {
+                    ExtEvent::Joined(u, _) => Some((u.id, u.state)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let on = VoiceState::default();
+        assert_eq!(
+            states(ext_heard(&mut plain)),
+            [(ann, NO_VOICE), (bob, NO_VOICE)]
+        );
+        assert_eq!(states(ext_heard(&mut reads)), [(ann, on), (bob, OUT)]);
+
+        let state_of = |users: &[User], id| users.iter().find(|u| u.id == id).unwrap().state;
+        let users = welcomed(&mut hub, ([7; 32], 7), Scopes::CHAT_WRITE);
+        let seen = [ann, bob, dice].map(|id| state_of(&users, id));
+        assert_eq!(seen, [NO_VOICE; 3]);
+        let users = welcomed(&mut hub, ([5; 32], 5), read);
+        let seen = [ann, bob, dice].map(|id| state_of(&users, id));
+        assert_eq!(seen, [on, OUT, NO_VOICE]);
+        assert!(!hub.online[&dice].place.state.off, "members see it as ever");
+    }
+
+    /// A grant that changes an extension's scopes while it is online
+    /// gives it, after `Granted`, a `Welcome` of what it may see by them:
+    /// granted `PRESENCE_READ`, it sees who is in voice, and the grant
+    /// taken away, no one. A link older than `PRESENCE_REV` gets
+    /// `Granted` alone, as before.
+    #[test]
+    fn a_new_grant_brings_a_welcome_of_what_it_shows() {
+        let (mut hub, _voice) = hub();
+        let (read, chat) = (Scopes::PRESENCE_READ, Scopes::CHAT_WRITE);
+        let mut feed = join_ext(&mut hub, ([8; 32], 8), "feed", (chat, chat | read), &[]);
+        let mut old = join_ext(&mut hub, ([7; 32], 7), "old", (chat, chat | read), &[]);
+        hub.online.get_mut(&UserId([7; 32])).unwrap().rev = PRESENCE_REV - 1;
+        let _ann = join(&mut hub, [1; 32], 1, 64);
+        let ann = UserId([1; 32]);
+        ext_heard(&mut feed);
+        ext_heard(&mut old);
+        let regrant = |hub: &mut Hub, id: UserId, now: Scopes, before: Scopes| {
+            hub.book.extensions.get_mut(&id).unwrap().grant = now;
+            hub.regranted(id, before);
+        };
+        let voice_of = |heard: &[ExtEvent]| match heard {
+            [
+                ExtEvent::Granted(g),
+                ExtEvent::Welcome {
+                    grant,
+                    users,
+                    more: 0,
+                    ..
+                },
+            ] if g == grant => users.iter().find(|u| u.id == ann).map(|u| !u.state.off),
+            other => panic!("{other:?}"),
+        };
+        regrant(&mut hub, UserId([8; 32]), chat | read, chat);
+        assert_eq!(voice_of(&ext_heard(&mut feed)), Some(true));
+        regrant(&mut hub, UserId([8; 32]), chat, chat | read);
+        assert_eq!(voice_of(&ext_heard(&mut feed)), Some(false));
+        regrant(&mut hub, UserId([7; 32]), chat | read, chat);
+        let heard = ext_heard(&mut old);
+        assert!(matches!(heard[..], [ExtEvent::Granted(_)]), "{heard:?}");
+    }
+
+    /// A login that changes channel and voice at once, replacing a session
+    /// or back within the grace, tells an extension with `PRESENCE_READ`
+    /// of the move, then of the voice where it went, at one time; one
+    /// without the scope hears of the move alone.
+    #[test]
+    fn a_login_that_moves_and_changes_voice_tells_both() {
+        let (mut hub, _voice) = hub();
+        let read = Scopes::PRESENCE_READ;
+        let mut reads = join_ext(&mut hub, ([8; 32], 8), "feed", (read, read), &[]);
+        let mut plain = join_bot(&mut hub, [9; 32], 9);
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        ext_heard(&mut reads);
+        ext_heard(&mut plain);
+        let back = |hub: &mut Hub, conn, channel, off| {
+            let (login, link) = login([1; 32], conn, 64, None);
+            let name = "u1".into();
+            let channel = Some(channel);
+            hub.join(
+                Login {
+                    channel,
+                    off,
+                    name,
+                    ..login
+                },
+                Vec::new(),
+            );
+            link
+        };
+        let _replaced = back(&mut hub, 2, SIDE, true);
+        let heard = ext_heard(&mut reads);
+        let [
+            ExtEvent::Moved {
+                id,
+                channel: SIDE,
+                from: Some(LOBBY),
+                at,
+            },
+            ExtEvent::Voice {
+                id: voiced,
+                channel: SIDE,
+                on: false,
+                at: then,
+            },
+        ] = heard[..]
+        else {
+            panic!("{heard:?}")
+        };
+        assert_eq!((id, voiced, at), (ann, ann, then));
+        let plain_heard = ext_heard(&mut plain);
+        assert!(
+            matches!(plain_heard[..], [ExtEvent::Moved { channel: SIDE, .. }]),
+            "{plain_heard:?}"
+        );
+
+        hub.leave(2, Ending::Lost);
+        let _back = back(&mut hub, 3, LOBBY, false);
+        let heard = ext_heard(&mut reads);
+        assert!(
+            matches!(
+                heard[..],
+                [
+                    ExtEvent::Moved {
+                        channel: LOBBY,
+                        from: Some(SIDE),
+                        ..
+                    },
+                    ExtEvent::Voice {
+                        channel: LOBBY,
+                        on: true,
+                        ..
+                    },
+                ]
+            ),
+            "{heard:?}"
+        );
+    }
+
+    /// A bot granted `PRESENCE` while online hears itself join, then its
+    /// own moves, and itself leave as the grant goes; one that logs in
+    /// shown holds itself in its welcome and hears no join of its own.
+    #[test]
+    fn a_bot_hears_itself_join_when_first_shown() {
+        let (mut hub, _voice) = hub();
+        let (read, shown) = (Scopes::PRESENCE_READ, Scopes::PRESENCE);
+        let id = UserId([6; 32]);
+        let mut dice = join_ext(&mut hub, ([6; 32], 6), "dice", (read, read | shown), &[]);
+        hub.book.extensions.get_mut(&id).unwrap().grant = read | shown;
+        hub.regranted(id, read);
+        let heard = ext_heard(&mut dice);
+        assert!(
+            matches!(&heard[..], [ExtEvent::Granted(_), ExtEvent::Welcome { users, .. }, ExtEvent::Joined(u, _)]
+                if u.id == id && u.state.off && users.iter().all(|u| u.id != id)),
+            "{heard:?}"
+        );
+        let to_side = ExtAct::Move {
+            re: 1,
+            channel: SIDE,
+        };
+        hub.act(id, 6, Act::Ext(to_side));
+        let heard = ext_heard(&mut dice);
+        assert!(
+            matches!(heard[0], ExtEvent::Moved { id: m, channel: SIDE, .. } if m == id),
+            "{heard:?}"
+        );
+        hub.book.extensions.get_mut(&id).unwrap().grant = read;
+        hub.regranted(id, read | shown);
+        let heard = ext_heard(&mut dice);
+        assert!(
+            matches!(&heard[..], [ExtEvent::Granted(_), ExtEvent::Welcome { .. }, ExtEvent::Left(m, Some(SIDE), _)] if *m == id),
+            "{heard:?}"
+        );
+
+        let (login, mut again) = ext_login(
+            &mut hub,
+            ([6; 32], 7),
+            "dice",
+            (read | shown, read | shown),
+            &[],
+        );
+        hub.join_extension(login);
+        let heard = ext_heard(&mut again);
+        let ExtEvent::Welcome { users, .. } = &heard[0] else {
+            panic!("{heard:?}")
+        };
+        assert!(users.iter().any(|u| u.id == id));
+        assert!(
+            !heard.iter().any(|e| matches!(e, ExtEvent::Joined(..))),
+            "{heard:?}"
+        );
+    }
+
+    /// The history a peer of revision 5 gets holds the last `HISTORY`
+    /// messages and the presence lines among them, with none between them
+    /// left out: many more presence lines than messages after them leave
+    /// them in, and only more than `PRESENCE_LINES` crowd them out. An
+    /// older peer's holds its last `HISTORY` messages alone. A newest
+    /// message counts as unread, a newer presence line does not: it moves
+    /// the tail alone.
+    #[test]
+    fn history_and_unread_follow_the_revision_and_skip_presence_lines() {
+        let (mut hub, _voice) = hub();
+        let mut link = join(&mut hub, [1; 32], 1, 8 * PRESENCE_LINES);
+        let ann = link.id;
+        for _ in 0..HISTORY {
+            hub.act(ann, 1, say_to(None, SayId::generate()));
+        }
+        land(&mut hub);
+        link.received();
+        let said = hub.recent[&LOBBY].back().unwrap().seq;
+        let flip = |hub: &mut Hub, times| {
+            for _ in 0..times {
+                hub.act(ann, 1, voice_off(true));
+                hub.act(ann, 1, voice_off(false));
+            }
+            land(hub);
+        };
+        let history = |hub: &Hub| match hub.history(LOBBY, PRESENCE_REV) {
+            ServerMsg::History { chats, events, .. } => (chats, events),
+            _ => panic!("no History"),
+        };
+        flip(&mut hub, HISTORY);
+        let (chats, events) = history(&hub);
+        assert_eq!(chats.len(), HISTORY, "presence lines crowd out none");
+        assert_eq!(events.len(), 2 * HISTORY);
+        flip(&mut hub, PRESENCE_LINES / 2 - HISTORY + 1);
+        let (chats, events) = history(&hub);
+        assert_eq!(events.len(), PRESENCE_LINES);
+        assert_eq!(chats, [], "older than every presence line held");
+        let ServerMsg::History { chats, events, .. } = hub.history(LOBBY, PRESENCE_REV - 1) else {
+            panic!("no History")
+        };
+        assert!(events.is_empty());
+        assert_eq!(chats.len(), HISTORY);
+        assert_eq!(chats.last().unwrap().seq, said);
+        let tail = hub.events[&LOBBY].back().unwrap().seq;
+        assert_eq!(hub.lasts(WIRE_REV)[0], (LOBBY, said, tail));
+        assert!(tail > said);
+        assert_eq!(hub.reads.mark_of(ann, LOBBY), said, "read as its author");
+    }
+
+    /// A channel with fewer messages than `HISTORY` keeps them all in its
+    /// history, among more presence lines after them than `HISTORY`.
+    #[test]
+    fn a_channel_of_few_messages_keeps_them_among_many_presence_lines() {
+        let (mut hub, _voice) = hub();
+        let mut link = join(&mut hub, [1; 32], 1, 8 * PRESENCE_LINES);
+        let ann = link.id;
+        for _ in 0..3 {
+            hub.act(ann, 1, say_to(None, SayId::generate()));
+        }
+        for _ in 0..HISTORY {
+            hub.act(ann, 1, voice_off(true));
+            hub.act(ann, 1, voice_off(false));
+        }
+        land(&mut hub);
+        link.received();
+        let ServerMsg::History { chats, events, .. } = hub.history(LOBBY, PRESENCE_REV) else {
+            panic!("no History")
+        };
+        assert_eq!(chats.len(), 3);
+        assert_eq!(events.len(), 2 * HISTORY + 1, "with the login's");
+    }
+
+    /// The server stops: each member online goes offline in the history,
+    /// and the disk keeps it.
+    #[test]
+    fn a_stop_takes_each_member_offline_in_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = ["Lobby".into(), "Side".into()];
+        let (db, lock) = crate::store::open(&dir.path().join("chat.db"), &seed).unwrap();
+        let (writes, writer) = crate::store::writer(db, lock);
+        let (mut hub, _voice) = hub();
+        hub.writes = writes;
+        let links = [1, 2].map(|n| join(&mut hub, [n; 32], n.into(), 64));
+        let [ann, bob] = links.each_ref().map(|l| l.id);
+        hub.leave(2, Ending::Lost);
+        hub.dropped.get_mut(&bob).unwrap().at = DROPPED_AT;
+        hub.stop();
+        drop(hub);
+        writer.join().unwrap().unwrap();
+        let (db, _lock) = crate::store::open(&dir.path().join("chat.db"), &seed).unwrap();
+        let (lines, _) = crate::store::older_events(&db, LOBBY, u64::MAX, HISTORY).unwrap();
+        let went: Vec<_> = lines.iter().map(|l| (l.user, l.from, l.to)).collect();
+        let lobby = Some(Spot {
+            channel: LOBBY,
+            voice: true,
+        });
+        assert_eq!(
+            went,
+            [
+                (ann, None, lobby),
+                (bob, None, lobby),
+                (bob, lobby, None),
+                (ann, lobby, None)
+            ]
+        );
+        assert_eq!(lines[2].at, DROPPED_AT, "as of when its link was lost");
+    }
+
+    /// A member lost in a channel deleted within the grace goes offline in
+    /// no history: the disk keeps no line for a channel gone.
+    #[tokio::test]
+    async fn a_member_lost_in_a_channel_deleted_since_leaves_it_no_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = ["Lobby".into(), "Side".into()];
+        let (db, lock) = crate::store::open(&dir.path().join("chat.db"), &seed).unwrap();
+        let (writes, writer) = crate::store::writer(db, lock);
+        let (mut hub, _voice) = hub();
+        hub.writes = writes;
+        let first = hub.book.admin_invite(false);
+        let (admin, _admin) = login([3; 32], 3, 64, first);
+        hub.join(admin, Vec::new());
+        let link = join(&mut hub, [1; 32], 1, 64);
+        hub.act(link.id, 1, Act::Msg(ClientMsg::Move(SIDE)));
+        hub.leave(1, Ending::Lost);
+        hub.act(UserId([3; 32]), 3, Act::Msg(ClientMsg::DeleteChannel(SIDE)));
+        // The channel is gone on the disk long before the grace passes.
+        let kept = hub.keep_book();
+        let mut saved = hub.writes.saved();
+        saved.wait_for(|s| s.book >= kept).await.unwrap();
+        hub.offline(Instant::now() + OFFLINE_GRACE);
+        hub.stop();
+        drop(hub);
+        writer.join().unwrap().unwrap();
+        let (db, _lock) = crate::store::open(&dir.path().join("chat.db"), &seed).unwrap();
+        let (lines, _) = crate::store::older_events(&db, SIDE, u64::MAX, HISTORY).unwrap();
+        assert_eq!(lines, []);
+    }
+
+    /// A wall clock time long past, as a test sets it for a lost session.
+    const DROPPED_AT: u64 = 1_000;
+
+    fn ext_heard(rx: &mut mpsc::Receiver<ExtEvent>) -> Vec<ExtEvent> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    /// A member whose link is lost and who logs in again within the grace
+    /// where they were makes no presence line, and no extension hears them
+    /// leave or join: not one online then, nor one that comes in the
+    /// grace, which has them online.
+    #[test]
+    fn a_link_lost_and_back_within_the_grace_makes_no_line() {
+        let (mut hub, _voice) = hub();
+        let mut cy = join(&mut hub, [3; 32], 3, 64);
+        let mut bot = join_bot(&mut hub, [9; 32], 9);
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        land(&mut hub);
+        cy.received();
+        ext_heard(&mut bot);
+
+        let t = Instant::now();
+        hub.leave(1, Ending::Lost);
+        hub.offline(t + Duration::from_secs(10));
+        let read = Scopes::PRESENCE_READ;
+        let (feed, mut late) = ext_login(&mut hub, ([8; 32], 8), "feed", (read, read), &[]);
+        hub.join_extension(feed);
+        let welcome = ext_heard(&mut late);
+        let users = welcome.iter().flat_map(|e| match e {
+            ExtEvent::Welcome { users, .. } | ExtEvent::Online(users) => users.as_slice(),
+            _ => &[],
+        });
+        assert!(users.map(|u| u.id).any(|id| id == ann), "{welcome:?}");
+        let (back, _back) = login([1; 32], 2, 64, None);
+        let name = "u1".into();
+        hub.join(Login { name, ..back }, Vec::new());
+        hub.offline(t + 2 * OFFLINE_GRACE);
+        land(&mut hub);
+        assert_eq!(lines(&cy.received()), []);
+        assert_eq!(ext_heard(&mut bot), [], "no Left and Joined");
+        assert_eq!(ext_heard(&mut late), []);
+    }
+
+    /// A member whose link is lost and who does not come back goes offline
+    /// once the grace passes, as of when the link was lost, in the history
+    /// and to extensions. One who leaves goes offline at once.
+    #[test]
+    fn a_link_lost_goes_offline_as_of_its_loss_once_the_grace_passes() {
+        let (mut hub, _voice) = hub();
+        let mut cy = join(&mut hub, [3; 32], 3, 64);
+        let mut bot = join_bot(&mut hub, [9; 32], 9);
+        let links = [1, 2].map(|n| join(&mut hub, [n; 32], n.into(), 64));
+        let [ann, bob] = links.each_ref().map(|l| l.id);
+        land(&mut hub);
+        cy.received();
+        ext_heard(&mut bot);
+        let lobby = Some((1, true));
+
+        hub.leave(1, Ending::Lost);
+        let t = Instant::now();
+        hub.dropped.get_mut(&ann).unwrap().at = DROPPED_AT;
+        hub.leave(2, Ending::HungUp);
+        land(&mut hub);
+        assert_eq!(lines(&cy.received()), [(LOBBY, bob, lobby, None)]);
+        assert!(
+            matches!(&ext_heard(&mut bot)[..], [ExtEvent::Left(id, Some(LOBBY), _)] if *id == bob)
+        );
+
+        hub.offline(t + Duration::from_secs(10));
+        land(&mut hub);
+        assert_eq!(lines(&cy.received()), [], "within the grace");
+        hub.offline(t + OFFLINE_GRACE);
+        land(&mut hub);
+        let got = cy.received();
+        assert_eq!(lines(&got), [(LOBBY, ann, lobby, None)]);
+        assert!(
+            matches!(&got[..], [ServerMsg::Presence { presence, .. }] if presence.at == DROPPED_AT)
+        );
+        assert_eq!(
+            ext_heard(&mut bot),
+            [ExtEvent::Left(ann, Some(LOBBY), DROPPED_AT)]
+        );
+    }
+
+    /// A member lost who logs in again within the grace in another channel
+    /// makes the lines of that change alone; one whose channel went in the
+    /// grace makes none where it was.
+    #[test]
+    fn a_link_lost_and_back_elsewhere_makes_only_the_change() {
+        let (mut hub, _voice) = hub();
+        let first = hub.book.admin_invite(false);
+        let (admin, mut cy) = login([3; 32], 3, 64, first);
+        hub.join(admin, Vec::new());
+        let mut bot = join_bot(&mut hub, [9; 32], 9);
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        hub.act(ann, 1, Act::Msg(ClientMsg::Move(SIDE)));
+        land(&mut hub);
+        cy.received();
+        ext_heard(&mut bot);
+
+        hub.leave(1, Ending::Lost);
+        let (back, _back) = login([1; 32], 2, 64, None);
+        let back = Login {
+            channel: Some(LOBBY),
+            name: "u1".into(),
+            ..back
+        };
+        hub.join(back, Vec::new());
+        land(&mut hub);
+        let (side, lobby) = (Some((2, true)), Some((1, true)));
+        assert_eq!(
+            lines(&cy.received()),
+            [(SIDE, ann, side, lobby), (LOBBY, ann, side, lobby)]
+        );
+        assert!(matches!(
+            &ext_heard(&mut bot)[..],
+            [ExtEvent::Moved { id, channel: LOBBY, from: Some(SIDE), .. }] if *id == ann
+        ));
+
+        hub.act(ann, 2, Act::Msg(ClientMsg::Move(SIDE)));
+        hub.leave(2, Ending::Lost);
+        hub.act(cy.id, 3, Act::Msg(ClientMsg::DeleteChannel(SIDE)));
+        hub.offline(Instant::now() + OFFLINE_GRACE);
+        land(&mut hub);
+        assert!(!hub.events.contains_key(&SIDE), "no line in a channel gone");
+        assert!(lines(&cy.received()).iter().all(|l| l.0 != SIDE));
+        assert!(matches!(
+            ext_heard(&mut bot).last(),
+            Some(ExtEvent::Left(id, Some(SIDE), _)) if *id == ann
+        ));
     }
 
     fn say_to(channel: Option<ChannelId>, say_id: SayId) -> Act {
@@ -3981,6 +5010,7 @@ mod tests {
         let (ann_invite, bob_invite) = (hub.book.member_invite(), hub.book.member_invite());
         let kept = Kept {
             recent: std::mem::take(&mut hub.recent),
+            events: std::mem::take(&mut hub.events),
             book: hub.book.clone(),
             index: Index::new(HashMap::new(), 1 << 30),
             next_seq: 1,

@@ -519,8 +519,9 @@ impl Asked {
 
     /// Whether this user is still there, online and in its voice, among
     /// `servers`; the room stays while a link retries, so it alone does
-    /// not say. A login lands in the first channel and then goes back,
-    /// so the channel a move goes to counts as there.
+    /// not say. A login may land in another channel and then go back, as
+    /// one to a server before wire revision 5 lands in the first, so the
+    /// channel a move goes to counts as there.
     pub fn holds(self, servers: &[Server]) -> bool {
         let server = servers.iter().find(|s| s.key == self.server);
         let online = server.filter(|s| Phase::of(Some(s)) == Phase::Online);

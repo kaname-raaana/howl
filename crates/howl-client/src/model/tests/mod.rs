@@ -501,6 +501,7 @@ fn s(text: &str, delivery: Delivery) -> (String, Delivery) {
 /// read there, in Lobby and Side.
 fn unread(lasts: [u64; 2], reads: [u64; 2], mentions: Vec<Posted>) -> ServerMsg {
     let channel = |i: usize| ChannelRead {
+        tail: lasts[i],
         channel: [LOBBY, SIDE][i],
         last: lasts[i],
         read: reads[i],
@@ -841,6 +842,7 @@ fn moves(out: &[Out]) -> Vec<ChannelId> {
 fn history(channel: u32, seqs: std::ops::Range<u64>) -> ServerMsg {
     let bob = UserId([2; 32]);
     ServerMsg::History {
+        events: Vec::new(),
         channel: ChannelId(channel),
         chats: seqs.map(|n| chat(bob, n, &n.to_string())).collect(),
     }
@@ -849,6 +851,7 @@ fn history(channel: u32, seqs: std::ops::Range<u64>) -> ServerMsg {
 fn page(before: u64, seqs: std::ops::Range<u64>, start: bool) -> ServerMsg {
     let bob = UserId([2; 32]);
     ServerMsg::Page {
+        events: Vec::new(),
         channel: LOBBY,
         before,
         chats: seqs.map(|n| chat(bob, n, &n.to_string())).collect(),

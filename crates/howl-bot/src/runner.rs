@@ -160,6 +160,61 @@ struct View {
     users: Vec<User>,
 }
 
+impl View {
+    /// What `event` changes of the state a plugin's `hello` holds.
+    fn apply(&mut self, event: &ExtEvent) {
+        fn user(users: &mut [User], id: UserId) -> Option<&mut User> {
+            users.iter_mut().find(|u| u.id == id)
+        }
+        match event {
+            ExtEvent::Welcome {
+                me,
+                grant,
+                server,
+                users,
+                ..
+            } => {
+                *self = View {
+                    me: *me,
+                    grant: *grant,
+                    server: server.clone(),
+                    users: users.clone(),
+                }
+            }
+            ExtEvent::Joined(u, _) => {
+                self.users.retain(|x| x.id != u.id);
+                self.users.push(u.clone());
+            }
+            ExtEvent::Online(more) => {
+                self.users.retain(|x| more.iter().all(|u| u.id != x.id));
+                self.users.extend(more.iter().cloned());
+            }
+            ExtEvent::Left(id, ..) => self.users.retain(|x| x.id != *id),
+            ExtEvent::Moved { id, channel, .. } => {
+                if let Some(u) = user(&mut self.users, *id) {
+                    u.channel = *channel;
+                }
+            }
+            ExtEvent::Voice {
+                id, channel, on, ..
+            } => {
+                if let Some(u) = user(&mut self.users, *id) {
+                    u.channel = *channel;
+                    u.state.off = !on;
+                }
+            }
+            ExtEvent::Renamed { id, name } => {
+                if let Some(u) = user(&mut self.users, *id) {
+                    u.name.clone_from(name);
+                }
+            }
+            ExtEvent::Server(s) => self.server = s.clone(),
+            ExtEvent::Granted(scopes) => self.grant = *scopes,
+            _ => {}
+        }
+    }
+}
+
 struct Online {
     link: Link<TcpStream>,
     view: View,
@@ -169,6 +224,9 @@ struct Online {
     heard: Instant,
     /// When the runner last sent anything: it pings `PING_INTERVAL` later.
     sent: Instant,
+    /// The `Online` messages still to come of a `Welcome` that a grant
+    /// brought: the plugin's new `hello` waits for the last.
+    pages: u16,
 }
 
 /// An action of the plugin's run `run`, on its way or sent and not yet
@@ -389,6 +447,7 @@ impl Runner {
             since: now,
             heard: now,
             sent: now,
+            pages: 0,
         });
         // What the last link took and never answered goes again, in
         // order: the server takes a `Say` once by its `say_id` among the
@@ -436,6 +495,7 @@ impl Runner {
         let online = self.online.as_mut().unwrap();
         online.heard = Instant::now();
         let view = &mut online.view;
+        view.apply(&event);
         match &event {
             ExtEvent::Closed(reason) => return self.down(Failure::Closed(*reason)),
             ExtEvent::Done { re, seq } => {
@@ -458,30 +518,23 @@ impl Runner {
                 }
                 return Ok(());
             }
-            ExtEvent::Joined(u) => {
-                view.users.retain(|x| x.id != u.id);
-                view.users.push(u.clone());
-            }
-            ExtEvent::Online(more) => {
-                view.users.retain(|x| more.iter().all(|u| u.id != x.id));
-                view.users.extend(more.iter().cloned());
-            }
-            ExtEvent::Left(id) => view.users.retain(|x| x.id != *id),
-            ExtEvent::Moved { id, channel } => {
-                if let Some(u) = view.users.iter_mut().find(|u| u.id == *id) {
-                    u.channel = *channel;
+            ExtEvent::Welcome { more, .. } => {
+                online.pages = *more;
+                if online.pages == 0 {
+                    self.hello();
                 }
+                return Ok(());
             }
-            ExtEvent::Renamed { id, name } => {
-                if let Some(u) = view.users.iter_mut().find(|u| u.id == *id) {
-                    u.name.clone_from(name);
+            ExtEvent::Online(_) if online.pages > 0 => {
+                online.pages -= 1;
+                if online.pages == 0 {
+                    self.hello();
                 }
+                return Ok(());
             }
-            ExtEvent::Server(s) => view.server = s.clone(),
-            ExtEvent::Granted(scopes) => view.grant = *scopes,
-            ExtEvent::Welcome { .. } | ExtEvent::Chat { .. } | ExtEvent::Pong => {}
+            _ => {}
         }
-        if let Some(line) = api::event(&event, &view.me) {
+        if let Some(line) = api::event(&event, &view.me, view.grant) {
             self.push(line);
         }
         Ok(())
@@ -656,6 +709,8 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
+    use howl_proto::ChannelId;
+
     use super::*;
 
     /// The runner names the fingerprint the approval sheet shows.
@@ -683,6 +738,97 @@ mod tests {
             panic!("a ban ends the runner");
         };
         assert_eq!(why, "an admin banned this runner's IP address");
+    }
+
+    fn a_user(b: u8, bot: bool) -> User {
+        User {
+            id: UserId([b; 32]),
+            name: format!("u{b}"),
+            voice: howl_proto::VoiceId(0),
+            channel: ChannelId(1),
+            state: howl_proto::VoiceState::default(),
+            avatar: None,
+            admin: false,
+            color: howl_proto::Color::of(&[b; 32]),
+            silenced: false,
+            bot,
+            availability: howl_proto::Availability::Online,
+            note: None,
+        }
+    }
+
+    /// The users of the `hello` a plugin started now gets, as (id byte,
+    /// channel, voice).
+    fn hello_users(view: &View) -> Vec<(u8, u64, Option<bool>)> {
+        let hello = api::hello(&view.me, "dice", view.grant, &view.server, &view.users);
+        let hello: serde_json::Value = serde_json::from_str(&hello.line()).unwrap();
+        (hello["users"].as_array().unwrap().iter())
+            .map(|u| {
+                let id = u["id"].as_str().unwrap();
+                let byte = u8::from_str_radix(&id[..2], 16).unwrap();
+                (byte, u["channel"].as_u64().unwrap(), u["voice"].as_bool())
+            })
+            .collect()
+    }
+
+    /// A plugin started again gets the state the events left: a member's
+    /// move then their voice there, as a login that changes both brings,
+    /// and the bot's own join as a grant shows it, its move and its leave.
+    #[test]
+    fn a_hello_holds_what_the_events_left() {
+        let (side, read) = (ChannelId(2), Scopes::PRESENCE_READ);
+        let mut view = View {
+            me: UserId([6; 32]),
+            grant: read,
+            server: ServerInfo {
+                name: None,
+                icon: None,
+                channels: Vec::new(),
+                relay_bitrate: 0,
+                relay_ceiling: 0,
+                open: false,
+                max_file: None,
+            },
+            users: vec![a_user(1, false)],
+        };
+        let ann = UserId([1; 32]);
+        view.apply(&ExtEvent::Moved {
+            id: ann,
+            channel: side,
+            from: Some(ChannelId(1)),
+            at: 5,
+        });
+        view.apply(&ExtEvent::Voice {
+            id: ann,
+            channel: side,
+            on: false,
+            at: 5,
+        });
+        assert_eq!(hello_users(&view), [(1, 2, Some(false))]);
+
+        let me = User {
+            state: howl_proto::VoiceState {
+                off: true,
+                ..Default::default()
+            },
+            ..a_user(6, true)
+        };
+        view.apply(&ExtEvent::Granted(read | Scopes::PRESENCE));
+        view.apply(&ExtEvent::Joined(me, 6));
+        let moved = ExtEvent::Moved {
+            id: view.me,
+            channel: side,
+            from: Some(ChannelId(1)),
+            at: 7,
+        };
+        view.apply(&moved);
+        assert_eq!(
+            hello_users(&view),
+            [(1, 2, Some(false)), (6, 2, Some(false))]
+        );
+        view.apply(&ExtEvent::Granted(read));
+        view.apply(&ExtEvent::Left(view.me, Some(side), 8));
+        assert_eq!(hello_users(&view), [(1, 2, Some(false))]);
     }
 
     #[test]

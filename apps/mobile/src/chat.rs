@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use howl_ui::core::{Delivery, Message, Older, Server};
+use howl_ui::core::{ChannelId, Delivery, Message, Older, Server, ServerKey};
 use howl_ui::drafts;
 use howl_ui::images::{self, Shown};
 use howl_ui::language::Word;
@@ -15,16 +15,19 @@ use howl_ui::live::core;
 use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
-use howl_ui::scene::{self, Follow, Head, clock, name_tail, spoken_message};
+use howl_ui::scene::{
+    self, ChatRow, Follow, Head, PresenceLine, RowKey, Scroll, clock, name_tail, spoken_message,
+};
 use howl_ui::slash;
 use howl_ui::strings;
-use howl_ui::theme::{PHONE, colors, dimmed, field, weight};
+use howl_ui::theme::{PHONE, SPACE_2, SPACE_12, colors, dimmed, field, weight};
+use howl_ui::widgets::presence_spans;
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
 use crate::look::{avatar, bar_key, bot_tag, floating, icon, label, picture, styled};
-use crate::parts::menu_key;
-use crate::state::{Page, State};
+use crate::parts::{self, SheetHost, Surface, card, item, menu_key, present};
+use crate::state::{Page, Sheet, State};
 
 /// The name of the room page's channel, whose chat this is.
 fn channel(state: State) -> String {
@@ -34,15 +37,8 @@ fn channel(state: State) -> String {
         .unwrap_or_default()
 }
 
-/// A message with what shows above it, by `scene::heads`.
+/// A message with what shows above it, by `scene::chat_rows`.
 type Row = (Head, Message);
-
-fn rows(messages: &[Message]) -> Vec<Row> {
-    scene::heads(messages)
-        .into_iter()
-        .zip(messages.iter().cloned())
-        .collect()
-}
 
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
@@ -96,10 +92,17 @@ fn title(state: State) -> impl IntoElement {
 }
 
 pub fn timeline(state: State) -> impl IntoElement {
-    // Rows change only with the chat, so the room's other changes (a
-    // mute, speech) neither redraw nor scroll the list.
-    let rows = computed(move || state.chat().map(|c| rows(&c.messages)).unwrap_or_default());
-    let ids = computed(move || rows.with(|r| r.iter().map(|(_, m)| m.id).collect::<Vec<_>>()));
+    // Rows change only with the chat and the channels' names, so the
+    // room's other changes (a mute, speech) neither redraw nor scroll the
+    // list.
+    let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
+    let rows = computed(move || {
+        let chat = state.chat();
+        channels
+            .with(|c| chat.map(|chat| scene::chat_rows(&chat, c)))
+            .unwrap_or_default()
+    });
+    let ids = computed(move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>()));
     let older = computed(move || state.chat().and_then(|c| scene::older(&c)));
     // Opening the page shows the newest message, and a new one follows by
     // `Follow`'s rule.
@@ -110,7 +113,7 @@ pub fn timeline(state: State) -> impl IntoElement {
     // above the one in view, which stays where it is: the content's
     // growth then moves the offset by as much.
     let at = Rc::new(Cell::new(Seen::default()));
-    let ends = Rc::new(Cell::new(None::<(i64, i64)>));
+    let ends = Rc::new(Cell::new(None::<(RowKey, RowKey)>));
     effect({
         let at = at.clone();
         move || {
@@ -121,28 +124,33 @@ pub fn timeline(state: State) -> impl IntoElement {
                 (before, now),
                 (Some((first, last)), Some((top, end))) if end == last && top != first
             );
-            // A chat that opens, or another channel's, goes to its end at
-            // once: a scroll through it would pass near its top and ask
-            // for older messages.
-            let follows = before.is_some_and(|(_, last)| ids.contains(&last));
             let mut seen = at.get();
             if earlier {
                 seen.landing = Some(seen.content);
             }
-            if !follows {
+            let ours = untracked(|| {
+                let me = state.live.room()?.me;
+                Some((me, (state.chat_server_key()?, state.chat()?.channel)))
+            });
+            // Read with tracking: a presence line that takes an event
+            // keeps its key, and at the end the list follows its growth.
+            let go = rows.with(|all| {
+                let (me, chat) = ours?;
+                let mut f = follow.get_untracked();
+                let go = f.changed(chat, all, me);
+                follow.set(f);
+                go
+            });
+            // A chat that opens, or another channel's, goes to its end at
+            // once: a scroll through it would pass near its top and ask
+            // for older messages.
+            if go == Some(Scroll::Open) {
                 seen.opened = false;
             }
             at.set(seen);
-            let me = untracked(|| state.live.room().map(|r| r.me));
-            let messages = untracked(|| state.chat()).map(|c| c.messages);
-            let (Some(me), Some(messages)) = (me, messages) else {
-                return;
-            };
-            let mut f = follow.get_untracked();
-            if f.changed(&messages, me) {
-                list.scroll_to_end(follows);
+            if let Some(go) = go {
+                list.scroll_to_end(go == Scroll::Follow);
             }
-            follow.set(f);
         }
     });
     // The page before the oldest message, for a list near its top:
@@ -204,15 +212,38 @@ pub fn timeline(state: State) -> impl IntoElement {
                 })
                 .child(when(
                     move || older.get().is_some(),
-                    move || older_line(move || older.get().unwrap_or_default()),
+                    move || older_line(move || older.get().unwrap_or_default(), ask),
                 ))
                 .child(each(
                     move || rows.get(),
-                    |(_, m)| m.id,
+                    ChatRow::key,
                     move |row, _| {
+                        let day = move || row.with(|r| r.day().map(str::to_owned));
+                        // A key names one kind of row, so the slot stays
+                        // of the kind it was made for.
+                        let content = match row.get_untracked() {
+                            ChatRow::Message(head, m) => {
+                                let said = signal((head, m));
+                                effect(move || {
+                                    if let ChatRow::Message(head, m) = row.get() {
+                                        said.set((head, m));
+                                    }
+                                });
+                                message(state, said.read_only()).into_element()
+                            }
+                            ChatRow::Presence(p) => {
+                                let line = signal(p);
+                                effect(move || {
+                                    if let ChatRow::Presence(p) = row.get() {
+                                        line.set(p);
+                                    }
+                                });
+                                presence(state, line.read_only()).into_element()
+                            }
+                        };
                         view()
-                            .child(dynamic(move || row.with(|(h, _)| h.day.clone()).map(day)))
-                            .child(message(state, row))
+                            .child(dynamic(move || day().map(self::day)))
+                            .child(content)
                     },
                 )),
         )
@@ -232,21 +263,46 @@ struct Seen {
 }
 
 /// The line over the oldest message: whether older ones come as the user
-/// scrolls up, are on their way, or that the chat starts there.
-fn older_line(older: impl Fn() -> Older + Copy + 'static) -> impl IntoElement {
+/// scrolls up, are on their way, or that the chat starts there. While
+/// older ones may come, a tap asks for them too: a chat of presence lines
+/// that read as few rows may be too short to scroll.
+fn older_line(
+    older: impl Fn() -> Older + Copy + 'static,
+    ask: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let l = &PHONE;
     let words = move || scene::older_line(older());
+    let more = move || older() == Older::More;
     view()
         .h(px(l.date_header))
         .items_center()
         .justify_center()
-        .role(AccessibilityRole::Text)
+        .role(move || {
+            if more() {
+                AccessibilityRole::Button
+            } else {
+                AccessibilityRole::Text
+            }
+        })
         .label(move || words().get())
         .accessibility_live_region(|| LiveRegion::Polite)
+        .disabled(move || !more())
+        .key_feedback()
+        .on_press(move || {
+            if untracked(more) {
+                ask();
+            }
+        })
         .test_id("older")
         .child(
             label(move || words().get(), l.meta)
-                .text_color(move || colors().text_tertiary)
+                .text_color(move || {
+                    if more() {
+                        colors().text_secondary
+                    } else {
+                        colors().text_tertiary
+                    }
+                })
                 .accessibility_elements_hidden(true),
         )
 }
@@ -271,6 +327,138 @@ fn day(name: String) -> impl IntoElement {
                 .label(name),
         )
         .child(line())
+}
+
+/// Who came and went, as one quiet line: its icon in the avatars'
+/// column, gray whatever it says, then the people and what they did in
+/// two lines at most, then its time. A long press opens the sheet of
+/// each event with its time.
+fn presence(state: State, line: ReadSignal<PresenceLine>) -> impl IntoElement {
+    let l = &PHONE;
+    let runs = move || line.with(|p| p.runs.clone());
+    let faint = || colors().text_tertiary;
+    let open = move || {
+        let (Some(server), Some(chat)) = (state.chat_server_key(), state.chat()) else {
+            return;
+        };
+        let seq = line.with_untracked(|p| p.seq);
+        state
+            .sheet
+            .set(Some(Sheet::Presence(server, chat.channel, seq)));
+    };
+    view()
+        .min_h(px(l.date_header))
+        .flex_row()
+        .items_center()
+        .gap(px(l.message_gutter))
+        .px(px(l.page))
+        .py(px(l.message_y))
+        .role(AccessibilityRole::Text)
+        .label(move || line.with(PresenceLine::label))
+        .test_id("presence")
+        .on_long_press(move |_: &PressEvent| open())
+        .child(
+            view()
+                .w(px(l.avatar_message))
+                .flex_none()
+                .items_center()
+                .text_color(faint)
+                .child(dynamic(move || {
+                    icon(line.with(|p| p.mark.icon()), l.icon_presence)
+                })),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap(px(l.message_time_gap))
+                .accessibility_elements_hidden(true)
+                .child(
+                    presence_spans(runs, weight(l.semibold), faint)
+                        .text_size(px(l.footnote))
+                        .number_of_lines(scene::PRESENCE_LINES)
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    label(move || clock(line.with(|p| p.at_ms)), l.meta)
+                        .font_family(crate::look::MONO)
+                        .tabular_nums()
+                        .text_color(faint)
+                        .flex_none(),
+                ),
+        )
+}
+
+/// The sheet of a presence line of `channel`'s chat on `server`, the one
+/// whose first event is `seq`: each event, oldest first, its time then
+/// who did what. It only tells; it closes once the line is gone.
+pub fn presence_sheet(
+    state: State,
+    host: SheetHost,
+    (server, channel, seq): (ServerKey, ChannelId, u64),
+) -> impl IntoElement {
+    let l = &PHONE;
+    let line = computed(move || {
+        let chat = (state.chat())
+            .filter(|c| c.channel == channel && state.chat_server_key() == Some(server))?;
+        let channels = state.live.room()?.channels;
+        (scene::chat_rows(&chat, &channels).into_iter()).find_map(|r| match r {
+            ChatRow::Presence(p) if p.seq == seq => Some(p),
+            _ => None,
+        })
+    });
+    effect(move || {
+        if line.with(Option::is_none) {
+            host.close();
+        }
+    });
+    let events = move || line.with(|p| p.as_ref().map(|p| p.events.clone()).unwrap_or_default());
+    let faint = || colors().text_tertiary;
+    present(
+        host,
+        || strings::PRESENCE_EVENTS.get().to_owned(),
+        PHONE.sheet_volume,
+        parts::page(
+            "presence",
+            strings::PRESENCE_EVENTS,
+            Surface::Form,
+            scroll().flex_1().test_id("presence-events").child(
+                view().pt(px(SPACE_2)).pb(px(SPACE_12)).child(card(each(
+                    events,
+                    |e| e.seq,
+                    move |event, at| {
+                        item(at.get_untracked() == 0)
+                            .role(AccessibilityRole::Text)
+                            .label(move || event.with(|e| e.line()))
+                            .test_id("presence-event")
+                            .child(
+                                label(move || clock(event.with(|e| e.at_ms)), l.body)
+                                    .font_family(crate::look::MONO)
+                                    .tabular_nums()
+                                    .text_color(faint)
+                                    .flex_none()
+                                    .accessibility_elements_hidden(true),
+                            )
+                            .child(
+                                presence_spans(
+                                    move || event.with(|e| e.runs.clone()),
+                                    weight(l.semibold),
+                                    faint,
+                                )
+                                .text_size(px(l.body))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .accessibility_elements_hidden(true),
+                            )
+                    },
+                ))),
+            ),
+        ),
+        None,
+    )
 }
 
 /// What `m`'s menu offers, a failed message. It can go again only as
@@ -1049,6 +1237,7 @@ mod tests {
             room: Some(Room {
                 version: howl_client::VERSION,
                 extensions: true,
+                presence_lines: true,
                 me: UserId([1; 32]),
                 link: Default::default(),
                 online_ms: None,

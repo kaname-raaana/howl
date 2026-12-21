@@ -613,6 +613,7 @@ async fn run(
                     avatar,
                     invite,
                     off,
+                    channel,
                 } => {
                     let dial = Dial {
                         addr,
@@ -622,6 +623,7 @@ async fn run(
                         avatar,
                         invite,
                         off,
+                        channel,
                     };
                     let handle =
                         Handle::spawn(dial.clone(), server, link, events.clone(), video.clone());

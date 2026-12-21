@@ -143,6 +143,7 @@ fn a_kept_line_takes_the_bot_mark_the_server_sends_again() {
         A,
         link,
         ServerMsg::History {
+            events: Vec::new(),
             channel: LOBBY,
             chats: vec![marked],
         },

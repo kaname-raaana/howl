@@ -11,9 +11,10 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use howl_proto::{
-    BlobReply, BlobReq, ChannelRead, Chat, ClientMsg, CloseReason, ExtAct, ExtEvent, Hash, Hello,
-    Keypair, Link, MAX_DATAGRAM, Open, Opener, PART, Posted, PublicKey, Scopes, Sealer, ServerInfo,
-    ServerMsg, ShareInfo, Token, User, UserId, VoiceId, VoiceSetup, Wants, parse_downlink, uplink,
+    BlobReply, BlobReq, ChannelId, ChannelRead, Chat, ClientMsg, CloseReason, ExtAct, ExtEvent,
+    Hash, Hello, Keypair, Link, MAX_DATAGRAM, Open, Opener, PART, Posted, Presence, PublicKey,
+    Scopes, Sealer, ServerInfo, ServerMsg, ShareInfo, Token, User, UserId, VoiceId, VoiceSetup,
+    Wants, parse_downlink, uplink,
 };
 use howl_server::Server;
 use howl_server::testing::run_or_exit;
@@ -123,6 +124,7 @@ pub fn open(name: &str, invite: Option<Token>) -> Open {
         avatar: None,
         invite,
         off: false,
+        channel: None,
     }
 }
 
@@ -346,7 +348,7 @@ impl Session {
             other => panic!("{other:?}"),
         };
         assert_eq!(users.iter().filter(|u| u.id == id(me)).count(), 1);
-        let ServerMsg::History { channel, chats } = link.recv().await.unwrap() else {
+        let ServerMsg::History { channel, chats, .. } = link.recv().await.unwrap() else {
             panic!("no History")
         };
         assert_eq!(channel, info.channels[0].id, "the first channel's");
@@ -393,8 +395,24 @@ impl Session {
         self.link.send(&msg).await.unwrap();
     }
 
+    /// The next message but a presence line: those come once the disk
+    /// keeps them, between any others. `line` reads them.
     pub async fn next(&mut self) -> ServerMsg {
-        self.link.recv().await.unwrap()
+        loop {
+            match self.link.recv().await.unwrap() {
+                ServerMsg::Presence { .. } => {}
+                msg => return msg,
+            }
+        }
+    }
+
+    /// The next presence line, and its channel; the messages before it go.
+    pub async fn line(&mut self) -> (ChannelId, Presence) {
+        loop {
+            if let ServerMsg::Presence { channel, presence } = self.link.recv().await.unwrap() {
+                return (channel, presence);
+            }
+        }
     }
 
     /// Reads up to the `ShareStarted` of `user`'s share, and gives it.
@@ -620,11 +638,17 @@ impl Bot {
         self.link.recv().await.unwrap()
     }
 
-    /// The next event that is not news of the online list.
+    /// The next event that is not news of the online list, nor the list
+    /// again after a grant.
     pub async fn answer(&mut self) -> ExtEvent {
         loop {
             match self.next().await {
-                ExtEvent::Joined(_) | ExtEvent::Left(_) | ExtEvent::Moved { .. } => {}
+                ExtEvent::Welcome { .. }
+                | ExtEvent::Online(_)
+                | ExtEvent::Joined(..)
+                | ExtEvent::Left(..)
+                | ExtEvent::Moved { .. }
+                | ExtEvent::Voice { .. } => {}
                 event => return event,
             }
         }
