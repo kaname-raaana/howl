@@ -458,7 +458,7 @@ impl Runner {
                 }
                 return Ok(());
             }
-            ExtEvent::Joined(u) => {
+            ExtEvent::Joined(u, _) => {
                 view.users.retain(|x| x.id != u.id);
                 view.users.push(u.clone());
             }
@@ -466,10 +466,18 @@ impl Runner {
                 view.users.retain(|x| more.iter().all(|u| u.id != x.id));
                 view.users.extend(more.iter().cloned());
             }
-            ExtEvent::Left(id) => view.users.retain(|x| x.id != *id),
-            ExtEvent::Moved { id, channel } => {
+            ExtEvent::Left(id, ..) => view.users.retain(|x| x.id != *id),
+            ExtEvent::Moved { id, channel, .. } => {
                 if let Some(u) = view.users.iter_mut().find(|u| u.id == *id) {
                     u.channel = *channel;
+                }
+            }
+            ExtEvent::Voice {
+                id, channel, on, ..
+            } => {
+                if let Some(u) = view.users.iter_mut().find(|u| u.id == *id) {
+                    u.channel = *channel;
+                    u.state.off = !on;
                 }
             }
             ExtEvent::Renamed { id, name } => {
@@ -481,7 +489,7 @@ impl Runner {
             ExtEvent::Granted(scopes) => view.grant = *scopes,
             ExtEvent::Welcome { .. } | ExtEvent::Chat { .. } | ExtEvent::Pong => {}
         }
-        if let Some(line) = api::event(&event, &view.me) {
+        if let Some(line) = api::event(&event, &view.me, view.grant) {
             self.push(line);
         }
         Ok(())
