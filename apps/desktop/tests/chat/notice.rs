@@ -1,7 +1,8 @@
 //! Someone comes into this user's channel or goes. With the chat closed,
 //! the room's notice floats under the stage's header. With it open, the
 //! chat says so in a quiet presence line, which merges with the lines
-//! close before it, lists each event on hover and is never unread, and
+//! close before it, lists each event on hover, or on a press when they are
+//! too many for a tip, and is never unread, and
 //! the strip between the chat and the message field stays empty. A server of wire revision 4 or
 //! older writes no presence lines, so its strip keeps the notice, as
 //! `howl-ui`'s `the_strip_leaves_comings_and_goings_to_the_chat_that_shows_them`
@@ -10,7 +11,7 @@
 use std::time::Duration;
 
 use crate::support::Peer;
-use crate::support::drive::{join_server, named, nodes, open_chat, until};
+use crate::support::drive::{join_server, named, nodes, open_chat, place, until};
 use howl_client::Action;
 use nsh_core::prelude::AccessibilityRole;
 
@@ -77,4 +78,73 @@ fn a_presence_line_tells_in_the_chat_what_the_strip_told() {
     assert!(!event(&app), "only the hover lists it");
     app.hover("id:presence").unwrap();
     until(&mut app, "the events", event);
+}
+
+/// A line of more events than a tip holds above or below any row of the
+/// smallest window is a key, not a tip: a press opens its events in a list that scrolls within the window, the first
+/// and the last among them. Escape closes it.
+#[test]
+fn a_long_presence_line_opens_its_events_on_a_press() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (addr, key, mut app) = join_server(dirs.path());
+    until(&mut app, "the room", |a| {
+        nodes(a)
+            .iter()
+            .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "大厅")
+    });
+    open_chat(&mut app);
+    let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
+    until(&mut app, "阿岚 online", |_| {
+        peer.sees_in_voice("阿岚").is_some()
+    });
+    let toggles = 16;
+    for _ in 0..toggles {
+        let on = peer.sees_in_voice("阿岚") == Some(true);
+        peer.client.act(match on {
+            true => Action::LeaveVoice(key),
+            false => Action::JoinVoice {
+                server: key,
+                channel: peer.channel,
+            },
+        });
+        until(&mut app, "阿岚's voice changed", |_| {
+            peer.sees_in_voice("阿岚") == Some(!on)
+        });
+    }
+    // Her last change, in the chat's own words.
+    let last = match peer.sees_in_voice("阿岚") {
+        Some(true) => " 阿岚 加入语音",
+        _ => " 阿岚 离开语音",
+    };
+    let key_line = |a: &nsh_testing::Headless| {
+        nodes(a)
+            .into_iter()
+            .find(|n| n.role == Some(AccessibilityRole::Button) && n.name.contains("阿岚 "))
+    };
+    until(&mut app, "the line a key", |a| key_line(a).is_some());
+    let listed = |a: &nsh_testing::Headless| a.screen().count("id:presence-event").unwrap();
+    app.press("id:presence").unwrap();
+    until(&mut app, "the events", |a| listed(a) > toggles);
+    let events: Vec<String> = (nodes(&app).into_iter())
+        .filter(|n| n.name.len() > 6 && n.name.as_bytes()[2] == b':')
+        .map(|n| n.name)
+        .collect();
+    assert_eq!(events.len(), listed(&app), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.ends_with(" 林舟 上线并加入语音") || e.ends_with(" 林舟 上线")),
+        "the first: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| e.ends_with(last)),
+        "the last: {events:?}"
+    );
+    let window = place(&app, "id:presence-events");
+    assert!(
+        window.3 <= howl_ui::theme::WINDOW_MIN_HEIGHT,
+        "the list {window:?} scrolls within the window"
+    );
+    app.press_key("escape").unwrap();
+    until(&mut app, "closed", |a| listed(a) == 0);
 }
