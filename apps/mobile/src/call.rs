@@ -11,7 +11,7 @@ use std::time::Duration;
 use howl_ui::core::{ShareBitrate, ShareFps, ShareProblem, ShareSource};
 use howl_ui::live::core;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::scene::{self, MicButton, shows_talk_button};
+use howl_ui::scene::{Leave, MicButton, shows_talk_button};
 use howl_ui::share::{self, PhoneShare};
 use howl_ui::strings;
 use howl_ui::task::{outlive, owned};
@@ -643,31 +643,24 @@ fn sound(state: State) -> impl IntoElement {
 /// being online has 离开 instead: the call ends with the link, and the
 /// channel tree shows, where the server says 已离开.
 fn leave(state: State) -> impl IntoElement {
-    let call = move || state.live.call().map(|s| state.live.shown(s));
-    let voice = move || call().is_some_and(|s| scene::can_leave_voice(&s));
+    let leave = move || {
+        let call = state.live.call().map(|s| state.live.shown(s));
+        call.map_or(Leave::Server, |s| Leave::of(&s))
+    };
     key(
         move || (colors().danger_soft, colors().danger),
-        move || if voice() { "hang-up" } else { "log-out" },
+        move || match leave() {
+            Leave::Voice => "hang-up",
+            Leave::Server => "log-out",
+        },
     )
     .key_feedback()
     .role(AccessibilityRole::Button)
-    .label(move || {
-        if voice() {
-            strings::LEAVE_VOICE
-        } else {
-            strings::LEAVE
-        }
-        .get()
-    })
+    .label(move || leave().label().get())
     .test_id("leave")
     .on_press(move || {
-        let Some(server) = untracked(call) else {
-            return;
-        };
-        if scene::can_leave_voice(&server) {
-            state.leave_voice(server.key);
-        } else {
-            state.disconnect(server.key);
+        if let Some((server, Leave::Server)) = state.live.leave_call() {
+            state.room_left(server);
         }
     })
 }

@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::jboolean;
+use jni::sys::{jboolean, jint};
 use jni::{JNIEnv, JavaVM, NativeMethod};
 use ndk_sys as ffi;
 
@@ -21,7 +21,10 @@ use crate::callback::{Echo, Feed, Shared};
 use crate::control::{Backend, Control, Emit, ReportState, Wait};
 use crate::permission::Permission;
 use crate::turn::Turn;
-use crate::{CallNotice, Choice, Device, DeviceError, Direction, SAMPLE_RATE, lock};
+use crate::{
+    CallControl, CallNotice, Choice, Device, DeviceError, Direction, SAMPLE_RATE, lock,
+    press_call_control,
+};
 
 /// How often a Duplex without streams tries again.
 const RETRY: Duration = Duration::from_secs(1);
@@ -449,6 +452,28 @@ extern "system" fn on_focus_change(_env: JNIEnv<'_>, _class: JClass<'_>, _lost: 
     focus_changed();
 }
 
+/// JNI callback invoked by `app.howl.audio.CallService.nativeControl` with
+/// the code `control_code` gave a button of the call notification.
+extern "system" fn on_call_control(_env: JNIEnv<'_>, _class: JClass<'_>, code: jint) {
+    let control = match code {
+        0 => CallControl::SetMuted(false),
+        1 => CallControl::SetMuted(true),
+        2 => CallControl::Leave,
+        _ => return,
+    };
+    press_call_control(control);
+}
+
+/// How a button of the call notification names its control to Java, which
+/// hands it back to `on_call_control` as it is.
+fn control_code(control: CallControl) -> jint {
+    match control {
+        CallControl::SetMuted(false) => 0,
+        CallControl::SetMuted(true) => 1,
+        CallControl::Leave => 2,
+    }
+}
+
 fn focus_changed() {
     if let Some(control) = &*lock(&FOCUS_CONTROL) {
         control.set(|state| state.changed = true);
@@ -494,6 +519,18 @@ impl AndroidBridge {
                 cls.and_then(|c| env.new_global_ref(c).ok())
             };
             let call_service = load(env, "app.howl.audio.CallService");
+            if let Some(ref service_cls) = call_service {
+                let methods = [NativeMethod {
+                    name: "nativeControl".into(),
+                    sig: "(I)V".into(),
+                    fn_ptr: on_call_control as *mut c_void,
+                }];
+                let _ = env
+                    .register_native_methods(<&JClass<'_>>::from(service_cls.as_obj()), &methods);
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+            }
             let call_audio = load(env, "app.howl.audio.CallAudio");
             if let Some(ref audio_cls) = call_audio {
                 let methods = [NativeMethod {
@@ -633,15 +670,32 @@ impl AndroidBridge {
             let title = env.new_string(notice.title)?;
             let category = env.new_string(notice.category)?;
             let channel = env.new_string(notice.channel)?;
+            // A null label shows no button.
+            let mic_label = match notice.mic {
+                Some(mic) => env.new_string(mic.label)?.into(),
+                None => JObject::null(),
+            };
+            let leave_label = match notice.leave {
+                Some(label) => env.new_string(label)?.into(),
+                None => JObject::null(),
+            };
+            let mic = notice.mic.map(|m| (m.muted, control_code(m.press())));
+            let (muted, mic_press) = mic.unwrap_or((false, -1));
             env.call_static_method(
                 <&JClass<'_>>::from(cls.as_obj()),
                 "setNotice",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
+                 Ljava/lang/String;Ljava/lang/String;ZILjava/lang/String;I)V",
                 &[
                     JValue::Object(self.context.as_obj()),
                     JValue::Object(&title),
                     JValue::Object(&category),
                     JValue::Object(&channel),
+                    JValue::Object(&mic_label),
+                    JValue::Bool(muted.into()),
+                    JValue::Int(mic_press),
+                    JValue::Object(&leave_label),
+                    JValue::Int(control_code(CallControl::Leave)),
                 ],
             )?;
             Ok(())
@@ -699,8 +753,8 @@ impl AndroidBridge {
     }
 }
 
-/// Sets what the ongoing call notification says. No-op outside the
-/// Android APK runtime.
+/// Sets what the ongoing call notification says and which buttons it
+/// offers. No-op outside the Android APK runtime.
 pub fn set_call_notice(notice: CallNotice<'_>) {
     if let Some(bridge) = android_bridge() {
         bridge.set_notice(notice);
