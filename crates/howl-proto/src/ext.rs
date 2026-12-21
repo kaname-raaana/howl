@@ -11,7 +11,12 @@ use crate::wire::{self, Wire};
 
 /// From the server to an extension. Each event but the baseline ones
 /// (`Welcome`, `Online`, `Joined`, `Left`, `Moved`, `Renamed`, `Server`,
-/// `Pong`) comes only with a scope of its grant.
+/// `Pong`) comes only with a scope of its grant. `Joined`, `Left`,
+/// `Moved` and `Voice` follow the presence lines of the chat: a link the
+/// server drops for a new login of the same user makes no `Left` and
+/// `Joined`. From revision 5 each holds when it happened (`at`, in
+/// milliseconds since the Unix epoch by the server's clock), and `Left`
+/// and `Moved` the channel the user left.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub enum ExtEvent {
     /// The answer to `Open::Extension`: the extension's own id, its scopes
@@ -28,12 +33,25 @@ pub enum ExtEvent {
     },
     #[wire(since = 3)]
     Online(Vec<User>),
+    /// The user and `at`.
     #[wire(since = 3)]
-    Joined(User),
+    Joined(User, #[wire(since = 5)] u64),
+    /// The user, the channel they left, and `at`.
     #[wire(since = 3)]
-    Left(UserId),
+    Left(
+        UserId,
+        #[wire(since = 5)] Option<ChannelId>,
+        #[wire(since = 5)] u64,
+    ),
     #[wire(since = 3)]
-    Moved { id: UserId, channel: ChannelId },
+    Moved {
+        id: UserId,
+        channel: ChannelId,
+        #[wire(since = 5)]
+        from: Option<ChannelId>,
+        #[wire(since = 5)]
+        at: u64,
+    },
     #[wire(since = 3)]
     Renamed { id: UserId, name: String },
     #[wire(since = 3)]
@@ -63,6 +81,15 @@ pub enum ExtEvent {
     /// The last message before the server closes the link.
     #[wire(since = 3)]
     Closed(CloseReason),
+    /// With `PRESENCE_READ`: the user joined the voice of `channel`, or
+    /// left it and stays online there.
+    #[wire(since = 5)]
+    Voice {
+        id: UserId,
+        channel: ChannelId,
+        on: bool,
+        at: u64,
+    },
 }
 
 /// From an extension to the server. Each action names the scope it needs,

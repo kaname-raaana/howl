@@ -148,6 +148,11 @@ pub const EXTENSIONS_REV: u16 = 3;
 /// `Wants` and `ExtensionInfo`, `CHAT_COMMANDS`, and `Invoke` on `Say`
 /// and `Chat`.
 pub const COMMANDS_REV: u16 = 4;
+/// The first revision with presence events: `Presence` lines in a
+/// channel's `History`, `Page` and news, `ChannelRead::tail`, the channel
+/// a login asks for, `PRESENCE_READ`, and the presence fields and `Voice`
+/// of `ExtEvent`.
+pub const PRESENCE_REV: u16 = 5;
 /// The bounds of what a bot says it does, as `check_commands` holds them.
 pub const MAX_ABOUT_CHARS: usize = 60;
 pub const MAX_COMMANDS: usize = 16;
@@ -660,6 +665,11 @@ pub struct ChannelRead {
     /// The seq of the newest message the user has read there, as a `Read`
     /// or a message of theirs there told; 0 for none.
     pub read: u64,
+    /// The seq of the channel's newest line, a message or a `Presence`; 0
+    /// while it has none. Presence lines never count as unread, so `last`
+    /// names the newest message alone.
+    #[wire(since = 5)]
+    pub tail: u64,
 }
 
 /// What an extension may see and do, as a bit set. A server keeps only the
@@ -679,8 +689,10 @@ impl Scopes {
     pub const CHAT_WRITE: Self = Self(1 << 3);
     /// It hears each chat message that invokes one of its commands.
     pub const CHAT_COMMANDS: Self = Self(1 << 4);
+    /// It hears who joins and leaves voice, and sees who is in it.
+    pub const PRESENCE_READ: Self = Self(1 << 5);
     /// Every scope this build knows.
-    pub const ALL: Self = Self(0b1_1111);
+    pub const ALL: Self = Self(0b11_1111);
 
     /// Without the bits this build does not know.
     pub fn known(self) -> Self {
@@ -692,10 +704,14 @@ impl Scopes {
     /// approval from it decides only these: no admin grants a scope they
     /// never saw.
     pub fn shown_at(rev: u16) -> Self {
-        match rev < COMMANDS_REV {
-            true => Self(Self::ALL.0 & !Self::CHAT_COMMANDS.0),
-            false => Self::ALL,
+        let mut shown = Self::ALL;
+        if rev < COMMANDS_REV {
+            shown = shown - Self::CHAT_COMMANDS;
         }
+        if rev < PRESENCE_REV {
+            shown = shown - Self::PRESENCE_READ;
+        }
+        shown
     }
 
     pub fn contains(self, other: Self) -> bool {
@@ -948,6 +964,36 @@ pub fn bound_commands(about: &mut String, commands: &mut Vec<Command>) {
     *commands = kept;
 }
 
+/// Where a user online is: their channel, and whether they are in its
+/// voice, as `VoiceState::off` is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Wire)]
+pub struct Spot {
+    pub channel: ChannelId,
+    pub voice: bool,
+}
+
+/// A member came online, went offline, joined or left voice, or changed
+/// channel, as the server saw it. It is a line of the history of each
+/// channel it touches: a change of channel is one in each, with a seq of
+/// its own. A link the server drops for a new login of the same member
+/// makes none: the login makes one only when it lands elsewhere. Never
+/// unread, never a mention, never a notification.
+#[derive(Clone, Debug, PartialEq, Eq, Wire)]
+pub struct Presence {
+    /// From the numbers of chat messages, so a channel's messages and
+    /// presence lines take one order.
+    pub seq: u64,
+    pub user: UserId,
+    /// The member's name and color then, for one no longer online.
+    pub name: String,
+    pub color: Color,
+    /// Milliseconds since the Unix epoch, by the server's clock.
+    pub at: u64,
+    /// `None` for offline. Never the same as `to`.
+    pub from: Option<Spot>,
+    pub to: Option<Spot>,
+}
+
 /// A chat message and the channel it is in.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct Posted {
@@ -972,15 +1018,18 @@ pub enum Open {
     /// and it fits `Purpose::Avatar`; the `Welcome` shows whether it
     /// did. A non-member needs a valid invite unless the server is
     /// open; an existing member only uses an admin invite. The session
-    /// starts in the first channel, out of voice when `off`, so a user
-    /// who left voice never shows in it, nor hears or sends it, as a
-    /// dropped link comes back.
+    /// starts in `channel`, or the first channel for `None` or one the
+    /// server lacks, out of voice when `off`: so a user who left voice
+    /// never shows in it, nor hears or sends it, and no one sees them pass
+    /// through the first channel, as a dropped link comes back.
     Session {
         name: String,
         avatar: Option<Hash>,
         invite: Option<Token>,
         #[wire(since = 3)]
         off: bool,
+        #[wire(since = 5)]
+        channel: Option<ChannelId>,
     },
     /// A link for blobs alone, which `BlobReq` and `BlobReply` carry, so
     /// that no upload holds back the session's messages. The server takes
@@ -1278,10 +1327,14 @@ pub enum ServerMsg {
     /// fails. It holds the `Say`'s `say_id`.
     NotSaid(SayId),
     /// The channel's last chat messages, oldest first, to a user who enters
-    /// it: after the `Welcome` or the user's own `Moved`.
+    /// it: after the `Welcome` or the user's own `Moved`. From revision 5,
+    /// with the presence lines among them: the newest lines, at most
+    /// `HISTORY` of each kind, with no line between them left out.
     History {
         channel: ChannelId,
         chats: Vec<Chat>,
+        #[wire(since = 5)]
+        events: Vec<Presence>,
     },
     Pong,
     /// The last message before the server closes the link.
@@ -1369,12 +1422,16 @@ pub enum ServerMsg {
     /// The answer to a `Page`, from the database: the last `PAGE` messages
     /// at most before `before`, oldest first. `start` says that they reach
     /// the channel's first message. It comes in its own time, between the
-    /// other messages, as the disk answers.
+    /// other messages, as the disk answers. From revision 5, with the
+    /// presence lines among them, as `History` holds them, and `start`
+    /// says they reach the channel's first line.
     Page {
         channel: ChannelId,
         before: u64,
         chats: Vec<Chat>,
         start: bool,
+        #[wire(since = 5)]
+        events: Vec<Presence>,
     },
     /// The users online that the `Welcome` before it cannot hold.
     Online(Vec<User>),
@@ -1431,6 +1488,13 @@ pub enum ServerMsg {
         availability: Availability,
         note: Option<String>,
     },
+    /// To everyone: a presence line of `channel`, once the server's
+    /// database keeps it.
+    #[wire(since = 5)]
+    Presence {
+        channel: ChannelId,
+        presence: Presence,
+    },
 }
 
 impl Chat {
@@ -1458,6 +1522,31 @@ fn trim_front_to_fit<T: Clone>(
         trimmed = true;
     }
     (items, trimmed)
+}
+
+/// `chats` and `events`, each oldest first, without their oldest lines of
+/// either kind until `build` of them fits one message at `rev`, so the
+/// lines left hold every line between them; and whether any went.
+fn trim_lines_to_fit(
+    rev: u16,
+    mut chats: Vec<Chat>,
+    mut events: Vec<Presence>,
+    build: impl Fn(Vec<Chat>, Vec<Presence>) -> ServerMsg,
+) -> (Vec<Chat>, Vec<Presence>, bool) {
+    let mut trimmed = false;
+    while !(chats.is_empty() && events.is_empty())
+        && !fits_at(&build(chats.clone(), events.clone()), rev)
+    {
+        let chat = chats.first().map(|c| c.seq);
+        let event = events.first().map(|e| e.seq);
+        if event.is_none_or(|e| chat.is_some_and(|c| c < e)) {
+            chats.remove(0);
+        } else {
+            events.remove(0);
+        }
+        trimmed = true;
+    }
+    (chats, events, trimmed)
 }
 
 impl ServerMsg {
@@ -1490,6 +1579,7 @@ impl ServerMsg {
                 return None;
             }
             ServerMsg::Availability { .. } if rev < 3 => return None,
+            ServerMsg::Presence { .. } if rev < PRESENCE_REV => return None,
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,
@@ -1514,14 +1604,23 @@ impl ServerMsg {
                 more: *more,
             }),
             ServerMsg::Chat { chat, .. } if !chat.readable_at(rev) => return None,
-            ServerMsg::History { channel, chats } if !all(chats) || !fits_at(self, rev) => {
-                let (chats, _) = trim_front_to_fit(rev, keep(chats), 0, |c| ServerMsg::History {
-                    channel: *channel,
-                    chats: c,
-                });
+            ServerMsg::History {
+                channel,
+                chats,
+                events,
+            } if !all(chats) || !fits_at(self, rev) => {
+                let (chats, events, _) =
+                    trim_lines_to_fit(rev, keep(chats), events.clone(), |chats, events| {
+                        ServerMsg::History {
+                            channel: *channel,
+                            chats,
+                            events,
+                        }
+                    });
                 Cow::Owned(ServerMsg::History {
                     channel: *channel,
                     chats,
+                    events,
                 })
             }
             ServerMsg::Page {
@@ -1529,19 +1628,24 @@ impl ServerMsg {
                 before,
                 chats,
                 start,
+                events,
             } if !all(chats) || !fits_at(self, rev) => {
-                let (chats, truncated) =
-                    trim_front_to_fit(rev, keep(chats), 0, |c| ServerMsg::Page {
-                        channel: *channel,
-                        before: *before,
-                        chats: c,
-                        start: *start,
+                let (chats, events, truncated) =
+                    trim_lines_to_fit(rev, keep(chats), events.clone(), |chats, events| {
+                        ServerMsg::Page {
+                            channel: *channel,
+                            before: *before,
+                            chats,
+                            start: *start,
+                            events,
+                        }
                     });
                 Cow::Owned(ServerMsg::Page {
                     channel: *channel,
                     before: *before,
                     chats,
                     start: *start && !truncated,
+                    events,
                 })
             }
             ServerMsg::Unread { channels, mentions }
@@ -2057,6 +2161,22 @@ mod tests {
         }
     }
 
+    fn worst_presence(seq: u64) -> Presence {
+        let spot = Some(Spot {
+            channel: ChannelId(u32::MAX),
+            voice: true,
+        });
+        Presence {
+            seq,
+            user: UserId([0xff; 32]),
+            name: "\u{10ffff}".repeat(MAX_NAME_CHARS),
+            color: Color::new(Color::COUNT - 1).unwrap(),
+            at: u64::MAX,
+            from: spot,
+            to: spot,
+        }
+    }
+
     #[test]
     fn a_full_history_and_a_full_page_fit_one_message() {
         assert!(fits(&ServerMsg::Chat {
@@ -2078,17 +2198,30 @@ mod tests {
             channel: ChannelId(u32::MAX),
             last: u64::MAX,
             read: u64::MAX,
+            tail: u64::MAX,
         };
         assert!(fits(&ServerMsg::History {
             channel: ChannelId(u32::MAX),
             chats: vec![old_chat.clone(); HISTORY],
+            events: Vec::new(),
         }));
         assert!(fits(&ServerMsg::Page {
             channel: ChannelId(u32::MAX),
             before: u64::MAX,
             chats: vec![old_chat.clone(); PAGE],
             start: true,
+            events: Vec::new(),
         }));
+        assert!(fits(&ServerMsg::History {
+            channel: ChannelId(u32::MAX),
+            chats: Vec::new(),
+            events: vec![worst_presence(1); HISTORY],
+        }));
+        let news = ServerMsg::Presence {
+            channel: ChannelId(u32::MAX),
+            presence: worst_presence(1),
+        };
+        assert!(fits_at(&news, PRESENCE_REV));
         assert!(fits(&ServerMsg::Unread {
             channels: vec![read; MAX_KEPT_CHANNELS],
             mentions: vec![
@@ -2106,6 +2239,7 @@ mod tests {
         let history = ServerMsg::History {
             channel: ChannelId(u32::MAX),
             chats: long_chats.clone(),
+            events: Vec::new(),
         };
         let packed = history.readable_at(WIRE_REV).unwrap().into_owned();
         assert!(wire::to_vec(&packed, WIRE_REV).unwrap().len() <= crate::link::MAX_MESSAGE);
@@ -2124,6 +2258,7 @@ mod tests {
             before: u64::MAX,
             chats: long_chats.clone(),
             start: true,
+            events: Vec::new(),
         };
         let packed = page.readable_at(WIRE_REV).unwrap().into_owned();
         assert!(wire::to_vec(&packed, WIRE_REV).unwrap().len() <= crate::link::MAX_MESSAGE);
@@ -2152,6 +2287,43 @@ mod tests {
         assert!(!mentions.is_empty() && mentions.len() < UNREAD_MENTIONS);
     }
 
+    /// A history too long for one message loses its oldest lines, of
+    /// either kind, so what stays holds every line between its first and
+    /// the newest; a peer before revision 5 hears of no presence line.
+    #[test]
+    fn a_long_history_keeps_its_newest_lines_whole() {
+        // Odd seqs are messages, even ones presence lines.
+        let chats: Vec<_> = (0..HISTORY as u64)
+            .map(|i| worst_chat(2 * i + 1, MAX_CHAT_CHARS, crate::blob::MAX_FILE))
+            .collect();
+        let events: Vec<_> = (0..HISTORY as u64)
+            .map(|i| worst_presence(2 * i + 2))
+            .collect();
+        let history = ServerMsg::History {
+            channel: ChannelId(1),
+            chats,
+            events,
+        };
+        let packed = history.readable_at(WIRE_REV).unwrap().into_owned();
+        assert!(fits(&packed));
+        let ServerMsg::History { chats, events, .. } = packed else {
+            panic!("not History");
+        };
+        let mut seqs: Vec<u64> = chats.iter().map(|c| c.seq).collect();
+        seqs.extend(events.iter().map(|e| e.seq));
+        seqs.sort();
+        let newest = 2 * HISTORY as u64;
+        assert!(seqs.len() < 2 * HISTORY, "some went");
+        assert_eq!(seqs, (newest + 1 - seqs.len() as u64..=newest).collect::<Vec<_>>());
+
+        let news = ServerMsg::Presence {
+            channel: ChannelId(1),
+            presence: worst_presence(1),
+        };
+        assert!(news.readable_at(PRESENCE_REV - 1).is_none());
+        assert!(news.readable_at(PRESENCE_REV).is_some());
+    }
+
     /// From revision 2 a login hears of every mention up to
     /// `KEPT_MENTIONS`, in order, in messages that each fit and name every
     /// channel; an older peer hears of the newest `UNREAD_MENTIONS` in one.
@@ -2161,6 +2333,7 @@ mod tests {
             channel: ChannelId(u32::MAX),
             last: u64::MAX,
             read: u64::MAX,
+            tail: u64::MAX,
         };
         let channels = vec![read; MAX_KEPT_CHANNELS];
         let posted = |seq, chars| Posted {
@@ -2575,13 +2748,17 @@ mod tests {
         let at_4: Wants = wire::from_slice(&wire::to_vec(&wants, 4).unwrap(), 4).unwrap();
         assert_eq!(at_4, wants);
         // A server of revision 3 keeps only the scopes it knows.
-        assert_eq!(Scopes::ALL - Scopes::CHAT_COMMANDS, Scopes(0b1111));
+        let at_3 = Scopes::ALL - Scopes::CHAT_COMMANDS - Scopes::PRESENCE_READ;
+        assert_eq!(at_3, Scopes(0b1111));
+        assert_eq!(Scopes::shown_at(3), at_3);
+        assert_eq!(Scopes::shown_at(4), Scopes::ALL - Scopes::PRESENCE_READ);
+        assert_eq!(Scopes::shown_at(PRESENCE_REV), Scopes::ALL);
     }
 
     #[test]
     fn scopes_keep_only_the_bits_this_build_knows() {
         let chat = Scopes::CHAT_MENTIONS | Scopes::CHAT_READ | Scopes::CHAT_WRITE;
-        let all = Scopes::PRESENCE | chat | Scopes::CHAT_COMMANDS;
+        let all = Scopes::PRESENCE | chat | Scopes::CHAT_COMMANDS | Scopes::PRESENCE_READ;
         assert_eq!(all, Scopes::ALL);
         assert_eq!(Scopes(u32::MAX).known(), Scopes::ALL);
         assert!(Scopes::ALL.contains(Scopes::CHAT_READ));
