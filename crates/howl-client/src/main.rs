@@ -1019,6 +1019,7 @@ mod tests {
         Room {
             version: howl_client::VERSION,
             extensions: true,
+            presence_lines: true,
             me: UserId([9; 32]),
             link: Default::default(),
             online_ms: None,

@@ -126,6 +126,7 @@ pub fn room(members: Vec<Member>) -> Room {
     Room {
         version: howl_client::VERSION,
         extensions: true,
+        presence_lines: true,
         me: ME,
         link: Default::default(),
         online_ms: None,
