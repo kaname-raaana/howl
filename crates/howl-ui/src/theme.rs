@@ -401,6 +401,41 @@ mod tests {
         }
     }
 
+    /// Over Mica the desktop card sits above the material in dark, as
+    /// WinUI's content layer does, and a selection a step above the card;
+    /// text reads on both. Light and 暖纸 keep the card's usual colors.
+    #[test]
+    fn the_card_over_mica_sits_above_it() {
+        let lightness = |c: Rgba| contrast(c, rgba(0x000000ff));
+        let above = |top: Rgba, under: Rgba| {
+            lightness(top) > lightness(under) && contrast(top, under) >= 1.1
+        };
+        let p = Theme::Dark.palette();
+        let card = p.surface_window_mica;
+        assert!(above(card, p.surface_mica), "card on the Mica fallback");
+        assert!(above(p.fill_selected_mica, card), "a selection on the card");
+        for (name, ink) in [
+            ("primary", p.text_primary),
+            ("body", p.text_body),
+            ("secondary", p.text_secondary),
+            ("tertiary", p.text_tertiary),
+            ("accent", p.accent_text),
+            ("action", p.action),
+        ] {
+            let ratio = contrast(ink, card);
+            assert!(ratio >= 4.5, "{name} on the card: {ratio:.2}:1");
+        }
+        for (name, ink) in [("primary", p.text_primary), ("accent", p.accent_text)] {
+            let ratio = contrast(ink, p.fill_selected_mica);
+            assert!(ratio >= 4.5, "{name} on a selection: {ratio:.2}:1");
+        }
+        for theme in [Theme::Light, Theme::Warm] {
+            let p = theme.palette();
+            assert_eq!(p.surface_window_mica, p.surface_window, "{theme:?}");
+            assert_eq!(p.fill_selected_mica, p.fill_selected, "{theme:?}");
+        }
+    }
+
     /// On its ground an avatar's circle stands apart, and a name chip
     /// over the ground stays legible.
     #[test]

@@ -10,7 +10,7 @@ use howl_ui::theme::{self, colors};
 use nsh_core::prelude::*;
 
 use crate::controls::Field;
-use crate::parts::{Typeset, fluent, icon};
+use crate::parts::{Typeset, card_selected, fluent, icon};
 use crate::state::State;
 use crate::volume::ask;
 use howl_ui::motion::Feedback;
@@ -104,7 +104,7 @@ fn add_form(state: State) -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .rounded(px(theme::RADIUS_CARD))
-                        .bg(move || colors().fill_selected)
+                        .bg(card_selected)
                         .border(px(theme::SPACE_HAIRLINE))
                         .border_color(move || colors().line)
                         .child(icon("server", theme::ICON_EMPTY, move || {

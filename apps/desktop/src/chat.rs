@@ -23,7 +23,9 @@ use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 use nsh_core::{LiveRegion, PasteEvent};
 
-use crate::parts::{Typeset, avatar, bot_badge, face, icon, name_line, tip};
+use crate::parts::{
+    Typeset, avatar, bot_badge, card_avatar, card_fill, face, icon, name_line, tip,
+};
 use crate::state::State;
 
 /// The panel while it is open and there is a room; the stage takes its
@@ -66,7 +68,7 @@ pub fn panel(state: State) -> impl IntoElement {
                     })
                     .border_l(px(theme::SPACE_HAIRLINE))
                     .border_color(move || colors().line)
-                    .bg(|| colors().surface_panel)
+                    .bg(card_fill)
                     .role(AccessibilityRole::Group)
                     .label(strings::CHAT)
                     .test_id("chat-panel")
@@ -331,8 +333,9 @@ fn said(state: State, row: impl Fn() -> (Head, Message) + Copy + 'static) -> imp
                 }))
                 .child(
                     when(author, move || {
-                        let face =
-                            move || view().child(avatar(author_face, theme::AVATAR_CHAT, || false));
+                        let face = move || {
+                            view().child(card_avatar(author_face, theme::AVATAR_CHAT, || false))
+                        };
                         opens_card(state, get, face, true)
                     })
                     .otherwise(move || {

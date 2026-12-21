@@ -84,6 +84,26 @@ pub fn base_ring() -> Rgba {
     }
 }
 
+/// The main window card's fill, and of what inside it matches the card.
+/// Over Mica it sits above the material, as WinUI's content layer does:
+/// dark Mica is lighter than the card's usual fill.
+pub fn card_fill() -> Rgba {
+    if mica() {
+        colors().surface_window_mica
+    } else {
+        colors().surface_window
+    }
+}
+
+/// A selected row's or key's fill on the card: a step above `card_fill`.
+pub fn card_selected() -> Rgba {
+    if mica() {
+        colors().fill_selected_mica
+    } else {
+        colors().fill_selected
+    }
+}
+
 /// A tooltip: NSH shows the element given as it is, with no bubble, so
 /// every hint takes this one. A solid popover layer with its stroke and
 /// shadow on every platform, as AppKit's and WinUI's tooltips are; glass
@@ -333,6 +353,15 @@ pub fn avatar(
     speaking: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     sized_avatar(face, move || size, speaking, || colors().surface_window)
+}
+
+/// As `avatar`, on the main window's card.
+pub fn card_avatar(
+    face: impl Fn() -> Face + Clone + 'static,
+    size: f32,
+    speaking: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    sized_avatar(face, move || size, speaking, card_fill)
 }
 
 /// As `avatar`, `size` across, on `ground`, the color under it, which

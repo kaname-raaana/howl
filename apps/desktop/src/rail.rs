@@ -14,7 +14,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::parts::{Typeset, base, base_ring, dot, fluent, icon, icon_picture, tip};
+use crate::parts::{Typeset, base, base_ring, dot, fluent, icon, icon_picture, mica, tip};
 use crate::state::State;
 use crate::volume;
 
@@ -82,6 +82,10 @@ fn add_key(state: State, adding: impl Fn() -> bool + Copy + 'static) -> impl Int
                 colors().fill_selected
             }
         })
+        // Over Mica the fill alone nearly vanishes: a hairline outlines it,
+        // as WinUI's controls on Mica take a stroke.
+        .border(move || px(if mica() { theme::SPACE_HAIRLINE } else { 0.0 }))
+        .border_color(move || colors().line)
         .key_feedback()
         .hover(move |s| s.bg(colors().fill_key))
         .role(AccessibilityRole::Button)

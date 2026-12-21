@@ -25,8 +25,8 @@ use crate::controls::{Button, button};
 use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
-    Typeset, admin_badge, avatar, bot_badge, face_of, icon, icon_picture, live_badge, mark_slot,
-    name_line, tip, unread_dot, you_tag,
+    Typeset, admin_badge, bot_badge, card_avatar, card_selected, face_of, icon, icon_picture,
+    live_badge, mark_slot, name_line, tip, unread_dot, you_tag,
 };
 use crate::rail;
 use crate::state::State;
@@ -107,7 +107,7 @@ pub fn column(state: State) -> impl IntoElement {
                                 .left(px(theme::SPACE_4))
                                 .right(px(theme::SPACE_4))
                                 .rounded(px(look::radius_row()))
-                                .bg(|| colors().fill_selected)
+                                .bg(card_selected)
                                 .test_id("channel-highlight"),
                         )
                         .child(each(
@@ -647,7 +647,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .rounded(px(look::radius_row()))
                 .bg(move || {
                     if open() {
-                        colors().fill_selected
+                        card_selected()
                     } else {
                         colors().clear
                     }
@@ -703,7 +703,7 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                     m if m.bot => state.open_member(&m, OverlayAnchor::Point(e.page_position)),
                     m => crate::volume::context_menu(state, &m, e.page_position),
                 })
-                .child(avatar(
+                .child(card_avatar(
                     move || face_of(&m.get()),
                     theme::AVATAR_MEMBER,
                     speaking,

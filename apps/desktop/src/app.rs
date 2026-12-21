@@ -18,7 +18,7 @@ use nsh_core::element::desktop::{OpenChange, on_app_quit, on_reopen, set_quit_mo
 use nsh_core::prelude::*;
 
 use crate::layer::{Layer, on};
-use crate::parts::{Typeset, base, fluent, mica};
+use crate::parts::{Typeset, base, card_fill, fluent, mica};
 use crate::state::State;
 use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 
@@ -310,7 +310,7 @@ fn card(state: State) -> View {
         .min_w(px(0.0))
         .flex_row()
         .overflow_hidden()
-        .bg(move || colors().surface_window)
+        .bg(card_fill)
         .test_id("card")
         .map(move |v| howl_ui::motion::change(v, move || state.live.server().map(|s| s.key)))
         .child(column::column(state))
