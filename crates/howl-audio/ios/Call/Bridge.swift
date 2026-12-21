@@ -36,15 +36,13 @@ private func run(_ stream: AsyncStream<Command>) async {
         switch command {
         case .show(let state):
             wanted = state
-            // One the user dismissed stays so until the call ends; one the
-            // system ended, at its time limit, starts again.
-            if let activity = current, activity.activityState != .ended {
+            if let activity = current, !gone(activity) {
                 await activity.update(ActivityContent(state: state, staleDate: nil))
             } else {
                 current = start(state)
             }
         case .front:
-            if let state = wanted, current == nil || current?.activityState == .ended {
+            if let state = wanted, current.map(gone) ?? true {
                 current = start(state)
             }
         case .end:
@@ -53,6 +51,13 @@ private func run(_ stream: AsyncStream<Command>) async {
             current = nil
         }
     }
+}
+
+/// An activity the system ended, at its time limit, or the user
+/// dismissed. Only `.show` or `.front` requests a new one in its place,
+/// while the call goes on.
+private func gone(_ activity: Activity<HowlCallAttributes>) -> Bool {
+    activity.activityState == .ended || activity.activityState == .dismissed
 }
 
 /// `nil` while Live Activities are off or the app is in the background.
