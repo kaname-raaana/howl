@@ -10,9 +10,12 @@
 //! replaces and which goes once the user sees that conversation; a press
 //! opens it, once its server is online. The system's permission is asked
 //! when the user turns 消息通知 on and before the first notification
-//! shows, never at launch. A request the system could not put to the
-//! user, as Android's in the back, is asked again as the app comes to the
-//! front, and its notes wait until then.
+//! shows, never for the launch alone. On Android a call asks too, until
+//! the user answered, once its room shows this user in voice, also a
+//! call the launch brings back: Android 13 shows a call's notification,
+//! with its keys, only with that permission. A request the system could
+//! not put to the user, as Android's in the back, is asked again as the
+//! app comes to the front, and its notes wait until then.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +26,7 @@ use howl_client::{
 };
 use nsh_core::notifications::Notification;
 pub use nsh_core::notifications::NotificationPermission as Permission;
-use nsh_core::platform::Lifecycle;
+use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::prelude::*;
 
 use crate::drafts::Place;
@@ -237,9 +240,10 @@ struct Shown {
     shown: HashSet<String>,
     /// A request for the system's permission is out.
     asking: bool,
-    /// The system could not ask the user, so it asks as the app next
-    /// comes to the front.
-    ask_in_front: bool,
+    /// The system's answer to the last request. `Default`: the system
+    /// could not ask the user, so it asks as the app next comes to the
+    /// front.
+    answer: Signal<Option<Permission>>,
 }
 
 impl Shown {
@@ -267,7 +271,7 @@ impl Notes {
             waiting: Vec::new(),
             shown: HashSet::new(),
             asking: false,
-            ask_in_front: false,
+            answer: signal(None),
         })));
         let this = notes.clone();
         effect(move || {
@@ -275,7 +279,41 @@ impl Notes {
             let looking = looking();
             untracked(|| this.look(front, looking));
         });
+        if os() == Os::Android {
+            // The room, not the call alone: at launch the call holds the
+            // server the core reconnects until its room comes, also when
+            // this user left its voice.
+            let calling = computed(move || {
+                settings.with(|st| {
+                    servers.with(|all| {
+                        scene::call(all, st.as_ref())
+                            .and_then(|s| s.room.as_ref())
+                            .is_some_and(scene::in_voice)
+                    })
+                })
+            });
+            let this = notes.clone();
+            effect(move || {
+                if calling.get() {
+                    untracked(|| this.call_began());
+                }
+            });
+        }
         notes
+    }
+
+    /// The system's answer to the last request; none before the first.
+    pub(crate) fn answer(&self) -> Signal<Option<Permission>> {
+        self.0.borrow().answer
+    }
+
+    /// Asks for the permission the call's notification needs, unless the
+    /// user answered already: the system would not ask again.
+    fn call_began(&self) {
+        let answer = self.0.borrow().answer.get_untracked();
+        if matches!(answer, None | Some(Permission::Default)) {
+            self.ask();
+        }
     }
 
     /// Takes in the core's `blocks` before they land: their new messages
@@ -316,12 +354,22 @@ impl Notes {
                 close_notification(id);
             }
         }
-        let ask = if s.ask_in_front {
+        let ask = if s.answer.get_untracked() == Some(Permission::Default) {
             came
         } else {
             !s.waiting.is_empty()
         };
-        if !ask || s.asking {
+        drop(s);
+        if ask {
+            self.ask();
+        }
+    }
+
+    /// Asks the system to let the app show notifications, unless a
+    /// request is out already, whose answer serves this one too.
+    fn ask(&self) {
+        let mut s = self.0.borrow_mut();
+        if s.asking {
             return;
         }
         s.asking = true;
@@ -339,7 +387,7 @@ impl Notes {
     fn answered(&self, answer: Permission) {
         let mut s = self.0.borrow_mut();
         s.asking = false;
-        s.ask_in_front = answer == Permission::Default;
+        let last = s.answer;
         match answer {
             Permission::Granted => {
                 for note in std::mem::take(&mut s.waiting) {
@@ -354,6 +402,8 @@ impl Notes {
             Permission::Denied | Permission::Unavailable => s.waiting.clear(),
         }
         drop(s);
+        // Out of the borrow: the effects that follow it run now.
+        last.set(Some(answer));
         // Notes that came while it asked.
         self.settle(false);
     }
