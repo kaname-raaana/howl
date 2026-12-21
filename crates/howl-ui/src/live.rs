@@ -1089,17 +1089,24 @@ impl Live {
         }
     }
 
-    /// What the phone's call notification shows: the call's channel, and
-    /// in a call the mic key and the leave key as the call bar has them.
-    /// A failing device gives no mic key, as only the app says why.
+    /// What the phone's call notification shows, all of one call: this
+    /// user's channel while the call's room shows, and the mic key and the
+    /// leave key as the call bar has them. Out of a call it shows none of
+    /// them, also while another server keeps this user in its voice: the
+    /// keys act on the call only. A failing device gives no mic key, as
+    /// only the app says why.
     pub(crate) fn call_notice(&self) -> CallShown {
         let call = self.call().map(|s| self.shown(s));
         let mic = match self.mic() {
             MicButton::Toggle { muted } => Some(muted),
             MicButton::Error(_) => None,
         };
+        let channel = (call.as_ref())
+            .filter(|s| Phase::of(Some(s)).shows_room())
+            .and_then(|s| scene::my_channel(s.room.as_ref()?))
+            .unwrap_or_default();
         CallShown {
-            channel: self.call_channel(),
+            channel: channel.to_owned(),
             mic: mic.filter(|_| call.is_some()),
             leave: call.map(|s| Leave::of(&s)),
         }
@@ -1127,19 +1134,6 @@ impl Live {
                 self.leave_call();
             }
         }
-    }
-
-    /// This user's channel in the active server's call while its room
-    /// shows, else `""`: what the phone's call notification names.
-    fn call_channel(&self) -> String {
-        let active = (self.settings).with(|s| s.as_ref().and_then(|s| s.active));
-        self.servers.with(|all| {
-            (all.iter())
-                .find(|s| Some(s.key) == active && Phase::of(Some(s)).shows_room())
-                .and_then(|s| scene::my_channel(s.room.as_ref()?))
-                .unwrap_or_default()
-                .to_owned()
-        })
     }
 
     pub(crate) fn heard(&self) -> Heard {
@@ -2289,20 +2283,22 @@ mod tests {
         });
     }
 
-    /// The call notification names this user's channel on the
-    /// microphone's server while its room shows, else nothing.
+    /// The call notification names this user's channel in the call while
+    /// its room shows, else nothing. Voice on another server names nothing
+    /// and gives no keys, as they act on the call only.
     #[test]
-    fn the_notification_names_this_users_channel_in_the_active_call() {
+    fn the_notification_names_this_users_channel_in_the_call() {
         with_live(|live, _app| {
-            let channel = |active, server| {
+            let notice = |active, servers| {
                 let settings = Settings {
                     active,
                     ..fixture::settings()
                 };
                 live.settings.set(Some(settings));
-                live.servers.set(vec![server]);
-                live.call_channel()
+                live.servers.set(servers);
+                untracked(|| live.call_notice())
             };
+            let channel = |active, server| notice(active, vec![server]).channel;
             let a_in = |status, channel| {
                 fixture::server(A, status, Some(fixture::room(vec![member(1, channel)])))
             };
@@ -2316,6 +2312,22 @@ mod tests {
             assert_eq!(channel(Some(A), a_in(Status::Online, 2)), "游戏");
             assert_eq!(channel(Some(A), a_in(dropped, 2)), "游戏", "the room shows");
             assert_eq!(channel(Some(A), online(B)), "", "left");
+
+            let b_in = fixture::server(B, Status::Online, Some(fixture::room(vec![member(1, 2)])));
+            let both = notice(Some(A), vec![a_in(Status::Online, 1), b_in.clone()]);
+            assert_eq!(both.channel, "大厅", "the call's, not the other voice's");
+            let mut a_left = a_in(Status::Online, 1);
+            a_left.room.as_mut().unwrap().members[0].in_voice = false;
+            let left = CallShown {
+                channel: String::new(),
+                mic: None,
+                leave: None,
+            };
+            assert_eq!(
+                notice(Some(A), vec![a_left, b_in]),
+                left,
+                "left the call's voice"
+            );
         });
     }
 }
