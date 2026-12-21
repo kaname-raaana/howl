@@ -74,6 +74,16 @@ pub fn base() -> Rgba {
     }
 }
 
+/// A ring that parts a mark from what it overlaps, as if cut out of the
+/// base. Mica has no one color: its solid fallback stays close to it.
+pub fn base_ring() -> Rgba {
+    if mica() {
+        colors().surface_mica
+    } else {
+        colors().surface_rail
+    }
+}
+
 /// A tooltip: NSH shows the element given as it is, with no bubble, so
 /// every hint takes this one. A solid popover layer with its stroke and
 /// shadow on every platform, as AppKit's and WinUI's tooltips are; glass

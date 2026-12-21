@@ -14,7 +14,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::parts::{Typeset, base, dot, fluent, icon, icon_picture, tip};
+use crate::parts::{Typeset, base, base_ring, dot, fluent, icon, icon_picture, tip};
 use crate::state::State;
 use crate::volume;
 
@@ -211,10 +211,7 @@ fn server_tile(
                 .child(when(call_here, voice_badge))
                 .child(when(
                     move || scene::needs_user(&state.live.shown(s.get())),
-                    || {
-                        dot(move || colors().warning, move || colors().surface_rail)
-                            .test_id("needs-user")
-                    },
+                    || dot(move || colors().warning, base_ring).test_id("needs-user"),
                 )),
         )
 }
@@ -228,7 +225,7 @@ fn voice_badge() -> impl IntoElement {
         .bottom(px(-theme::RAIL_BADGE_OFFSET))
         .p(px(theme::RAIL_BADGE_RING))
         .rounded_full()
-        .bg(move || colors().surface_rail)
+        .bg(base_ring)
         .map(|v| motion::enter(v, 0.0, 0.7))
         .test_id("in-call")
         .accessibility_elements_hidden(true)

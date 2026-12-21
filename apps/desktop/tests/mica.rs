@@ -1,6 +1,7 @@
 //! Mica on Windows 11 22H2 and later: where the entry declares that the
 //! system draws it, the main window asks for it and its base layer is
 //! clear, so the material shows behind the rail; the card stays solid.
+//! A ring cut out of the base takes Mica's solid fallback.
 //! Under 暖纸, and where the system draws none, the window asks for no
 //! backdrop and the base keeps its color. The declaration holds for the
 //! whole process, so this binary holds this one test.
@@ -60,6 +61,7 @@ fn solid_base(app: &Headless, p: &Palette) -> bool {
     backdrop(app) == Some(Backdrop::None)
         && fill(app, "rail") == Some(packed(p.surface_rail))
         && fill(app, "card") == Some(packed(p.surface_window))
+        && fill(app, "dock-avatar") == Some(packed(p.surface_rail))
 }
 
 #[test]
@@ -78,6 +80,8 @@ fn the_base_shows_mica_where_the_system_draws_it_but_under_warm_paper() {
     let mut app = windows_app(&dirs.path().join("after"));
     until(&mut app, "Mica", |a| backdrop(a) == Some(Backdrop::Window));
     assert!(clear(&app, "rail"));
+    // The avatar's ring stays close to the material it is cut out of.
+    assert_eq!(fill(&app, "dock-avatar"), Some(packed(light.surface_mica)));
     assert_eq!(fill(&app, "card"), Some(packed(light.surface_window)));
 
     app.press("id:settings").unwrap();
