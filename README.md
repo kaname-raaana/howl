@@ -94,6 +94,12 @@ cargo run -p howl-desktop
 # Choose one or more targets from mac, windows, android, ios and server.
 # Check scripts/package.sh for requirements. Each run clears target/dist.
 scripts/package.sh ios
+
+# Build the phone app for the iOS simulator with the widget extension of
+# the call's Live Activity, and install it in the booted simulator.
+crates/howl-audio/ios/build-widgets.sh sim
+(cd apps/mobile && nsh package --target ios-simulator -o ../../target/sim)
+xcrun simctl install booted target/sim/Howl.app
 ```
 
 ## License

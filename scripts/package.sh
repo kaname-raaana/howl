@@ -21,7 +21,8 @@
 #   android  Howl-<v>.apk: arm64-v8a, signed with the release key
 #            ~/.howl-release/howl-release.p12. Its password comes from the
 #            login keychain and shows on no command line and in no trace.
-#   ios      Howl-<v>.ipa: unsigned, for SideStore, which signs it.
+#   ios      Howl-<v>.ipa: unsigned, for SideStore, which signs it. It
+#            holds the widget extension of the call's Live Activity.
 #   server   howl-server-<v>-linux-x86_64.tar.gz and
 #            howl-server-<v>-linux-aarch64.tar.gz: glibc 2.28 or later,
 #            cross-built with cargo-zigbuild and zig.
@@ -307,7 +308,9 @@ check_tools() {
                 rust_targets+=(aarch64-linux-android)
                 ;;
             ios)
-                need+=(nsh zip plutil otool)
+                # xcrun's swiftc builds howl-audio's Live Activity library,
+                # and xcodebuild its widget extension.
+                need+=(nsh zip plutil otool xcrun xcodebuild)
                 rust_targets+=(aarch64-apple-ios)
                 ;;
             server)
@@ -582,6 +585,9 @@ check_weak_framework() {
 package_ios() {
     local out=$work/ios
     rm -rf "$out"
+    # nsh.json's ios.extensions embeds it, and an extension's id must
+    # start with the app's.
+    "$root/crates/howl-audio/ios/build-widgets.sh" device "$ios_id"
     RUSTFLAGS="$(ios_rustflags)" nsh_package --target ios --id "$ios_id" -o "$out"
     local app=$out/Payload/Howl.app
     mkdir "$out/Payload"
@@ -591,6 +597,13 @@ package_ios() {
         [ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" != "$build" ] ||
         [ "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Info.plist")" != "$scheme" ]; then
         echo "Howl.app is not $ios_id build $build, or it does not claim $scheme: links" >&2
+        return 1
+    fi
+    local widgets=$app/PlugIns/HowlWidgets.appex/Info.plist
+    if [ "$(plutil -extract CFBundleIdentifier raw "$widgets")" != "$ios_id.widgets" ] ||
+        [ "$(plutil -extract CFBundleVersion raw "$widgets")" != "$build" ] ||
+        [ "$(plutil -extract DTPlatformName raw "$widgets")" != iphoneos ]; then
+        echo "HowlWidgets.appex is not $ios_id.widgets build $build for iphoneos" >&2
         return 1
     fi
     check_weak_framework "$app/Howl" ScreenCaptureKit
