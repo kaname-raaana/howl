@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use howl_client::harness::{Extension, Wants};
 use howl_client::{
-    Action, AudioDevice, AudioError, AudioEvent, Choice, Client, Cue, DeviceName, Media, ShareKind,
-    host_of,
+    Action, AudioDevice, AudioError, AudioEvent, CallControl, Choice, Client, Cue, DeviceName,
+    Media, ShareKind, host_of,
 };
 use howl_mobile::{App, Config, configure};
 use howl_ui::invite::Invite;
@@ -3129,6 +3129,42 @@ fn a_server_s_own_avatar_shows_there_until_removed() {
         until(&mut app, "the server's avatar set", |a| faces(a) == 1);
         choose(&mut app, "id:server-avatar", "remove");
         until(&mut app, "the server's avatar removed", |a| faces(a) == 0);
+    });
+}
+
+/// The call notification's keys act as the call bar's, through the app:
+/// a second 闭麦 changes nothing, 离开 leaves the voice as 离开语音 does,
+/// and 取消闭麦 unmutes. The presses stand in for the system's.
+#[test]
+fn the_call_notification_keys_act_as_the_call_bar() {
+    both_room(|os, mut app, _link, _dir| {
+        open_my_channel(&mut app);
+        assert_eq!(pressed(&app, "闭麦"), Some(Checked::False), "{os:?}");
+        let cards = |a: &Headless| a.count("id:page-channel >> id:card");
+        let in_voice = cards(&app);
+        howl_client::press_call_control(CallControl::SetMuted(true));
+        until(&mut app, "the mic off", |a| {
+            pressed(a, "取消闭麦") == Some(Checked::True)
+        });
+        // The app takes the presses in order, so the leave comes after
+        // the second mute, and the next call shows what that left.
+        howl_client::press_call_control(CallControl::SetMuted(true));
+        howl_client::press_call_control(CallControl::Leave);
+        until(&mut app, "out of voice, connected", |a| {
+            a.count("id:call") == 0
+                && a.count("id:join-voice") == 1
+                && a.count("id:page-channel") == 1
+                && cards(a) == in_voice - 1
+        });
+        app.tap("id:join-voice");
+        until(&mut app, "back in voice, still muted", |a| {
+            pressed(a, "取消闭麦") == Some(Checked::True)
+                && named(a, "林舟（你），已闭麦").is_some()
+        });
+        howl_client::press_call_control(CallControl::SetMuted(false));
+        until(&mut app, "the mic on", |a| {
+            pressed(a, "闭麦") == Some(Checked::False)
+        });
     });
 }
 

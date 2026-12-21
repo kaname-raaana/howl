@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use howl_client::{CallNotice, NewerStore, ShareNotice};
+use howl_client::{CallControl, CallNotice, MicNotice, NewerStore, ShareNotice};
 use nsh_core::element::set_clipboard_text;
 use nsh_core::file_dialog::SaveDialog;
 use nsh_core::platform::{Lifecycle, NetworkKind};
@@ -36,7 +36,9 @@ use crate::images::{self, Chosen, Target};
 use crate::inbox::{self, Inbox, NoteTarget};
 use crate::language::Word;
 use crate::notify::{self, Looking, Notes, Open};
-use crate::scene::{self, Answer, Confirm, Mark, PersonAction, Phase, VoiceSettings};
+use crate::scene::{
+    self, Answer, Confirm, Leave, Mark, MicButton, PersonAction, Phase, VoiceSettings,
+};
 use crate::share::{self, Asked, PhoneShare, ShareButton, Watch};
 use crate::task::{outlive, owned};
 use crate::theme;
@@ -392,6 +394,32 @@ impl Default for Live {
     }
 }
 
+/// What the phone's call notification shows of the call, apart from its
+/// words: `Live::call_notice`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallShown {
+    channel: String,
+    /// Whether the microphone is muted; `None` for no mic key.
+    mic: Option<bool>,
+    leave: Option<Leave>,
+}
+
+impl CallShown {
+    /// The notification in the language shown.
+    fn words(&self) -> CallNotice<'_> {
+        CallNotice {
+            title: strings::CALL_TITLE.get(),
+            category: strings::CALL_CATEGORY.get(),
+            channel: &self.channel,
+            mic: self.mic.map(|muted| MicNotice {
+                muted,
+                label: MicButton::Toggle { muted }.label().get(),
+            }),
+            leave: self.leave.map(|l| l.label().get()),
+        }
+    }
+}
+
 /// How the device reaches the network, as the platform tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reach {
@@ -477,15 +505,10 @@ pub fn start(
     });
     // The words go before the first block, and again in each language the
     // user picks: the notification can show as soon as a server is online,
-    // before the room names a channel.
-    let channel = computed(move || live.call_channel());
-    effect(move || {
-        howl_client::set_call_notice(CallNotice {
-            title: strings::CALL_TITLE.get(),
-            category: strings::CALL_CATEGORY.get(),
-            channel: &channel.get(),
-        });
-    });
+    // before the room names a channel. Only a change goes to the system,
+    // which drops a notification's updates beyond a few a second.
+    let notice = computed(move || live.call_notice());
+    effect(move || notice.with(|n| howl_client::set_call_notice(n.words())));
     effect(|| {
         howl_client::set_share_notice(ShareNotice {
             channel: strings::SHARE_NOTICE_CATEGORY.get(),
@@ -498,6 +521,10 @@ pub fn start(
                 Event::Blocks { blocks, held } => (blocks, held),
                 Event::Answer(answer) => {
                     live.answer(answer);
+                    continue;
+                }
+                Event::Control(control) => {
+                    live.call_control(control);
                     continue;
                 }
                 Event::Device(device) => {
@@ -1061,6 +1088,46 @@ impl Live {
         }
     }
 
+    /// What the phone's call notification shows: the call's channel, and
+    /// in a call the mic key and the leave key as the call bar has them.
+    /// A failing device gives no mic key, as only the app says why.
+    pub(crate) fn call_notice(&self) -> CallShown {
+        let call = self.call().map(|s| self.shown(s));
+        let mic = match self.mic() {
+            MicButton::Toggle { muted } => Some(muted),
+            MicButton::Error(_) => None,
+        };
+        CallShown {
+            channel: self.call_channel(),
+            mic: mic.filter(|_| call.is_some()),
+            leave: call.map(|s| Leave::of(&s)),
+        }
+    }
+
+    /// The call's leave key, on the call's server as the apps show it:
+    /// which went, on which server; `None` out of a call.
+    pub fn leave_call(&self) -> Option<(ServerKey, Leave)> {
+        let server = untracked(|| self.call().map(|s| self.shown(s)))?;
+        let leave = core(|c| c.leave_call(&server))?;
+        Some((server.key, leave))
+    }
+
+    /// A press on the system's call controls does what the call bar's key
+    /// does. Out of a call it does nothing: the press came from a
+    /// notification the call left behind.
+    fn call_control(&self, control: CallControl) {
+        match control {
+            CallControl::SetMuted(muted) => {
+                if untracked(|| self.call()).is_some() {
+                    core(|c| c.set_muted(muted));
+                }
+            }
+            CallControl::Leave => {
+                self.leave_call();
+            }
+        }
+    }
+
     /// This user's channel in the active server's call while its room
     /// shows, else `""`: what the phone's call notification names.
     fn call_channel(&self) -> String {
@@ -1581,6 +1648,50 @@ mod tests {
         assert!(at.redials(with(|r| r.wakes = 1)));
         assert!(!at.redials(with(|r| r.front = false)));
         assert!(with(|r| r.front = false).redials(at));
+    }
+
+    /// The call notification has the call bar's keys, in a call only: the
+    /// mic key says what a press does and sets that state, and the leave
+    /// key says 离开语音, or 离开 on a server that knows no voice apart
+    /// from being online. A failing device shows no mic key.
+    #[test]
+    fn the_call_notice_follows_the_mic_and_the_leave_key() {
+        with_live(|live, _| {
+            // The mic key's state and label, and the leave key's label.
+            let keys = || {
+                let state = untracked(|| live.call_notice());
+                let n = state.words();
+                let mic = n.mic.map(|m| (m.muted, m.label.to_owned(), m.press()));
+                (mic, n.leave.map(str::to_owned))
+            };
+            let mic = |muted: bool, label: &str| {
+                Some((muted, label.to_owned(), CallControl::SetMuted(!muted)))
+            };
+            let leave = |label: &str| Some(label.to_owned());
+            let in_call = |muted| {
+                live.settings.set(Some(Settings {
+                    active: Some(A),
+                    muted,
+                    ..fixture::settings()
+                }));
+            };
+            live.settings.set(Some(fixture::settings()));
+            live.servers.set(vec![online(A)]);
+            assert_eq!(keys(), (None, None), "out of a call");
+            in_call(false);
+            assert_eq!(keys(), (mic(false, "闭麦"), leave("离开语音")));
+            in_call(true);
+            assert_eq!(keys(), (mic(true, "取消闭麦"), leave("离开语音")));
+            let mut old = online(A);
+            old.room.as_mut().unwrap().presence = false;
+            live.servers.set(vec![old]);
+            assert_eq!(keys().1, leave("离开"));
+            live.audio.set(Audio {
+                mic_denied: true,
+                ..Audio::default()
+            });
+            assert_eq!(keys(), (None, leave("离开")), "only the app says why");
+        });
     }
 
     /// Leaving keeps a server's drafts and the pick; once the core no

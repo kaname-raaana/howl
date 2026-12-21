@@ -665,15 +665,15 @@ impl State {
     /// tree shows again, where the server says 已离开.
     pub fn disconnect(&self, server: ServerKey) {
         core(|c| c.leave(server));
+        self.room_left(server);
+    }
+
+    /// The link to `server` ended at this user's press: its room page goes
+    /// at once, before the core says the server is off.
+    pub fn room_left(&self, server: ServerKey) {
         if untracked(|| self.room_page()).is_some_and(|p| p.server == server) {
             self.close_room();
         }
-    }
-
-    /// 离开语音 on the call bar: this user stays on `server`, out of its
-    /// voice, and the room page stays to read and write its chat.
-    pub fn leave_voice(&self, server: ServerKey) {
-        core(|c| c.leave_voice(server));
     }
 
     /// 加入语音 on the room page: back into the voice of its server, in its

@@ -28,7 +28,9 @@ pub use audio::VoiceControl;
 pub use chat::{Person, hears_commands, mention_text, mentions};
 pub use client::{Chime, Client, IDENTITY_FILE, Media};
 pub use howl_audio::trigger;
-pub use howl_audio::{CallNotice, Choice, set_call_notice};
+pub use howl_audio::{
+    CallControl, CallNotice, Choice, MicNotice, on_call_control, set_call_notice,
+};
 pub use identity::{IdentityError, Imported, MIN_PASSPHRASE, Opened, passphrase_fits};
 // Keys as people read and type them, the rules a front end checks
 // before it sends, and the clock of the wire's times, so an app needs no
@@ -65,6 +67,8 @@ pub mod harness;
 pub use client::{KeySink, TalkKeys};
 #[cfg(any(feature = "testing", feature = "cli"))]
 pub use howl_audio::SAMPLE_RATE;
+#[cfg(feature = "testing")]
+pub use howl_audio::press_call_control;
 #[cfg(feature = "testing")]
 pub use howl_proto::Codecs;
 #[cfg(feature = "testing")]

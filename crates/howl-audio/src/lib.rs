@@ -99,14 +99,61 @@ mod no_notice;
 #[cfg(not(target_os = "android"))]
 pub use no_notice::set_call_notice;
 
-/// What Android's ongoing call notification says: its title, the name of
-/// its category in the system's settings, and the call's channel, `""`
-/// for none. The app gives the words, as this crate holds no copy.
-#[derive(Clone, Copy, Debug)]
+/// What Android's ongoing call notification says and offers: its title,
+/// the name of its category in the system's settings, the call's channel,
+/// `""` for none, and its buttons. The app gives the words and decides
+/// the buttons, as this crate holds no copy and no rule of the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallNotice<'a> {
     pub title: &'a str,
     pub category: &'a str,
     pub channel: &'a str,
+    /// `None` shows no microphone button.
+    pub mic: Option<MicNotice<'a>>,
+    /// The leave button's label; `None` shows no leave button.
+    pub leave: Option<&'a str>,
+}
+
+/// The call notification's microphone button: whether the microphone is
+/// muted now, and the label that says what a press does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MicNotice<'a> {
+    pub muted: bool,
+    pub label: &'a str,
+}
+
+impl MicNotice<'_> {
+    /// The state a press sets, not a flip, so a second press, or one on a
+    /// button the system has not redrawn yet, changes nothing.
+    pub fn press(self) -> CallControl {
+        CallControl::SetMuted(!self.muted)
+    }
+}
+
+/// A press on the system's controls of the call, such as the buttons of
+/// Android's call notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallControl {
+    SetMuted(bool),
+    Leave,
+}
+
+type ControlSink = Box<dyn Fn(CallControl) + Send>;
+
+static CALL_CONTROLS: Mutex<Option<ControlSink>> = Mutex::new(None);
+
+/// Hands each press on the system's call controls to `sink`, in place of
+/// the last sink. `sink` runs on the thread the system presses on.
+pub fn on_call_control(sink: impl Fn(CallControl) + Send + 'static) {
+    *lock(&CALL_CONTROLS) = Some(Box::new(sink));
+}
+
+/// Passes a press on the system's call controls to the sink: the
+/// platform's bridge calls it, and a test that stands in for the system.
+pub fn press_call_control(control: CallControl) {
+    if let Some(sink) = &*lock(&CALL_CONTROLS) {
+        sink(control);
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", windows)))]

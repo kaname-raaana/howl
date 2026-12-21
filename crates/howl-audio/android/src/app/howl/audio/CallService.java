@@ -5,38 +5,74 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Person;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 
 /**
  * Foreground service that keeps voice calls alive in the background with
- * microphone access while a call audio device is open.
+ * microphone access while a call audio device is open. Its notification's
+ * buttons come back to it as intents and go to Rust as they are.
  */
 public final class CallService extends Service {
     private static final String CHANNEL_ID = "howl_call";
     private static final int NOTIFICATION_ID = 1;
+    private static final String ACTION_CONTROL = "app.howl.audio.CONTROL";
+    private static final String EXTRA_CONTROL = "control";
 
-    // The words come from Rust, as the app holds every word it shows.
-    private static volatile String title = "";
-    private static volatile String category = "";
-    private static volatile String channel = "";
+    /**
+     * What the notification shows, all from Rust, as the app holds every
+     * word it shows and every rule of the call. A null label shows no
+     * button; each press code goes back to Rust as it is.
+     */
+    private static final class Notice {
+        final String title;
+        final String category;
+        final String channel;
+        final String micLabel;
+        final boolean micMuted;
+        final int micPress;
+        final String leaveLabel;
+        final int leavePress;
+
+        Notice(String title, String category, String channel, String micLabel,
+                boolean micMuted, int micPress, String leaveLabel, int leavePress) {
+            this.title = (title != null) ? title : "";
+            this.category = (category != null) ? category : "";
+            this.channel = (channel != null) ? channel : "";
+            this.micLabel = micLabel;
+            this.micMuted = micMuted;
+            this.micPress = micPress;
+            this.leaveLabel = leaveLabel;
+            this.leavePress = leavePress;
+        }
+    }
+
+    // One object, so a notification built on the main thread never mixes
+    // two of Rust's notices.
+    private static volatile Notice notice = new Notice("", "", "", null, false, -1, null, -1);
     private static volatile boolean running = false;
+
+    /** Registered by howl-audio via JNI RegisterNatives. */
+    private static native void nativeControl(int control);
 
     /**
      * Sets the ongoing notification's title, its category's name in the
-     * system's settings, and the call's channel. If the service is already
-     * running, refreshes the live notification in place.
+     * system's settings, the call's channel, and its buttons. If the
+     * service is already running, refreshes the live notification in place.
      */
     public static void setNotice(
-            Context context, String newTitle, String newCategory, String newChannel) {
-        title = (newTitle != null) ? newTitle : "";
-        category = (newCategory != null) ? newCategory : "";
-        channel = (newChannel != null) ? newChannel : "";
+            Context context, String title, String category, String channel,
+            String micLabel, boolean micMuted, int micPress,
+            String leaveLabel, int leavePress) {
+        notice = new Notice(
+                title, category, channel, micLabel, micMuted, micPress, leaveLabel, leavePress);
         if (running && context != null) {
             NotificationManager nm = context.getSystemService(NotificationManager.class);
             if (nm != null) {
@@ -90,6 +126,19 @@ public final class CallService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_CONTROL.equals(intent.getAction())) {
+            try {
+                nativeControl(intent.getIntExtra(EXTRA_CONTROL, -1));
+            } catch (UnsatisfiedLinkError ignored) {
+                // Rust has not registered it yet: no call to control.
+            }
+            // A press on a notification left from a call that ended
+            // started the service anew; it has nothing to keep alive.
+            if (!running) {
+                stopSelf(startId);
+            }
+            return START_NOT_STICKY;
+        }
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
             ensureChannel(nm);
@@ -121,20 +170,22 @@ public final class CallService extends Service {
 
     private static void ensureChannel(NotificationManager nm) {
         NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID, category, NotificationManager.IMPORTANCE_LOW);
+                CHANNEL_ID, notice.category, NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
     }
 
     private static Notification buildNotification(Context context) {
+        Notice n = notice;
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
-                .setContentTitle(title)
+                .setContentTitle(n.title)
                 .setOngoing(true)
                 .setCategory(Notification.CATEGORY_CALL)
+                // The buttons work on the lock screen, as a call app's do.
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now);
-        String current = channel;
-        if (!current.isEmpty()) {
-            builder.setContentText(current);
+        if (!n.channel.isEmpty()) {
+            builder.setContentText(n.channel);
         }
         Intent launch = context.getPackageManager()
                 .getLaunchIntentForPackage(context.getPackageName());
@@ -147,6 +198,48 @@ public final class CallService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             builder.setContentIntent(pending);
         }
+        if (n.micLabel != null) {
+            int icon = n.micMuted
+                    ? android.R.drawable.stat_notify_call_mute
+                    : android.R.drawable.ic_btn_speak_now;
+            builder.addAction(action(context, icon, n.micLabel, n.micPress));
+        }
+        if (n.leaveLabel != null) {
+            PendingIntent leave = control(context, n.leavePress);
+            // CallStyle's person needs a name. It names the hang-up key
+            // itself, and Android shows the call in the status bar.
+            if (Build.VERSION.SDK_INT >= 31 && !n.title.isEmpty()) {
+                Person person = new Person.Builder().setName(n.title).build();
+                builder.setStyle(Notification.CallStyle.forOngoingCall(person, leave));
+            } else {
+                builder.addAction(action(
+                        context, android.R.drawable.ic_menu_close_clear_cancel,
+                        n.leaveLabel, n.leavePress));
+            }
+        }
         return builder.build();
+    }
+
+    private static Notification.Action action(
+            Context context, int icon, String label, int press) {
+        return new Notification.Action.Builder(
+                Icon.createWithResource(context, icon), label, control(context, press))
+                .build();
+    }
+
+    /**
+     * An intent back to this service with `press`. Android tells pending
+     * intents apart by their request code, not their extras, so each press
+     * code is its own request code.
+     */
+    private static PendingIntent control(Context context, int press) {
+        Intent intent = new Intent(context, CallService.class)
+                .setAction(ACTION_CONTROL)
+                .putExtra(EXTRA_CONTROL, press);
+        return PendingIntent.getService(
+                context,
+                press,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 }
