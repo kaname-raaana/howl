@@ -1,4 +1,4 @@
-//! Only Android shows an ongoing call notification.
+//! Only Android and iOS show the call: a notification, a Live Activity.
 
 use crate::CallNotice;
 

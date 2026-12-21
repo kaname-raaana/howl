@@ -1,0 +1,110 @@
+// The app's side of the call's Live Activity: src/ios_notice.rs shows,
+// updates and ends it through these C functions, and hears through them
+// the presses that the widget extension relays.
+
+import ActivityKit
+import Foundation
+import UIKit
+
+private enum Command {
+    case show(HowlCallAttributes.ContentState)
+    case end
+    /// The app came to the front, where alone an activity can start.
+    case front
+}
+
+/// One consumer, so the commands reach ActivityKit in the order Rust sent
+/// them, though update and end are async.
+private let commands: AsyncStream<Command>.Continuation = {
+    let (stream, continuation) = AsyncStream<Command>.makeStream()
+    NotificationCenter.default.addObserver(
+        forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+    ) { _ in continuation.yield(.front) }
+    Task.detached { await run(stream) }
+    return continuation
+}()
+
+private func run(_ stream: AsyncStream<Command>) async {
+    // An activity outlives a process that the system or the user ended.
+    for old in Activity<HowlCallAttributes>.activities {
+        await old.end(nil, dismissalPolicy: .immediate)
+    }
+    var current: Activity<HowlCallAttributes>?
+    // The call's content, for an activity that could not start yet.
+    var wanted: HowlCallAttributes.ContentState?
+    for await command in stream {
+        switch command {
+        case .show(let state):
+            wanted = state
+            // One the user dismissed stays so until the call ends; one the
+            // system ended, at its time limit, starts again.
+            if let activity = current, activity.activityState != .ended {
+                await activity.update(ActivityContent(state: state, staleDate: nil))
+            } else {
+                current = start(state)
+            }
+        case .front:
+            if let state = wanted, current == nil || current?.activityState == .ended {
+                current = start(state)
+            }
+        case .end:
+            wanted = nil
+            await current?.end(nil, dismissalPolicy: .immediate)
+            current = nil
+        }
+    }
+}
+
+/// `nil` while Live Activities are off or the app is in the background.
+private func start(_ state: HowlCallAttributes.ContentState) -> Activity<HowlCallAttributes>? {
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+    return try? Activity.request(
+        attributes: HowlCallAttributes(), content: ActivityContent(state: state, staleDate: nil),
+        pushType: nil)
+}
+
+/// Every process on the device shares Darwin notifications, so the names
+/// carry the app's bundle id: another build of Howl hears its own keys.
+private func scoped(_ name: String) -> String {
+    "\(Bundle.main.bundleIdentifier ?? "").\(name)"
+}
+
+private var relay: (@convention(c) (UnsafePointer<CChar>) -> Void)?
+
+/// Hands `on` the name, unscoped, each time a key posts it.
+@_cdecl("howl_activity_listen")
+public func howlActivityListen(
+    _ name: UnsafePointer<CChar>, _ on: @convention(c) (UnsafePointer<CChar>) -> Void
+) {
+    relay = on
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(), nil,
+        { _, _, posted, _, _ in
+            guard let posted = posted?.rawValue as String?, let relay else { return }
+            relay(String(posted.dropFirst(scoped("").count)))
+        }, scoped(String(cString: name)) as CFString, nil, .deliverImmediately)
+}
+
+/// A key shows when both its label and its name are there.
+@_cdecl("howl_activity_show")
+public func howlActivityShow(
+    _ title: UnsafePointer<CChar>, _ channel: UnsafePointer<CChar>, _ muted: Bool,
+    _ micLabel: UnsafePointer<CChar>?, _ micPress: UnsafePointer<CChar>?,
+    _ leaveLabel: UnsafePointer<CChar>?, _ leavePress: UnsafePointer<CChar>?
+) {
+    func key(_ label: UnsafePointer<CChar>?, _ press: UnsafePointer<CChar>?) -> HowlCallAttributes.Key? {
+        guard let label, let press else { return nil }
+        return .init(label: String(cString: label), press: scoped(String(cString: press)))
+    }
+    let state = HowlCallAttributes.ContentState(
+        title: String(cString: title),
+        channel: String(cString: channel),
+        mic: key(micLabel, micPress).map { .init(muted: muted, key: $0) },
+        leave: key(leaveLabel, leavePress))
+    commands.yield(.show(state))
+}
+
+@_cdecl("howl_activity_end")
+public func howlActivityEnd() {
+    commands.yield(.end)
+}

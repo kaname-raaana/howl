@@ -94,15 +94,24 @@ mod backlog;
 use android as backend;
 #[cfg(target_os = "android")]
 pub use android::{OUTPUT_CARRIES_MIC, OUTPUTS_WITHOUT_INPUT, devices, set_call_notice};
-#[cfg(not(target_os = "android"))]
+#[cfg(any(target_os = "ios", test))]
+mod call_activity;
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+mod ios_notice;
+#[cfg(target_os = "ios")]
+pub use ios_notice::set_call_notice;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod no_notice;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use no_notice::set_call_notice;
 
-/// What Android's ongoing call notification says and offers: its title,
-/// the name of its category in the system's settings, the call's channel,
-/// `""` for none, and its buttons. The app gives the words and decides
-/// the buttons, as this crate holds no copy and no rule of the call.
+/// What the system shows of a call and offers on it: Android's ongoing
+/// call notification, and iOS's Live Activity in the Dynamic Island and on
+/// the lock screen. Its title, the name of its category in Android's
+/// settings, the call's channel, `""` for none, and its buttons. The app
+/// gives the words and decides the buttons, as this crate holds no copy
+/// and no rule of the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallNotice<'a> {
     pub title: &'a str,
@@ -114,7 +123,7 @@ pub struct CallNotice<'a> {
     pub leave: Option<&'a str>,
 }
 
-/// The call notification's microphone button: whether the microphone is
+/// The call's microphone button: whether the microphone is
 /// muted now, and the label that says what a press does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MicNotice<'a> {
@@ -130,8 +139,8 @@ impl MicNotice<'_> {
     }
 }
 
-/// A press on the system's controls of the call, such as the buttons of
-/// Android's call notification.
+/// A press on the system's controls of the call: the buttons of Android's
+/// call notification or of iOS's Live Activity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallControl {
     SetMuted(bool),

@@ -92,6 +92,7 @@ const UNSAFE: &[&str] = &[
     "crates/howl-audio/src/lib.rs mod callback",
     "crates/howl-audio/src/lib.rs mod denoise",
     "crates/howl-audio/src/lib.rs mod ios",
+    "crates/howl-audio/src/lib.rs mod ios_notice",
     "crates/howl-audio/src/lib.rs mod mac",
     "crates/howl-audio/src/lib.rs mod opus",
     "crates/howl-audio/src/lib.rs mod vpio",
