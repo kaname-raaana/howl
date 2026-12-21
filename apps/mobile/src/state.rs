@@ -108,11 +108,12 @@ impl Side {
         std::iter::once(self.into()).chain(setting)
     }
 
-    /// What stays once its top page went back: 我 under a setting's page.
-    fn back(self) -> Option<Side> {
-        match self {
-            Side::Me(Some(_)) => Some(Side::Me(None)),
-            Side::Me(None) | Side::Inbox => None,
+    /// What stays once `page`, one of its pages, went back: 我 under a
+    /// setting's page; nothing once 我 or 通知 went.
+    fn back_from(self, page: Page) -> Option<Side> {
+        match page {
+            Page::Setting(_) => Some(Side::Me(None)),
+            _ => None,
         }
     }
 }
@@ -210,18 +211,22 @@ impl Route {
         }
     }
 
-    /// The route once `page` went back, when it is on top; else as it is.
+    /// The route once `page` went back; without it, as it is. The stack
+    /// reports each page the user popped, bottom to top, and a page the
+    /// app pushed while a pop ran stands over the popped one here but not
+    /// on the screen. So a page that went takes along the pages that
+    /// stand only on it, and 通知 or 我 over a room page stays on the root.
     pub fn back_from(self, page: Page) -> Route {
-        if self.top() != page {
+        if !self.pages().contains(&page) {
             return self;
         }
         match self {
+            Route::Room(..) if page == Page::Room => self.without_room(),
             Route::Room(room, Some(Over::Side(side))) => {
-                Route::Room(room, side.back().map(Over::Side))
+                Route::Room(room, side.back_from(page).map(Over::Side))
             }
-            Route::Room(room, Some(_)) => Route::Room(room, None),
-            Route::Root(side) => Route::Root(side.and_then(Side::back)),
-            Route::Room(_, None) => Route::Root(None),
+            Route::Room(room, _) => Route::Room(room, None),
+            Route::Root(side) => Route::Root(side.and_then(|s| s.back_from(page))),
         }
     }
 
