@@ -1732,3 +1732,45 @@ fn a_channel_whose_first_line_held_came_live_pages_back_to_its_messages() {
     assert_eq!(shown.events.len(), 4);
     assert_eq!(pages(&t.act(Action::Older(A))), [(SIDE, 7)]);
 }
+
+/// The server took presence lines before this client did: the cache an
+/// older build kept holds messages with presence lines missing between
+/// them, as its link read none. The store drops that cache as it moves
+/// up, so the history and pages bring the lines back whole.
+#[test]
+fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let bob = UserId([2; 32]);
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![user(2, 1)]);
+    for seq in [1].into_iter().chain(3..=27) {
+        t.msg(A, link, heard(1, chat(bob, seq, "hi")));
+    }
+    drop(t);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE presence; PRAGMA user_version = 4;")
+        .unwrap();
+
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![user(2, 1)]);
+    let history = ServerMsg::History {
+        channel: LOBBY,
+        chats: (4..=27).map(|n| chat(bob, n, "hi")).collect(),
+        events: Vec::new(),
+    };
+    t.msg(A, link, history);
+    t.msg(A, link, unread_to([27, 0], [27, 0]));
+    assert_eq!(pages(&t.act(Action::Older(A))), [(LOBBY, 4)]);
+    let page = ServerMsg::Page {
+        channel: LOBBY,
+        before: 4,
+        chats: [1, 3].map(|n| chat(bob, n, "hi")).into(),
+        events: presences(1, [2]),
+        start: true,
+    };
+    t.msg(A, link, page);
+    assert_eq!(shown_events(&mut t), [2]);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 26);
+}
