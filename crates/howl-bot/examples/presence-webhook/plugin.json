@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "name": "动态播报",
+  "version": "0.1.0",
+  "run": ["python3", "forward.py"],
+  "about": "把成员上下线和语音状态转发到 Webhook",
+  "scopes": ["presence.read"],
+  "gates": []
+}
