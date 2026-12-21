@@ -1274,9 +1274,14 @@ mod macos {
         until_in(settings_tree, "Echo's page", |t| {
             has(t, "AXButton", "批准")
                 && has(t, "AXButton", "移除扩展")
-                && ["出现在频道", "读取提到它的消息", "发消息"]
-                    .iter()
-                    .all(|s| t.iter().any(|e| e.label == *s && e.value == "1"))
+                && [
+                    "出现在频道",
+                    "读取提到它的消息",
+                    "发消息",
+                    "读取成员上下线和语音状态",
+                ]
+                .iter()
+                .all(|s| t.iter().any(|e| e.label == *s && e.value == "1"))
         })
         .await;
         settings_shot("ext-page").await;
@@ -1644,7 +1649,12 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             let granted = (*me.public(), "Dice", DICE_ASKS);
             let (addr, server, admin, _, links) =
                 crate::support::members_only_server_linking(0, vec![granted], 1);
-            let echo = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
+            let echo = Scopes(
+                Scopes::PRESENCE.0
+                    | Scopes::CHAT_MENTIONS.0
+                    | Scopes::CHAT_WRITE.0
+                    | Scopes::PRESENCE_READ.0,
+            );
             let link = links.into_iter().next();
             let keys = howl_server::Keypair::generate();
             std::mem::forget(Extension::open(addr, server, keys, link, "Echo", echo));

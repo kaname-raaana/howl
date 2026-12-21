@@ -107,10 +107,11 @@ fn an_admin_adds_approves_and_removes_an_extension() {
     until(&mut app, "the switch off", |a| {
         switch(a, "读取提到它的消息") == Some((false, true))
     });
-    let read = Scopes(ASKS.0 | Scopes::CHAT_READ.0);
+    let read = Scopes(ASKS.0 | Scopes::CHAT_READ.0 | Scopes::PRESENCE_READ.0);
     let _wider = Extension::open(addr, key, me.clone(), None, "Dice", read);
-    until(&mut app, "读取所有消息 asked for", |a| {
+    until(&mut app, "读取所有消息 and presence asked for", |a| {
         switch(a, "读取所有消息") == Some((true, true))
+            && switch(a, "读取成员上下线和语音状态") == Some((true, true))
     });
     assert_eq!(switch(&app, "读取提到它的消息"), Some((false, true)));
     app.press("role:switch[读取提到它的消息]").unwrap();
