@@ -54,8 +54,15 @@ struct CallActivity: Widget {
                     MicSymbol(mic: state.mic).font(.system(size: Phone.iconCall))
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(heading(state)).font(.system(size: Phone.emphasis, weight: .semibold))
-                        .foregroundStyle(Palette.textPrimary).lineLimit(1)
+                    VStack(spacing: 0) {
+                        Text(heading(state)).font(.system(size: Phone.emphasis, weight: .bold))
+                            .foregroundStyle(Palette.textPrimary).lineLimit(1)
+                        Text(state.server).font(.system(size: Phone.caption))
+                            .foregroundStyle(Palette.textSecondary).lineLimit(1)
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    CallTimer(since: state.since)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     Keys(state: state)
@@ -89,7 +96,24 @@ struct MicSymbol: View {
     }
 }
 
-/// The call bar's mic and leave keys, filled as the app fills them.
+/// Counts from the call's start by itself, with no update.
+struct CallTimer: View {
+    let since: Date?
+
+    var body: some View {
+        if let since {
+            Text(timerInterval: since...Date.distantFuture, countsDown: false)
+                .font(.system(size: Phone.emphasis, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(Palette.textSecondary)
+                .multilineTextAlignment(.trailing)
+                .frame(width: Phone.islandTimer, alignment: .trailing)
+        }
+    }
+}
+
+/// The call's mic and leave keys. Only the leave key is solid red, so
+/// solid red always means the heaviest action; a muted mic shows red in
+/// its symbol alone.
 struct Keys: View {
     let state: State
 
@@ -98,13 +122,13 @@ struct Keys: View {
             if let mic = state.mic {
                 KeyButton(
                     key: mic.key, symbol: mic.muted ? "mic.slash.fill" : "mic.fill",
-                    fill: mic.muted ? Palette.danger : Palette.fillKey,
-                    ink: mic.muted ? Palette.dangerOn : Palette.textPrimary)
+                    fill: Palette.fillKey, ink: Palette.textPrimary,
+                    symbolInk: mic.muted ? Palette.danger : Palette.textPrimary)
             }
             if let leave = state.leave {
                 KeyButton(
-                    key: leave, symbol: "phone.down.fill", fill: Palette.dangerSoft,
-                    ink: Palette.danger)
+                    key: leave, symbol: "phone.down.fill", fill: Palette.danger,
+                    ink: Palette.dangerOn, symbolInk: Palette.dangerOn)
             }
         }
     }
@@ -115,11 +139,13 @@ struct KeyButton: View {
     let symbol: String
     let fill: Color
     let ink: Color
+    let symbolInk: Color
 
     var body: some View {
         Button(intent: CallKeyIntent(press: key.press)) {
             HStack(spacing: Phone.iconText) {
                 Image(systemName: symbol).font(.system(size: Phone.iconSmallKey))
+                    .foregroundStyle(symbolInk)
                 Text(key.label).lineLimit(1)
             }
             .font(.system(size: Phone.emphasis, weight: .semibold))
@@ -134,17 +160,30 @@ struct KeyButton: View {
 struct LockScreen: View {
     let state: State
 
+    func name(_ text: String) -> some View {
+        Text(text).font(.system(size: Phone.emphasis, weight: .bold))
+            .foregroundStyle(Palette.textPrimary).lineLimit(1)
+    }
+
+    var server: some View {
+        Text(state.server).font(.system(size: Phone.caption))
+            .foregroundStyle(Palette.textSecondary).lineLimit(1)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Phone.tileGap) {
             HStack(spacing: Phone.rowGap) {
                 MicSymbol(mic: state.mic).font(.system(size: Phone.iconRow))
-                Text(heading(state)).font(.system(size: Phone.emphasis, weight: .semibold))
-                    .foregroundStyle(Palette.textPrimary).lineLimit(1)
-                Spacer()
-                if !state.channel.isEmpty {
-                    Text(state.title).font(.system(size: Phone.caption))
-                        .foregroundStyle(Palette.textSecondary).lineLimit(1)
+                // The server's name only where it leaves the channel's whole.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Phone.tagGap) {
+                        name(heading(state)).fixedSize()
+                        server.fixedSize()
+                    }
+                    name(heading(state))
                 }
+                Spacer(minLength: 0)
+                CallTimer(since: state.since)
             }
             Keys(state: state)
         }
