@@ -1,19 +1,40 @@
-//! Someone comes into this user's channel or goes: the room's notice
-//! shows in a strip of its own between the chat and the message field,
-//! with its icon in the avatars' column, so nothing moves and nothing
-//! covers a message; a screen reader hears it as it changes.
+//! Someone comes into this user's channel or goes. With the chat closed,
+//! the room's notice floats under the stage's header. With it open, the
+//! chat says so in a quiet presence line, which merges with the lines
+//! close before it and is never unread, and the strip between the chat
+//! and the message field stays empty. A server of wire revision 4 or
+//! older writes no presence lines, so its strip keeps the notice, as
+//! `howl-ui`'s `the_strip_leaves_comings_and_goings_to_the_chat_that_shows_them`
+//! checks.
+
+use std::time::Duration;
 
 use crate::support::Peer;
-use crate::support::drive::{Live, join_server, named, nodes, open_chat, place, until};
-use nsh_core::LiveRegion;
+use crate::support::drive::{join_server, named, nodes, open_chat, until};
+use howl_client::Action;
 use nsh_core::prelude::AccessibilityRole;
 
+/// What a screen reader hears of each presence line: the words, then
+/// the time. Everyone here came online, this user first.
+fn lines(app: &nsh_testing::Headless) -> Vec<String> {
+    (nodes(app).into_iter())
+        .filter(|n| n.role == Some(AccessibilityRole::Text) && n.name.contains(" 上线"))
+        .map(|n| n.name)
+        .collect()
+}
+
+/// Whether the row of channel `name` says it has a message not read.
+fn marked(app: &nsh_testing::Headless, name: &str) -> bool {
+    (nodes(app).into_iter())
+        .find(|n| n.role == Some(AccessibilityRole::Button) && n.name == name)
+        .and_then(|n| n.value)
+        .is_some_and(|v| v.contains("有新消息"))
+}
+
 #[test]
-fn a_notice_shows_over_the_field_as_someone_comes_and_goes() {
+fn a_presence_line_tells_in_the_chat_what_the_strip_told() {
     let dirs = tempfile::tempdir().unwrap();
     let (addr, key, mut app) = join_server(dirs.path());
-    open_chat(&mut app);
-    let live = Live::watch(&mut app);
     // In the room, not only dialing: else 阿岚 would be in its first
     // snapshot, which comes with no notice.
     until(&mut app, "the room", |a| {
@@ -21,24 +42,33 @@ fn a_notice_shows_over_the_field_as_someone_comes_and_goes() {
             .iter()
             .any(|n| n.role == Some(AccessibilityRole::Header) && n.name == "大厅")
     });
-    assert!(app.screen().layout("id:notice").unwrap().is_none());
-    let (field, chat) = (place(&app, "id:message"), place(&app, "id:chat"));
 
+    // The chat closed: the notice floats under the stage's header.
     let peer = Peer::join(&dirs.path().join("peer"), addr, key, "阿岚", 0, false);
-    until(&mut app, "阿岚 in", |a| {
+    until(&mut app, "the notice", |a| {
         named(a, "阿岚 进入了频道").is_some()
     });
-    let (x, y, _, h) = place(&app, "id:notice");
-    let composer = place(&app, "id:composer");
-    assert_eq!(x, composer.0, "across the chat's width");
-    assert!(y >= chat.1 + chat.3, "under the last message, over none");
-    assert!(y + h <= composer.1, "over the field");
-    assert_eq!(place(&app, "id:message"), field, "the field never moves");
-    assert_eq!(place(&app, "id:chat"), chat, "the chat never moves");
-    assert_eq!(live.of(&app, "id:notice"), Some(LiveRegion::Polite));
 
-    drop(peer);
-    until(&mut app, "阿岚 out", |a| {
-        named(a, "阿岚 离开了频道").is_some()
+    // Open, the chat holds the line, and the strip says nothing of it.
+    open_chat(&mut app);
+    until(&mut app, "the line", |a| {
+        lines(a)
+            .iter()
+            .any(|l| l.contains("、阿岚 上线并加入语音，"))
     });
+    assert!(named(&app, "阿岚 进入了频道").is_none(), "no notice");
+    assert_eq!(app.screen().count("id:notice").unwrap(), 0);
+
+    // Under settings the chat is out of sight. 阿岚 leaves voice: the same
+    // line now says what changed since it began, and 大厅 stays unmarked.
+    app.press("id:settings").unwrap();
+    app.wait(Duration::from_millis(100)).unwrap();
+    peer.client.act(Action::LeaveVoice(key));
+    until(&mut app, "the line merged", |a| {
+        let shown = lines(a);
+        shown.len() == 1 && shown[0].contains("上线并加入语音，阿岚 上线，")
+    });
+    assert!(!marked(&app, "大厅"), "a presence line is never unread");
+    assert!(named(&app, "阿岚 离开了频道").is_none(), "no notice");
+    app.press_window_close("settings").unwrap();
 }
