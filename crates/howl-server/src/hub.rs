@@ -581,8 +581,9 @@ impl Hub {
         self.last_ips.insert(id, ip);
         let kept = self.keep_book();
         // The session this login replaces, or one lost within the grace,
-        // makes no presence line: the login makes one only where it lands
-        // elsewhere.
+        // makes no presence line: the login makes one only when its whole
+        // spot differs, as a login to the same channel may come in or out
+        // of voice.
         let was = (self.online.get(&id)).map(|s| (spot(&s.place), s.name.clone()));
         let was = was.or_else(|| (self.dropped.remove(&id)).map(|d| (d.spot, d.user.name)));
         self.end(id, Ending::Closed(CloseReason::Replaced));

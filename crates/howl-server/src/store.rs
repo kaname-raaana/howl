@@ -1353,17 +1353,17 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
 
 /// What a committed transaction left out of its batch.
 pub struct Landed {
-    /// The seqs of the chat messages that failed on their own: dropped, as
-    /// one may fail every time.
+    /// The seqs of the chat messages and presence lines that failed on
+    /// their own: dropped, as one may fail every time.
     pub dropped: Vec<u64>,
     /// Why the book did not land, if it did not: it stays in the batch.
     pub book: rusqlite::Result<()>,
 }
 
 /// Writes what waits in one transaction, as a commit costs far more than a
-/// row. Each chat row fails on its own, and the book lands whole or not at
-/// all. What did not land stays in `batch`, but for the chat messages
-/// dropped: all of it with an error when the transaction failed.
+/// row. Each chat and presence row fails on its own, and the book lands
+/// whole or not at all. What did not land stays in `batch`, but for the
+/// rows dropped: all of it with an error when the transaction failed.
 pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<Landed> {
     let mut write = || -> rusqlite::Result<Landed> {
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -127,11 +127,13 @@ The online list and the server:
 1. `at` is the server's time of the change, in ms since the Unix epoch.
 2. `left` names the channel the user left. `moved` names the channel the user came `from`.
 3. A server of Howl 0.1.6 or older sends no `at`, no `channel` in `left` and no `from`.
-4. A user whose link drops stays online to the bot for 30 s, in `hello` too. If the user connects again within that time, the bot gets no `left` and no `joined`. If not, `left` comes after 30 s, and its `at` is the time the link dropped.
-5. A user who leaves on purpose makes `left` at once.
+4. A user whose link drops, goes silent, or is closed by the server as too slow or for a bad message stays online to the bot for 30 s, in `hello` too. If the user connects again within that time, the bot gets no `left` and no `joined`. If not, `left` comes after 30 s, and its `at` is the time the link dropped. A bot's own link counts as dropped when its runner stops.
+5. A user who disconnects on purpose makes `left` at once. So does a user the server refuses: kicked, removed, banned, or a bot an admin disabled.
+6. A server of Howl 0.1.6 or older has no 30 s wait: `left` comes as soon as the link ends.
 
 `voice`: a user joined (`on` true) or left the voice of `channel`, and stays in the channel. Only with `presence.read`.
-With `presence.read`, each user in `hello` and `joined` also has `voice`: true when the user is in the voice of their channel.
+With `presence.read`, each user in `hello` and `joined` also has `voice`: true when the user is in the voice of their channel. A bot is never in voice.
+A user who changes channel and voice at once, as when they connect again, makes `moved`, then `voice` in the new channel, with the same `at`.
 A server of Howl 0.1.6 or older never sends `voice`.
 
 ```json
@@ -143,6 +145,8 @@ A server of Howl 0.1.6 or older never sends `voice`.
 ```json
 {"t":"granted","scopes":["presence","chat.mentions"]}
 ```
+
+When a grant adds `presence`, a `joined` of the bot itself follows; when it takes `presence` away, a `left` of the bot itself follows.
 
 `done` and `denied` answer an action that had a `re`. `seq` names the message a `say` stored.
 `why` is `no_scope`, `no_channel` or another reason in snake case.

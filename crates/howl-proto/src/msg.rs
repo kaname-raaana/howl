@@ -980,9 +980,12 @@ pub struct Spot {
 /// A member came online, went offline, joined or left voice, or changed
 /// channel, as the server saw it. It is a line of the history of each
 /// channel it touches: a change of channel is one in each, with a seq of
-/// its own. A link the server drops for a new login of the same member
-/// makes none: the login makes one only when it lands elsewhere. Never
-/// unread, never a mention, never a notification.
+/// its own. A new login of a member online, or of one whose link ended
+/// without a `Bye` within the server's grace of 30 s, makes one only when
+/// its whole `Spot` differs from the one before: another channel, or the
+/// same one in or out of voice. A member whose link ended so and who is
+/// not back within the grace goes offline once it passes, `at` the time
+/// the link ended. Never unread, never a mention, never a notification.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct Presence {
     /// From the numbers of chat messages, so a channel's messages and
