@@ -93,7 +93,7 @@ cargo test --workspace
 # 运行桌面客户端
 cargo run -p howl-desktop
 
-# 可选 mac、windows、android、ios 和 server，支持多选。
+# 可选 mac、windows、android、ios、server 和 bot，支持多选。
 # 工具链要求见 scripts/package.sh。每次打包都会清空 target/dist。
 scripts/package.sh ios
 
