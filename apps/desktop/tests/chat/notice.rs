@@ -1,8 +1,8 @@
 //! Someone comes into this user's channel or goes. With the chat closed,
 //! the room's notice floats under the stage's header. With it open, the
 //! chat says so in a quiet presence line, which merges with the lines
-//! close before it and is never unread, and the strip between the chat
-//! and the message field stays empty. A server of wire revision 4 or
+//! close before it, lists each event on hover and is never unread, and
+//! the strip between the chat and the message field stays empty. A server of wire revision 4 or
 //! older writes no presence lines, so its strip keeps the notice, as
 //! `howl-ui`'s `the_strip_leaves_comings_and_goings_to_the_chat_that_shows_them`
 //! checks.
@@ -71,4 +71,10 @@ fn a_presence_line_tells_in_the_chat_what_the_strip_told() {
     assert!(!marked(&app, "大厅"), "a presence line is never unread");
     assert!(named(&app, "阿岚 离开了频道").is_none(), "no notice");
     app.press_window_close("settings").unwrap();
+
+    // The pointer resting on the line lists each event with its time.
+    let event = |a: &nsh_testing::Headless| a.screen().texts().contains(&"阿岚 离开语音");
+    assert!(!event(&app), "only the hover lists it");
+    app.hover("id:presence").unwrap();
+    until(&mut app, "the events", event);
 }
