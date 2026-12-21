@@ -110,7 +110,7 @@ pub use meter::Meter;
 #[cfg(all(target_os = "macos", feature = "measure"))]
 pub use meter::run_window;
 #[cfg(target_os = "macos")]
-pub use screen::sources;
+use screen::listed;
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
 pub use screen::{pick, picks_screen};
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
@@ -134,7 +134,7 @@ pub use mediacodec::{Decoder, decodes, encodes, has_encoder};
 #[cfg(target_os = "android")]
 pub use record::{
     Encoder, Hearing, LAYERS, MOST_FPS, allow_camera, cameras, hear, hears, hold, pick,
-    picks_screen, set_share_notice, sources,
+    picks_screen, set_share_notice,
 };
 #[cfg(target_os = "android")]
 pub use surface::{Picture, Screen};
@@ -200,13 +200,15 @@ pub use loopback::{Hearing, hear, hears};
 #[cfg(target_os = "windows")]
 pub use mf::{Decoder, Picture, decodes};
 #[cfg(target_os = "windows")]
-pub use wgc::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, sources, still, system_too_old};
+use wgc::listed;
+#[cfg(target_os = "windows")]
+pub use wgc::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, still, system_too_old};
 
 mod none;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 mod unwatched;
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
-pub use none::sources;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use none::listed;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder};
 #[cfg(not(any(
@@ -371,6 +373,16 @@ pub struct Shareable {
     pub size: (u32, u32),
     /// The main display; false for a window.
     pub main: bool,
+}
+
+/// What a share may show now, each display and then each window, in the
+/// order the platform lists them. A source with no pixels, as a window
+/// the system keeps on screen at 0×0, would share nothing, so it is left
+/// out.
+pub fn sources() -> Result<Vec<Shareable>, Error> {
+    let mut all = listed()?;
+    all.retain(|s| s.size.0 > 0 && s.size.1 > 0);
+    Ok(all)
 }
 
 /// One picture of a window or a display, for the app's picker: BGRA,
