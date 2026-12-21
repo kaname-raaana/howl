@@ -78,8 +78,9 @@ type Waiting = (Sending, Pin<Box<dyn Future<Output = Sent> + Send>>);
 
 /// What the core tells the app, in order: its blocks of state, its
 /// answers to drafts sent, once what the device shows and shares, and the
-/// presses on the system's call controls. The app's one loop over them outlives every page, so an answer
-/// lands even after the page that sent it closed.
+/// presses on the system's call controls. The app's one loop over them
+/// outlives every page, so an answer lands even after the page that sent
+/// it closed.
 pub struct Updates {
     blocks: mpsc::UnboundedReceiver<(Vec<Update>, Option<Held>)>,
     controls: mpsc::UnboundedReceiver<CallControl>,
@@ -642,7 +643,6 @@ impl Core {
         self.run(plan::open_settings());
     }
 
-    /// A press of the mic button; true when the app shows settings.
     /// The call's leave key on `server`, by `Leave::of`; returns which
     /// went.
     pub fn leave_call(&self, server: &Server) -> Leave {
@@ -651,6 +651,7 @@ impl Core {
         leave
     }
 
+    /// A press of the mic button; true when the app shows settings.
     pub fn press_mic(&self, button: MicButton) -> bool {
         let (actions, settings) = plan::press_mic(button);
         self.run(actions);
