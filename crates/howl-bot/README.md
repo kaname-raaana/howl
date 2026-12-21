@@ -6,6 +6,7 @@ It reads one JSON object per line on stdin and writes one JSON object per line o
 Its stderr is its log: the runner copies each line to its own stderr as `plugin: <line>`.
 
 `examples/dice` is a complete plugin: it answers `/roll 2d20` with the rolls and their sum, and each message that mentions it with a roll of a die.
+`examples/presence-webhook` forwards who comes online, goes offline, joins or leaves voice and changes channel to a webhook: see [The presence-webhook example](#the-presence-webhook-example).
 
 ## Run a plugin
 
@@ -170,6 +171,61 @@ Each mention spans `@` and a name in the text, in order, at most 8.
 ```
 
 A line that is not JSON, or an action of a known `t` that the server would refuse, is logged and skipped.
+
+## The presence-webhook example
+
+`examples/presence-webhook` (动态播报) POSTs each presence change to a webhook, such as a group chat robot.
+It needs Python 3 and nothing else.
+It asks only for `presence.read`. The admin sees 读取成员上下线和语音状态 ("Read who is online and in voice") on its page before approving.
+It has no `presence` scope, so it never shows in a channel or the online list. It has no chat scopes: it reads no message and says nothing.
+
+1. Set `url` in `examples/presence-webhook/config.json` to your webhook.
+2. Run it as any plugin: `./howl-bot run examples/presence-webhook --link -`, and paste the extension link.
+3. An admin approves `presence.read`. Until then the bot gets no `voice` events: it sends `online`, `offline` and `moved` only, and shows no one in voice.
+
+`config.json`:
+
+```json
+{"url": "https://hooks.example.com/howl", "events": ["online", "offline", "voice_on", "voice_off", "moved"], "channels": [], "merge_seconds": 10}
+```
+
+- `url`: the webhook, `http://` or `https://`. Required.
+- `events`: which changes to send. `online`, `offline`, `voice_on`, `voice_off` and `moved`. Empty or left out: all of them.
+- `channels`: channel names or ids. A change is sent when its channel is one of them; a move also when the channel it left is. Empty or left out: all channels.
+- `merge_seconds`: changes within this many seconds of the first one go out as one POST. `0`, the default, sends each change at once.
+
+The plugin reads `config.json` when it starts. A bad one stops it with the reason in the log, and the runner starts it again as after a crash.
+
+Each POST is a JSON object in UTF-8:
+
+```json
+{"server": "开黑群", "at": 1766325490000, "text": "阿青、老陈 上线 · 大厅\n阿岚 从 大厅 移至 游戏",
+ "events": [
+  {"channel": "大厅", "event": "online", "user": {"id": "41ab…", "name": "阿青"}, "at": 1766325480000, "text": "阿青 上线 · 大厅"},
+  {"channel": "大厅", "event": "online", "user": {"id": "52cd…", "name": "老陈"}, "at": 1766325485000, "text": "老陈 上线 · 大厅"},
+  {"channel": "游戏", "event": "moved", "user": {"id": "63ef…", "name": "阿岚"}, "at": 1766325490000, "from": "大厅", "text": "阿岚 从 大厅 移至 游戏"}
+ ]}
+```
+
+1. `server`: the server's name, or `null` when it has none. `at`: the time of the last change, in ms since the Unix epoch.
+2. `text`: ready to show, one line per channel and phrase. People with the same phrase in the same channel share a line, as `阿青、老陈 上线`. More than three show as `阿青、老陈、小林等 5 人 上线`.
+3. `events`: one entry per user, in the order they first changed.
+   - `event`: one of the names in `events` above. `channel`: the channel's name. `from`: the channel a `moved` user left.
+   - `user`: the user's id and name. `at`: the time of the user's last change. `text`: the user's own line.
+
+The phrases are the chat's: 上线, 上线并加入语音, 下线, 加入语音, 离开语音, and 从 {channel} 移至 {channel}.
+Within one POST each user shows once, by their net change: their state before the first change and after the last one.
+
+1. The two differ: the change from one to the other, as offline to in voice: 上线并加入语音.
+2. They are the same, and the user changed in between: the first change and the way back, joined by 后, as 上线后下线.
+
+A user whose link drops shows offline only after 30 s, and not at all if they connect again within that time: the server holds `left` back.
+Events while the bot's link is down are lost: the next `hello` holds the new state, and the plugin sends no change for it.
+
+A try of a POST times out after 5 s. A failed POST is tried again after 1, 2 and 4 s, and then dropped with a line in the log.
+At most 64 POSTs wait for the webhook. Later ones are dropped and logged, so a slow webhook never stops the plugin from reading events.
+
+`python3 examples/presence-webhook/test_forward.py` runs the plugin on sample events against a webhook on 127.0.0.1 and checks what it sends. It takes about 25 s.
 
 ## Failure rules
 
