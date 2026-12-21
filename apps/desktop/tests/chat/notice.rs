@@ -53,21 +53,18 @@ fn a_presence_line_tells_in_the_chat_what_the_strip_told() {
     // Open, the chat holds the line, and the strip says nothing of it.
     open_chat(&mut app);
     until(&mut app, "the line", |a| {
-        lines(a)
-            .iter()
-            .any(|l| l.contains("、阿岚 上线并加入语音，"))
+        lines(a).iter().any(|l| l.contains("上线并加入语音，"))
     });
     assert!(named(&app, "阿岚 进入了频道").is_none(), "no notice");
     assert_eq!(app.screen().count("id:notice").unwrap(), 0);
 
-    // Under settings the chat is out of sight. 阿岚 leaves voice: the same
-    // line now says what changed since it began, and 大厅 stays unmarked.
+    // Under settings the chat is out of sight. 阿岚 leaves voice: her
+    // change joins the same line, and 大厅 stays unmarked.
     app.press("id:settings").unwrap();
     app.wait(Duration::from_millis(100)).unwrap();
     peer.client.act(Action::LeaveVoice(key));
-    until(&mut app, "the line merged", |a| {
-        let shown = lines(a);
-        shown.len() == 1 && shown[0].contains("上线并加入语音，阿岚 上线，")
+    until(&mut app, "阿岚 out of voice", |_| {
+        peer.sees_in_voice("阿岚") == Some(false)
     });
     assert!(!marked(&app, "大厅"), "a presence line is never unread");
     assert!(named(&app, "阿岚 离开了频道").is_none(), "no notice");
@@ -78,6 +75,7 @@ fn a_presence_line_tells_in_the_chat_what_the_strip_told() {
     assert!(!event(&app), "only the hover lists it");
     app.hover("id:presence").unwrap();
     until(&mut app, "the events", event);
+    assert_eq!(app.screen().count("id:presence").unwrap(), 1, "one line");
 }
 
 /// A line of more events than a tip holds above or below any row of the

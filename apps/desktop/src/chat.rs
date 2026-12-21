@@ -388,7 +388,7 @@ fn presence_popover(
                     .test_id("presence-events")
                     .child(
                         scroll()
-                            .max_h(px(theme::WINDOW_MIN_HEIGHT - 2.0 * theme::SPACE_8))
+                            .max_h(px(theme::WINDOW_MIN_HEIGHT - theme::SPACE_16))
                             .child(
                                 view()
                                     .px(px(theme::SPACE_6))
