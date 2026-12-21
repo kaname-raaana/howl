@@ -2024,10 +2024,7 @@ impl Hub {
         if present {
             users.push(me.clone());
         }
-        // Those within their grace are still online to extensions: one
-        // back in time makes no `Joined`.
-        users.extend(self.dropped.values().map(|d| d.user.clone()));
-        let users = users.iter().map(|u| seen_by(u, scopes)).collect();
+        let users = self.online_to_extensions(users, scopes);
         let info = self.book.info.clone();
         let welcome = ExtEvent::welcome(id, scopes, info, users, rev);
         for (permit, event) in first.zip(welcome) {
@@ -2080,9 +2077,18 @@ impl Hub {
         }
     }
 
+    /// `shown` and those within their grace, who are still online to
+    /// extensions, so one back in time makes no `Joined`; each as an
+    /// extension of `scopes` sees them.
+    fn online_to_extensions(&self, mut shown: Vec<User>, scopes: Scopes) -> Vec<User> {
+        shown.extend(self.dropped.values().map(|d| d.user.clone()));
+        shown.iter().map(|u| seen_by(u, scopes)).collect()
+    }
+
     /// The extension `id`'s grant changed from `before`: its link ends if
-    /// it is disabled, or hears its new scopes, and shows in the list or
-    /// leaves it as `PRESENCE` came or went.
+    /// it is disabled, or hears its new scopes and, from `PRESENCE_REV`
+    /// on, all it may see by them in a new `Welcome`, and shows in the
+    /// list or leaves it as `PRESENCE` came or went.
     fn regranted(&mut self, id: UserId, before: Scopes) {
         if !self.online.contains_key(&id) {
             return;
@@ -2097,6 +2103,14 @@ impl Hub {
         let now = e.scopes();
         if now != before {
             self.tell(id, ExtEvent::Granted(now));
+            let rev = self.online.get(&id).map_or(0, |s| s.rev);
+            if rev >= PRESENCE_REV {
+                let users = self.online_to_extensions(self.shown_users(), now);
+                let info = self.book.info.clone();
+                for event in ExtEvent::welcome(id, now, info, users, rev) {
+                    self.tell(id, event);
+                }
+            }
         }
         let first = self.book.info.channels[0].id;
         // The tell may have ended its link.
@@ -4281,6 +4295,47 @@ mod tests {
         assert!(!hub.online[&dice].place.state.off, "members see it as ever");
     }
 
+    /// A grant that changes an extension's scopes while it is online
+    /// gives it, after `Granted`, a `Welcome` of what it may see by them:
+    /// granted `PRESENCE_READ`, it sees who is in voice, and the grant
+    /// taken away, no one. A link older than `PRESENCE_REV` gets
+    /// `Granted` alone, as before.
+    #[test]
+    fn a_new_grant_brings_a_welcome_of_what_it_shows() {
+        let (mut hub, _voice) = hub();
+        let (read, chat) = (Scopes::PRESENCE_READ, Scopes::CHAT_WRITE);
+        let mut feed = join_ext(&mut hub, ([8; 32], 8), "feed", (chat, chat | read), &[]);
+        let mut old = join_ext(&mut hub, ([7; 32], 7), "old", (chat, chat | read), &[]);
+        hub.online.get_mut(&UserId([7; 32])).unwrap().rev = PRESENCE_REV - 1;
+        let _ann = join(&mut hub, [1; 32], 1, 64);
+        let ann = UserId([1; 32]);
+        ext_heard(&mut feed);
+        ext_heard(&mut old);
+        let regrant = |hub: &mut Hub, id: UserId, now: Scopes, before: Scopes| {
+            hub.book.extensions.get_mut(&id).unwrap().grant = now;
+            hub.regranted(id, before);
+        };
+        let voice_of = |heard: &[ExtEvent]| match heard {
+            [
+                ExtEvent::Granted(g),
+                ExtEvent::Welcome {
+                    grant,
+                    users,
+                    more: 0,
+                    ..
+                },
+            ] if g == grant => users.iter().find(|u| u.id == ann).map(|u| !u.state.off),
+            other => panic!("{other:?}"),
+        };
+        regrant(&mut hub, UserId([8; 32]), chat | read, chat);
+        assert_eq!(voice_of(&ext_heard(&mut feed)), Some(true));
+        regrant(&mut hub, UserId([8; 32]), chat, chat | read);
+        assert_eq!(voice_of(&ext_heard(&mut feed)), Some(false));
+        regrant(&mut hub, UserId([7; 32]), chat | read, chat);
+        let heard = ext_heard(&mut old);
+        assert!(matches!(heard[..], [ExtEvent::Granted(_)]), "{heard:?}");
+    }
+
     /// A login that changes channel and voice at once, replacing a session
     /// or back within the grace, tells an extension with `PRESENCE_READ`
     /// of the move, then of the voice where it went, at one time; one
@@ -4372,8 +4427,8 @@ mod tests {
         hub.regranted(id, read);
         let heard = ext_heard(&mut dice);
         assert!(
-            matches!(&heard[..], [ExtEvent::Granted(_), ExtEvent::Joined(u, _)]
-                if u.id == id && u.state.off),
+            matches!(&heard[..], [ExtEvent::Granted(_), ExtEvent::Welcome { users, .. }, ExtEvent::Joined(u, _)]
+                if u.id == id && u.state.off && users.iter().all(|u| u.id != id)),
             "{heard:?}"
         );
         let to_side = ExtAct::Move {
@@ -4390,7 +4445,7 @@ mod tests {
         hub.regranted(id, read | shown);
         let heard = ext_heard(&mut dice);
         assert!(
-            matches!(heard[..], [ExtEvent::Granted(_), ExtEvent::Left(m, Some(SIDE), _)] if m == id),
+            matches!(&heard[..], [ExtEvent::Granted(_), ExtEvent::Welcome { .. }, ExtEvent::Left(m, Some(SIDE), _)] if *m == id),
             "{heard:?}"
         );
 

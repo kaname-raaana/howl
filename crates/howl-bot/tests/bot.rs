@@ -10,9 +10,11 @@ use howl_bot::runner::{Options, run};
 use howl_bot::state::State;
 use howl_proto::{
     ClientMsg, Invite, Invoke, Mention, Scopes, ServerKey, ServerMsg, Token, User, UserId,
+    VoiceState,
 };
 use howl_server::testing::{Spawned, spawn};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -32,7 +34,8 @@ async fn within<T>(what: &str, step: impl Future<Output = T>) -> T {
 }
 
 struct World {
-    server: Spawned<Vec<Token>>,
+    /// An admin's invite and members' invites.
+    server: Spawned<(Token, Vec<Token>)>,
     dir: tempfile::TempDir,
     bot: UserId,
 }
@@ -54,7 +57,7 @@ impl World {
             &dir.path().join("howl.db"),
             move |s| {
                 s.grant_extension(id, name, scopes)?;
-                s.member_invites(members)
+                Ok((s.admin_invite(false)?.unwrap(), s.member_invites(members)?))
             },
         );
         let state = State::open(&dir.path().join("state")).unwrap();
@@ -69,7 +72,15 @@ impl World {
     }
 
     async fn member(&mut self, name: &str) -> Member {
-        let invite = self.server.setup.pop().expect("an invite left");
+        let invite = self.server.setup.1.pop().expect("an invite left");
+        self.join(name, invite).await
+    }
+
+    async fn admin(&mut self, name: &str) -> Member {
+        self.join(name, self.server.setup.0).await
+    }
+
+    async fn join(&self, name: &str, invite: Token) -> Member {
         let addr = self.server.addr.to_string();
         within(
             "join",
@@ -193,6 +204,122 @@ async fn the_dice_answers_its_roll_command() {
             assert_eq!(rolls.iter().sum::<u32>(), sum.parse::<u32>().unwrap());
         }
     }
+    runner.abort();
+}
+
+/// An admin who grants `presence.read` while the bot runs gives the
+/// plugin, after `granted`, a new `hello` that holds who is in voice.
+#[tokio::test]
+async fn a_grant_while_running_brings_a_hello_with_voice() {
+    let before = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_WRITE.0);
+    let mut w = World::new("hello", before, 0);
+    let mut admin = w.admin("阿青").await;
+    let runner = w.run("tests/plugins/hello", None);
+    assert_eq!(
+        until(&mut admin, "a hello", bot_says(w.bot)).await,
+        "阿青:?"
+    );
+    let now = Scopes(before.0 | Scopes::PRESENCE_READ.0);
+    let approve = ClientMsg::SetExtension {
+        id: w.bot,
+        scopes: now,
+        enabled: true,
+        wants: now,
+        name: "hello".into(),
+    };
+    admin.send(&approve).await.unwrap();
+    let said = until(&mut admin, "a new hello", bot_says(w.bot)).await;
+    assert_eq!(said, "阿青:on");
+    runner.abort();
+}
+
+/// The next body POSTed to `hook`, answered with 204.
+async fn posted(hook: &TcpListener) -> serde_json::Value {
+    within("a POST", async {
+        let (mut stream, _) = hook.accept().await.unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0; 4096];
+        let (head, size) = loop {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "the request ended early");
+            got.extend_from_slice(&buf[..n]);
+            if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8(got[..end].to_vec()).unwrap();
+                let size: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap())
+                    })
+                    .expect("a Content-Length");
+                break (end + 4, size);
+            }
+        };
+        while got.len() < head + size {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "the body ended early");
+            got.extend_from_slice(&buf[..n]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        serde_json::from_slice(&got[head..head + size]).unwrap()
+    })
+    .await
+}
+
+/// The presence-webhook example POSTs what the server reports: a member
+/// who leaves voice, and one who comes online.
+#[tokio::test]
+async fn the_presence_webhook_posts_voice_and_online_changes() {
+    let hook = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let scopes = Scopes(Scopes::PRESENCE.0 | Scopes::PRESENCE_READ.0);
+    let mut w = World::new("动态播报", scopes, 2);
+    // A copy of the example with a config that names `hook`. It also asks
+    // for `presence`, so that the bot's join shows it is connected.
+    let dir = w.dir.path().join("presence-webhook");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::copy(
+        plugin("examples/presence-webhook/forward.py"),
+        dir.join("forward.py"),
+    )
+    .unwrap();
+    let manifest =
+        std::fs::read_to_string(plugin("examples/presence-webhook/plugin.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(manifest["scopes"], serde_json::json!(["presence.read"]));
+    manifest["scopes"] = serde_json::json!(["presence", "presence.read"]);
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    let config = serde_json::json!({
+        "url": format!("http://{}/hook", hook.local_addr().unwrap()),
+        "merge_seconds": 0,
+    });
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+
+    let mut ann = w.member("阿青").await;
+    let runner = w.run(dir.to_str().unwrap(), None);
+    until(&mut ann, "the bot joins", bot_joined(w.bot)).await;
+    let off = VoiceState {
+        off: true,
+        ..VoiceState::default()
+    };
+    ann.send(&ClientMsg::SetState(off)).await.unwrap();
+    let body = posted(&hook).await;
+    assert_eq!(body["text"], "阿青 离开语音 · Lobby", "{body}");
+    let event = &body["events"][0];
+    assert_eq!(event["event"], "voice_off", "{body}");
+    assert_eq!(event["user"]["id"], ann.id.to_string(), "{body}");
+    assert!(event["at"].as_u64().unwrap() > 0, "{body}");
+    let bob = w.member("小明").await;
+    let body = posted(&hook).await;
+    assert_eq!(body["text"], "小明 上线并加入语音 · Lobby", "{body}");
+    assert_eq!(
+        body["events"][0]["user"]["id"],
+        bob.id.to_string(),
+        "{body}"
+    );
     runner.abort();
 }
 

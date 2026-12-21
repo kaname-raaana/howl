@@ -29,7 +29,7 @@
 #   bot      howl-bot-<v>-<platform>, the extension runner that admins
 #            run: linux-x86_64.tar.gz and linux-aarch64.tar.gz, built like
 #            the server's; macos-arm64.tar.gz; windows-x64.zip, built like
-#            Howl.exe. Each holds howl-bot, its README.md and examples/dice.
+#            Howl.exe. Each holds howl-bot, its README.md and examples/.
 #            It is a target of its own: the server's tools build only its
 #            two Linux archives.
 #
@@ -657,9 +657,9 @@ package_bot() {
         mkdir -p "$stage"
         cp "$bin" "$stage/$exe"
         cp LICENSE "$stage/"
-        # From the commit, not the folder: a run of the example leaves its
-        # key in examples/dice/.howl-bot, which git ignores.
-        git -C "$root" archive --format=tar HEAD crates/howl-bot/README.md crates/howl-bot/examples/dice |
+        # From the commit, not the folder: a run of an example leaves its
+        # key in examples/<plugin>/.howl-bot, which git ignores.
+        git -C "$root" archive --format=tar HEAD crates/howl-bot/README.md crates/howl-bot/examples |
             tar -x -C "$stage" --strip-components 2
         if [ "$platform" = windows-x64 ]; then
             (cd "$work/bot" && zip -qr -X "$dist/$name.zip" "$name")
