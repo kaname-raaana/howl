@@ -1627,3 +1627,150 @@ fn a_history_and_pages_bring_presence_lines_in_one_order() {
     assert_eq!(t.chat(A).unwrap().messages.len(), 3);
     assert_eq!(older(&mut t), Older::Start);
 }
+
+/// Bob's presence lines `seqs` in `channel`, oldest first.
+fn presences(channel: u32, seqs: impl IntoIterator<Item = u64>) -> Vec<Presence> {
+    seqs.into_iter().map(|seq| presence(channel, seq)).collect()
+}
+
+/// The pages `out` asks for, by channel and `before`.
+fn pages(out: &[Out]) -> Vec<(ChannelId, u64)> {
+    (out.iter())
+        .filter_map(|o| match o {
+            Out::Send(_, ClientMsg::Page { channel, before }) => Some((*channel, *before)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A history with presence lines alone, as more of them came after the
+/// newest message than one holds, pages back by itself once the login
+/// tells the channel has a message: page by page from the oldest line
+/// held, until a message comes. A page that brings nothing is not asked
+/// for again. The user then pages back from the oldest line.
+#[test]
+fn a_channel_of_presence_lines_alone_pages_back_until_a_message_shows() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    let history = ServerMsg::History {
+        channel: LOBBY,
+        chats: Vec::new(),
+        events: presences(1, 105..=200),
+    };
+    assert_eq!(
+        pages(&t.msg(A, link, history)),
+        [],
+        "before the login tells"
+    );
+    let out = t.msg(A, link, unread_to([2, 0], [200, 0]));
+    assert_eq!(pages(&out), [(LOBBY, 105)]);
+    assert_eq!(older(&mut t), Older::Loading);
+    let page = |before, chats: Vec<u64>, events| ServerMsg::Page {
+        channel: LOBBY,
+        before,
+        chats: chats.into_iter().map(|n| chat(bob, n, "hi")).collect(),
+        events,
+        start: false,
+    };
+    let out = t.msg(A, link, page(105, vec![], presences(1, 9..=104)));
+    assert_eq!(pages(&out), [(LOBBY, 9)]);
+    let out = t.msg(A, link, page(9, vec![2], presences(1, 3..=8)));
+    assert_eq!(pages(&out), [], "a message shows");
+    let shown = t.chat(A).unwrap();
+    assert_eq!(shown.messages.len(), 1);
+    assert_eq!(shown.events.len(), 198);
+    assert_eq!(older(&mut t), Older::More);
+    assert_eq!(pages(&t.act(Action::Older(A))), [(LOBBY, 2)]);
+
+    // An empty page goes no further, so it is not asked for again.
+    let link = t.online(B, vec![user(2, 1)]);
+    let history = ServerMsg::History {
+        channel: LOBBY,
+        chats: Vec::new(),
+        events: presences(1, 50..=60),
+    };
+    t.msg(B, link, history);
+    let out = t.msg(B, link, unread_to([2, 0], [60, 0]));
+    assert_eq!(pages(&out), [(LOBBY, 50)]);
+    let empty = ServerMsg::Page {
+        channel: LOBBY,
+        before: 50,
+        chats: Vec::new(),
+        events: Vec::new(),
+        start: false,
+    };
+    assert_eq!(pages(&t.msg(B, link, empty)), []);
+    assert_eq!(pages(&t.pass(READ_GAP)), []);
+}
+
+/// A channel never opened on this device whose first line held is a live
+/// presence line pages back from it when it opens, until its messages
+/// show; the user pages back from there.
+#[test]
+fn a_channel_whose_first_line_held_came_live_pages_back_to_its_messages() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    t.msg(A, link, unread_to([0, 9], [0, 12]));
+    t.msg(A, link, came(2, 13));
+    let out = t.act(Action::ViewChat {
+        server: A,
+        channel: Some(SIDE),
+    });
+    assert_eq!(pages(&out), [(SIDE, 13)]);
+    let page = ServerMsg::Page {
+        channel: SIDE,
+        before: 13,
+        chats: (7..=9).map(|n| chat(bob, n, "side")).collect(),
+        events: presences(2, 10..=12),
+        start: false,
+    };
+    assert_eq!(pages(&t.msg(A, link, page)), []);
+    let shown = t.chat(A).unwrap();
+    assert_eq!(shown.messages.len(), 3);
+    assert_eq!(shown.events.len(), 4);
+    assert_eq!(pages(&t.act(Action::Older(A))), [(SIDE, 7)]);
+}
+
+/// The server took presence lines before this client did: the cache an
+/// older build kept holds messages with presence lines missing between
+/// them, as its link read none. The store drops that cache as it moves
+/// up, so the history and pages bring the lines back whole.
+#[test]
+fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let bob = UserId([2; 32]);
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![user(2, 1)]);
+    for seq in [1].into_iter().chain(3..=27) {
+        t.msg(A, link, heard(1, chat(bob, seq, "hi")));
+    }
+    drop(t);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE presence; PRAGMA user_version = 4;")
+        .unwrap();
+
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![user(2, 1)]);
+    let history = ServerMsg::History {
+        channel: LOBBY,
+        chats: (4..=27).map(|n| chat(bob, n, "hi")).collect(),
+        events: Vec::new(),
+    };
+    t.msg(A, link, history);
+    t.msg(A, link, unread_to([27, 0], [27, 0]));
+    assert_eq!(pages(&t.act(Action::Older(A))), [(LOBBY, 4)]);
+    let page = ServerMsg::Page {
+        channel: LOBBY,
+        before: 4,
+        chats: [1, 3].map(|n| chat(bob, n, "hi")).into(),
+        events: presences(1, [2]),
+        start: true,
+    };
+    t.msg(A, link, page);
+    assert_eq!(shown_events(&mut t), [2]);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 26);
+}

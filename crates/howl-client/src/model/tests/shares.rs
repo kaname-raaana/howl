@@ -41,7 +41,8 @@ fn a_share_goes_out_once_the_device_learned_it_encodes() {
 
 /// A share belongs to its channel: the user's move or disconnect ends it.
 /// A dropped link shares again once the user is back in that channel, not
-/// before, as a new session starts in the first channel. A pick that comes
+/// before, as a new session may land elsewhere first: one to a server
+/// before wire revision 5 lands in the first channel. A pick that comes
 /// with no room, as after the user left the call, or for a channel the
 /// user is not in, shares nothing.
 #[test]

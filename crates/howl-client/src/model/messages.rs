@@ -22,6 +22,11 @@ use crate::view::{ChannelId, Delivery, Hash, Mentioned, NotSent, Older, ServerKe
 /// message read would spend the link's message budget.
 pub(super) const READ_GAP: Duration = Duration::from_secs(1);
 
+/// The most pages `Messages::fill` asks for of one channel on one link:
+/// about 800 presence lines with no message among them. Past them, a
+/// channel used for voice alone would page back to its start.
+pub(super) const FILL_PAGES: usize = 8;
+
 /// The ids of this device's lines, on from the last the store kept.
 pub(super) struct LineIds(i64);
 
@@ -86,9 +91,9 @@ pub(super) struct Sent {
     /// This user's messages that the server answered `NotSaid` or
     /// `SayBusy` once on this link: the next such answer fails them.
     retried: HashSet<SayId>,
-    /// The channels whose newest page `Messages::fill` asked for on this
-    /// link.
-    filled: HashSet<ChannelId>,
+    /// By channel: the `before` of the last page `Messages::fill` asked
+    /// for on this link, and how many it asked for.
+    filled: HashMap<ChannelId, (u64, usize)>,
     /// The read marks the server holds, by channel, once its `Unread`
     /// told them; marks newer than these go to it.
     sent_reads: Option<HashMap<ChannelId, u64>>,
@@ -104,7 +109,7 @@ impl Sent {
         Self {
             paging: None,
             retried: HashSet::new(),
-            filled: HashSet::new(),
+            filled: HashMap::new(),
             sent_reads: None,
             unread_news: None,
             read_at: now,
@@ -231,23 +236,37 @@ impl Messages {
         self.open_viewed(going, room);
     }
 
-    /// Asks for the newest page of `channel`, whose chat shows, when the
-    /// login's `Unread` says it has lines and none is held: a channel
-    /// never opened on this device, or one whose lines the catch-up cut as
-    /// they stopped short of its newest. A `History` brings only the
-    /// user's own channel. Once a link, so a page the server answers with
-    /// nothing is not asked for again and again.
+    /// Asks for a page of `channel`, whose chat shows, while it holds no
+    /// message and the login's `Unread` says it has one: a channel with no
+    /// line held, never opened on this device or cut by the catch-up as
+    /// its lines stopped short of its newest, asks for its newest lines;
+    /// one with presence lines alone, which a `History`, a page or a live
+    /// line brings, pages back from them. A `History` brings only the
+    /// user's own channel. Each page goes back from the one before it, so
+    /// one the server answers with nothing is not asked for again, and at
+    /// most `FILL_PAGES` go on one link.
     pub(super) fn fill(&self, key: ServerKey, channel: ChannelId, sent: &mut Sent, fx: &mut Fx) {
-        let told = sent.sent_reads.is_some() && self.tails.get(&channel).is_some_and(|l| *l > 0);
-        if !told || self.chats.tail(channel).is_some() || sent.paging.is_some() {
+        let held = self.chats.oldest(channel);
+        let told = match held {
+            None => self.tails.get(&channel).is_some_and(|t| *t > 0),
+            Some(_) => self.last(channel) > 0,
+        };
+        let told = told && sent.sent_reads.is_some();
+        let whole = self.chats.newest(channel).is_some() || self.chats.start(channel);
+        if !told || whole || sent.paging.is_some() {
             return;
         }
-        if sent.filled.insert(channel) {
-            let before = u64::MAX;
-            sent.paging = Some((channel, before));
-            fx.send(key, ClientMsg::Page { channel, before });
-            fx.chat_changed(key);
-        }
+        let before = held.unwrap_or(u64::MAX);
+        let goes_on = |&(last, pages): &(u64, usize)| before < last && pages < FILL_PAGES;
+        let pages = match sent.filled.get(&channel) {
+            None => 0,
+            Some(f) if goes_on(f) => f.1,
+            Some(_) => return,
+        };
+        sent.filled.insert(channel, (before, pages + 1));
+        sent.paging = Some((channel, before));
+        fx.send(key, ClientMsg::Page { channel, before });
+        fx.chat_changed(key);
     }
 
     pub(super) fn older(&self, channel: ChannelId, sent: Option<&Sent>) -> Older {
@@ -797,7 +816,7 @@ impl Entry {
                 events,
             } => {
                 // The page asked for. One that no longer adjoins the
-                // oldest message held, as a `History` cut the lines it went
+                // oldest line held, as a `History` cut the lines it went
                 // before, is dropped: the user may ask again. So is one for
                 // a channel the user left, as only the open channel holds
                 // lines past the window.

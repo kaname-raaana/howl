@@ -12,18 +12,27 @@ use crate::wire::{self, Wire};
 /// From the server to an extension. Each event but the baseline ones
 /// (`Welcome`, `Online`, `Joined`, `Left`, `Moved`, `Renamed`, `Server`,
 /// `Pong`) comes only with a scope of its grant. `Joined`, `Left`,
-/// `Moved` and `Voice` follow the presence lines of the chat: a user
-/// whose link drops without a `Bye` stays online to extensions, in
+/// `Moved` and `Voice` follow the presence lines of the chat. From
+/// revision 5, a user whose link ends without a `Bye`, as it drops, goes
+/// silent, or the server closes it as too slow or for a bad message,
+/// stays online to extensions for the server's grace of 30 s, in
 /// `Welcome` too, and makes no `Left` and `Joined` when they log in again
-/// within the server's grace. From revision 5 each holds when it happened (`at`, in
-/// milliseconds since the Unix epoch by the server's clock), and `Left`
-/// and `Moved` the channel the user left.
+/// within it; `Left` comes once it passes. A `Bye`, or the server's
+/// refusal, as a kick, a removal, a ban or a disabled extension, makes
+/// `Left` at once. An extension's link has no `Bye`, so its end always
+/// waits for the grace. A server before revision 5 has no grace. From
+/// revision 5 each holds when it happened (`at`, in milliseconds since
+/// the Unix epoch by the server's clock), and `Left` and `Moved` the
+/// channel the user left.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub enum ExtEvent {
     /// The answer to `Open::Extension`: the extension's own id, its scopes
     /// for this link, the server, and the users online that fit, which
     /// include the extension only while it has `PRESENCE`. `more` `Online`
-    /// messages follow at once with the users it cannot hold.
+    /// messages follow at once with the users it cannot hold. A user's
+    /// `state` here and in `Joined` is theirs only with `PRESENCE_READ`:
+    /// else, and for every bot, which holds no voice, it is out of voice,
+    /// neither muted nor deafened.
     #[wire(since = 3)]
     Welcome {
         me: UserId,
