@@ -98,17 +98,6 @@ fn header() -> impl IntoElement {
         )
 }
 
-fn messages(state: State) -> Vec<Message> {
-    let Some(key) = state.live.server().map(|s| s.key) else {
-        return Vec::new();
-    };
-    state
-        .live
-        .chats
-        .with(|all| all.get(&key).map(|c| c.messages.clone()))
-        .unwrap_or_default()
-}
-
 /// What comes before the oldest message of the chat in view.
 fn older(state: State) -> Option<Older> {
     let key = state.live.server()?.key;
@@ -147,12 +136,11 @@ fn body(state: State) -> impl IntoElement {
     let chat_list = element_ref();
     let follow = signal(Follow::default());
     effect(move || {
-        let all = messages(state);
         let Some(me) = untracked(|| state.live.room().map(|r| r.me)) else {
             return;
         };
         let mut f = follow.get_untracked();
-        if f.changed(&all, me) {
+        if rows.with(|all| f.changed(all, me)) {
             chat_list.scroll_to_end(true);
         }
         follow.set(f);

@@ -5740,12 +5740,18 @@ fn the_chat_moves_only_for_messages() {
             line.1 + line.3 <= field.1,
             "{os:?}: {line:?} is under the field {field:?}"
         );
-        app.clear_commands();
+        // 阿岚's coming is a presence line, which moves the chat; her
+        // speech after it changes the room alone.
         let talker = Peer::join(&dir.join("lan"), &link, "阿岚", 0, true);
-        until(&mut app, "阿岚 in the room", |_| {
+        until(&mut app, "阿岚 in the room", |a| {
             talker.id_of("林舟").is_some()
+                && nodes(a)
+                    .iter()
+                    .any(|n| n.name.contains("阿岚 上线并加入语音"))
         });
         app.tick(300);
+        app.clear_commands();
+        app.tick(1000);
         // The core resolves a scroll to the end into a ScrollTo.
         let scrolls = app
             .screen()

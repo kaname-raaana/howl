@@ -136,13 +136,11 @@ pub fn timeline(state: State) -> impl IntoElement {
                 seen.opened = false;
             }
             at.set(seen);
-            let me = untracked(|| state.live.room().map(|r| r.me));
-            let messages = untracked(|| state.chat()).map(|c| c.messages);
-            let (Some(me), Some(messages)) = (me, messages) else {
+            let Some(me) = untracked(|| state.live.room().map(|r| r.me)) else {
                 return;
             };
             let mut f = follow.get_untracked();
-            if f.changed(&messages, me) {
+            if rows.with_untracked(|all| f.changed(all, me)) {
                 list.scroll_to_end(follows);
             }
             follow.set(f);

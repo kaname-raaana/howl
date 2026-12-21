@@ -1552,11 +1552,11 @@ pub struct Head {
     pub author: bool,
 }
 
-/// Where a chat list stands: the last message it showed, and whether the
+/// Where a chat list stands: the last row it showed, and whether the
 /// user reads at its end. It starts at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Follow {
-    last: Option<i64>,
+    last: Option<RowKey>,
     at_end: bool,
 }
 
@@ -1581,23 +1581,24 @@ impl Follow {
         offset <= theme::OLDER_EDGE
     }
 
-    /// The list's `messages` changed: whether it goes to their end. A new
-    /// message follows only while the user reads at the end, or when this
-    /// user, `me`, wrote it, so no one else's message pulls the user away
-    /// from what they scrolled back to read. A new conversation opens at
-    /// its end.
-    pub fn changed(&mut self, messages: &[Message], me: UserId) -> bool {
-        let before = std::mem::replace(&mut self.last, messages.last().map(|m| m.id));
+    /// The list's `rows` changed: whether it goes to their end. A new row
+    /// follows only while the user reads at the end, or when it is a
+    /// message this user, `me`, wrote, so no one else's message or
+    /// presence line pulls the user away from what they scrolled back to
+    /// read. A new conversation opens at its end.
+    pub fn changed(&mut self, rows: &[ChatRow], me: UserId) -> bool {
+        let before = std::mem::replace(&mut self.last, rows.last().map(ChatRow::key));
         let Some(last) = self.last else {
             return false;
         };
         if before == Some(last) {
             return false;
         }
-        let Some(at) = before.and_then(|b| messages.iter().rposition(|m| m.id == b)) else {
+        let Some(at) = before.and_then(|b| rows.iter().rposition(|r| r.key() == b)) else {
             return true;
         };
-        self.at_end || messages[at + 1..].iter().any(|m| m.author == me)
+        let mine = |r: &ChatRow| matches!(r, ChatRow::Message(_, m) if m.author == me);
+        self.at_end || rows[at + 1..].iter().any(mine)
     }
 }
 
@@ -2074,15 +2075,19 @@ mod tests {
         }
     }
 
-    /// A chat follows a new message while the user reads at its end, or
-    /// when this user wrote it; scrolled back, someone else's message
+    /// A chat follows a new message or presence line while the user reads
+    /// at its end, or a message this user wrote; scrolled back, someone else's message
     /// leaves the list where it is. A new conversation opens at its end.
     #[test]
     fn a_chat_follows_only_at_its_end_or_for_this_users_own_message() {
         let me = UserId([1; 32]);
-        let said = |ids: &[(i64, u8)]| -> Vec<Message> {
+        let head = Head {
+            day: None,
+            author: true,
+        };
+        let said = |ids: &[(i64, u8)]| -> Vec<ChatRow> {
             (ids.iter())
-                .map(|&(id, author)| fixture::message(id, author))
+                .map(|&(id, author)| ChatRow::Message(head.clone(), fixture::message(id, author)))
                 .collect()
         };
         let mut follow = Follow::default();
@@ -2103,6 +2108,23 @@ mod tests {
             follow.changed(&said(&[(9, 2), (10, 2)]), me),
             "near the end"
         );
+        // A presence line follows as someone else's message does.
+        let line = |seq| {
+            ChatRow::Presence(PresenceLine {
+                day: None,
+                seq,
+                mark: PresenceMark::Came,
+                runs: Vec::new(),
+                at_ms: 0,
+                events: Vec::new(),
+            })
+        };
+        let mut came = said(&[(9, 2), (10, 2)]);
+        came.push(line(11));
+        assert!(follow.changed(&came, me), "a presence line at the end");
+        follow.scrolled(0.0, 1000.0, 400.0);
+        came.push(line(12));
+        assert!(!follow.changed(&came, me), "scrolled back");
     }
 
     #[test]
