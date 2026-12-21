@@ -3,6 +3,8 @@
 
 use crate::common::{Session, handshake, held, open, released, start, start_with};
 use howl_proto::{Availability, ClientMsg, Keypair, Open, ServerMsg, Spot, User, VoiceState};
+use howl_server::OFFLINE_GRACE;
+use tokio::time::advance;
 
 const OFF: VoiceState = VoiceState {
     off: true,
@@ -195,6 +197,65 @@ async fn a_login_lands_in_the_channel_it_names() {
         assert_eq!(
             (channel, line.user, line.from, line.to),
             (side, me.id, None, Some(to))
+        );
+    })
+    .await;
+}
+
+/// Reads up to the answer to a ping, and fails on a presence line before
+/// it.
+async fn no_line(who: &mut Session) {
+    who.send(ClientMsg::Ping).await;
+    loop {
+        match who.link.recv().await.unwrap() {
+            ServerMsg::Pong => return,
+            ServerMsg::Presence { presence, .. } => panic!("a presence line: {presence:?}"),
+            _ => {}
+        }
+    }
+}
+
+/// A user whose link drops and who logs in again within the grace leaves
+/// no presence line; once their link drops for good, they go offline
+/// when the grace passes, while the online list drops them at once.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_link_goes_offline_only_once_the_grace_passes() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let lobby = ann.server.channels[0].id;
+        let invite = ann.invite(false).await;
+        let bob_key = Keypair::generate();
+        let open_bob = open("Bob", Some(invite));
+        let bob = Session::log_in(addr, &key, &bob_key, &open_bob).await;
+        let bob = bob.unwrap();
+        let id = bob.id;
+        ann.line().await;
+
+        drop(bob);
+        ann.until(&ServerMsg::Left(id)).await;
+        let open_bob = open("Bob", None);
+        let bob = Session::log_in(addr, &key, &bob_key, &open_bob).await;
+        let mut bob = bob.unwrap();
+        for _ in 0..3 {
+            advance(OFFLINE_GRACE / 2).await;
+            no_line(&mut ann).await;
+            no_line(&mut bob).await;
+        }
+
+        drop(bob);
+        ann.until(&ServerMsg::Left(id)).await;
+        advance(OFFLINE_GRACE / 2).await;
+        no_line(&mut ann).await;
+        advance(OFFLINE_GRACE / 2).await;
+        let (channel, line) = ann.line().await;
+        let on = Spot {
+            channel: lobby,
+            voice: true,
+        };
+        assert_eq!(
+            (channel, line.user, line.from, line.to),
+            (lobby, id, Some(on), None)
         );
     })
     .await;

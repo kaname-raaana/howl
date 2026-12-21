@@ -127,7 +127,8 @@ The online list and the server:
 1. `at` is the server's time of the change, in ms since the Unix epoch.
 2. `left` names the channel the user left. `moved` names the channel the user came `from`.
 3. A server of Howl 0.1.6 or older sends no `at`, no `channel` in `left` and no `from`.
-4. A user who reconnects before the server notices the old link drop makes no `left` and no `joined`.
+4. A user whose link drops stays online to the bot for 30 s, in `hello` too. If the user connects again within that time, the bot gets no `left` and no `joined`. If not, `left` comes after 30 s, and its `at` is the time the link dropped.
+5. A user who leaves on purpose makes `left` at once.
 
 `voice`: a user joined (`on` true) or left the voice of `channel`, and stays in the channel. Only with `presence.read`.
 With `presence.read`, each user in `hello` and `joined` also has `voice`: true when the user is in the voice of their channel.

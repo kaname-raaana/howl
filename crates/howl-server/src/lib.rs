@@ -31,6 +31,7 @@ use std::time::Duration;
 // needs no howl-proto.
 pub use howl_proto::{Keypair, PublicKey, Scopes, Token};
 use howl_proto::{MAX_CHANNELS, host_of, now_ms, valid_name};
+pub use hub::OFFLINE_GRACE;
 use rusqlite::Connection;
 pub use store::backup;
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};

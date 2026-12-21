@@ -12,9 +12,10 @@ use crate::wire::{self, Wire};
 /// From the server to an extension. Each event but the baseline ones
 /// (`Welcome`, `Online`, `Joined`, `Left`, `Moved`, `Renamed`, `Server`,
 /// `Pong`) comes only with a scope of its grant. `Joined`, `Left`,
-/// `Moved` and `Voice` follow the presence lines of the chat: a link the
-/// server drops for a new login of the same user makes no `Left` and
-/// `Joined`. From revision 5 each holds when it happened (`at`, in
+/// `Moved` and `Voice` follow the presence lines of the chat: a user
+/// whose link drops without a `Bye` stays online to extensions, in
+/// `Welcome` too, and makes no `Left` and `Joined` when they log in again
+/// within the server's grace. From revision 5 each holds when it happened (`at`, in
 /// milliseconds since the Unix epoch by the server's clock), and `Left`
 /// and `Moved` the channel the user left.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
