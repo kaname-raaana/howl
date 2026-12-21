@@ -9,8 +9,7 @@ use crate::{
     Command, Denied, ExtAct, ExtEvent, ExtensionInfo, Hash, InviteInfo, Invoke, LaneId, LaneSetup,
     MemberInfo, Mention, Open, Picture, Posted, Presence, Reach, Role, SayId, Scopes, ServerInfo,
     ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, User, UserId,
-    VoiceId,
-    VoiceQuality, VoiceSetup, VoiceState, Wants,
+    VoiceId, VoiceQuality, VoiceSetup, VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -761,7 +760,10 @@ fn samples() -> Vec<(String, Sample, u16)> {
         Server(S::History {
             channel: ChannelId(1),
             chats: vec![chat(2)],
-            events: vec![presence(1, None, spot(1, true)), presence(3, spot(1, true), None)],
+            events: vec![
+                presence(1, None, spot(1, true)),
+                presence(3, spot(1, true), None),
+            ],
         }),
         Server(S::Page {
             channel: ChannelId(1),

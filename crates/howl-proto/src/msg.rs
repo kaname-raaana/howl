@@ -2314,7 +2314,10 @@ mod tests {
         seqs.sort();
         let newest = 2 * HISTORY as u64;
         assert!(seqs.len() < 2 * HISTORY, "some went");
-        assert_eq!(seqs, (newest + 1 - seqs.len() as u64..=newest).collect::<Vec<_>>());
+        assert_eq!(
+            seqs,
+            (newest + 1 - seqs.len() as u64..=newest).collect::<Vec<_>>()
+        );
 
         let news = ServerMsg::Presence {
             channel: ChannelId(1),
