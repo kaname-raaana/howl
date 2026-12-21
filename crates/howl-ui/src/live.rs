@@ -4,7 +4,7 @@
 //! and the server in view. Each app adds only what it alone decides,
 //! through [`Shell`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -399,24 +399,35 @@ impl Default for Live {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CallShown {
     channel: String,
+    /// The call's server's name; `""` out of a call.
+    server: String,
     /// Whether the microphone is muted; `None` for no mic key.
     mic: Option<bool>,
     leave: Option<Leave>,
 }
 
 impl CallShown {
-    /// The notification in the language shown.
-    fn words(&self) -> CallNotice<'_> {
+    /// The notification in the language shown, of a call that began at
+    /// `since`.
+    fn words(&self, since: Option<u64>) -> CallNotice<'_> {
         CallNotice {
             title: strings::CALL_TITLE.get(),
             category: strings::CALL_CATEGORY.get(),
             channel: &self.channel,
+            server: &self.server,
+            since,
             mic: self.mic.map(|muted| MicNotice {
                 muted,
                 label: MicButton::Toggle { muted }.label().get(),
             }),
             leave: self.leave.map(|l| l.label().get()),
         }
+    }
+
+    /// When the call began: `was` for the call it was in, so no change
+    /// within one call restarts the timer, else `now`.
+    fn since(&self, was: Option<u64>, now: u64) -> Option<u64> {
+        self.leave.map(|_| was.unwrap_or(now))
     }
 }
 
@@ -509,7 +520,13 @@ pub fn start(
     // before the room names a channel. Only a change goes to the system,
     // which drops a notification's updates beyond a few a second.
     let notice = computed(move || live.call_notice());
-    effect(move || notice.with(|n| howl_client::set_call_notice(n.words())));
+    let since = Cell::new(None);
+    effect(move || {
+        notice.with(|n| {
+            since.set(n.since(since.get(), now_ms()));
+            howl_client::set_call_notice(n.words(since.get()));
+        })
+    });
     effect(|| {
         howl_client::set_share_notice(ShareNotice {
             channel: strings::SHARE_NOTICE_CATEGORY.get(),
@@ -1090,8 +1107,9 @@ impl Live {
     }
 
     /// What the phone's call notification or Live Activity shows, all of
-    /// one call: this user's channel while the call's room shows, and the
-    /// mic key and the leave key as the call bar has them. Out of a call it
+    /// one call: this user's channel while the call's room shows, the
+    /// call's server, and the mic key and the leave key as the call bar
+    /// has them. Out of a call it
     /// shows none of them, also while another server keeps this user in
     /// its voice: the keys act on the call only. A failing device gives no
     /// mic key, as only the app says why.
@@ -1107,6 +1125,7 @@ impl Live {
             .unwrap_or_default();
         CallShown {
             channel: channel.to_owned(),
+            server: call.as_ref().map(|s| s.label.clone()).unwrap_or_default(),
             mic: mic.filter(|_| call.is_some()),
             leave: call.map(|s| Leave::of(&s)),
         }
@@ -1655,7 +1674,7 @@ mod tests {
             // The mic key's state and label, and the leave key's label.
             let keys = || {
                 let state = untracked(|| live.call_notice());
-                let n = state.words();
+                let n = state.words(None);
                 let mic = n.mic.map(|m| (m.muted, m.label.to_owned(), m.press()));
                 (mic, n.leave.map(str::to_owned))
             };
@@ -2283,6 +2302,37 @@ mod tests {
         });
     }
 
+    /// The call's timer counts from the call's start through every change
+    /// of the call, such as a mute, and the server names the call's.
+    #[test]
+    fn the_call_notice_keeps_the_calls_start_and_names_its_server() {
+        with_live(|live, _| {
+            let in_call = |muted| {
+                live.settings.set(Some(Settings {
+                    active: Some(A),
+                    muted,
+                    ..fixture::settings()
+                }));
+                untracked(|| live.call_notice())
+            };
+            live.settings.set(Some(fixture::settings()));
+            live.servers.set(vec![online(A)]);
+            let out = untracked(|| live.call_notice());
+            assert_eq!(out.since(None, 5), None, "out of a call");
+            assert_eq!(out.words(None).server, "");
+            let joined = in_call(false);
+            assert_eq!(joined.since(None, 5), Some(5), "the call begins now");
+            assert_eq!(joined.words(Some(5)).server, online(A).label);
+            assert_eq!(in_call(true).since(Some(5), 9), Some(5), "a mute keeps it");
+            live.settings.set(Some(fixture::settings()));
+            assert_eq!(
+                untracked(|| live.call_notice()).since(Some(5), 9),
+                None,
+                "left"
+            );
+        });
+    }
+
     /// The call notification names this user's channel in the call while
     /// its room shows, else nothing. Voice on another server names nothing
     /// and gives no keys, as they act on the call only.
@@ -2320,6 +2370,7 @@ mod tests {
             a_left.room.as_mut().unwrap().members[0].in_voice = false;
             let left = CallShown {
                 channel: String::new(),
+                server: String::new(),
                 mic: None,
                 leave: None,
             };

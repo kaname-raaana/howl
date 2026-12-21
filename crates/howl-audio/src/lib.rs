@@ -109,14 +109,19 @@ pub use no_notice::set_call_notice;
 /// What the system shows of a call and offers on it: Android's ongoing
 /// call notification, and iOS's Live Activity in the Dynamic Island and on
 /// the lock screen. Its title, the name of its category in Android's
-/// settings, the call's channel, `""` for none, and its buttons. The app
-/// gives the words and decides the buttons, as this crate holds no copy
-/// and no rule of the call.
+/// settings, the call's channel and server, `""` for none, when the call
+/// began, and its buttons. The app gives the words and decides the
+/// buttons, as this crate holds no copy and no rule of the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallNotice<'a> {
     pub title: &'a str,
     pub category: &'a str,
     pub channel: &'a str,
+    pub server: &'a str,
+    /// When the call began, in ms since the Unix epoch by this device's
+    /// clock, the same through every change of one call; `None` out of a
+    /// call. A timer counts from it.
+    pub since: Option<u64>,
     /// `None` shows no microphone button.
     pub mic: Option<MicNotice<'a>>,
     /// The leave button's label; `None` shows no leave button.

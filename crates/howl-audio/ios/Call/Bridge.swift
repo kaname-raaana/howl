@@ -83,10 +83,12 @@ public func howlActivityListen(
         }, (scope + String(cString: name)) as CFString, nil, .deliverImmediately)
 }
 
-/// A key shows when both its label and its name are there.
+/// A key shows when both its label and its name are there; a negative
+/// `sinceMs` shows no timer.
 @_cdecl("howl_activity_show")
 public func howlActivityShow(
-    _ title: UnsafePointer<CChar>, _ channel: UnsafePointer<CChar>, _ muted: Bool,
+    _ title: UnsafePointer<CChar>, _ channel: UnsafePointer<CChar>,
+    _ server: UnsafePointer<CChar>, _ sinceMs: Int64, _ muted: Bool,
     _ micLabel: UnsafePointer<CChar>?, _ micPress: UnsafePointer<CChar>?,
     _ leaveLabel: UnsafePointer<CChar>?, _ leavePress: UnsafePointer<CChar>?
 ) {
@@ -97,6 +99,8 @@ public func howlActivityShow(
     let state = HowlCallAttributes.ContentState(
         title: String(cString: title),
         channel: String(cString: channel),
+        server: String(cString: server),
+        since: sinceMs < 0 ? nil : Date(timeIntervalSince1970: Double(sinceMs) / 1000),
         mic: key(micLabel, micPress).map { .init(muted: muted, key: $0) },
         leave: key(leaveLabel, leavePress))
     commands.yield(.show(state))

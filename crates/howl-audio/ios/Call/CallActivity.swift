@@ -3,12 +3,16 @@
 // copies by type name. src/call_activity.rs makes the content.
 
 import ActivityKit
+import Foundation
 
 public struct HowlCallAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable {
         public var title: String
         /// Empty before the room names one.
         public var channel: String
+        public var server: String
+        /// The call's start, which its timer counts from.
+        public var since: Date?
         /// `nil` shows no microphone key.
         public var mic: Mic?
         /// `nil` shows no leave key.

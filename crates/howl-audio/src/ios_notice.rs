@@ -15,6 +15,8 @@ unsafe extern "C" {
     fn howl_activity_show(
         title: *const c_char,
         channel: *const c_char,
+        server: *const c_char,
+        since_ms: i64,
         muted: bool,
         mic_label: *const c_char,
         mic_press: *const c_char,
@@ -51,6 +53,8 @@ pub fn set_call_notice(notice: CallNotice<'_>) {
     let Some(Activity {
         title,
         channel,
+        server,
+        since,
         mic,
         leave,
     }) = call_activity::activity(notice)
@@ -59,7 +63,7 @@ pub fn set_call_notice(notice: CallNotice<'_>) {
         unsafe { howl_activity_end() };
         return;
     };
-    let (title, channel) = (text(title), text(channel));
+    let (title, channel, server) = (text(title), text(channel), text(server));
     let mic_label = mic.map(|m| text(m.key.label));
     let mic_press = mic.map(|m| text(m.key.press));
     let leave_label = leave.map(|l| text(l.label));
@@ -71,6 +75,9 @@ pub fn set_call_notice(notice: CallNotice<'_>) {
         howl_activity_show(
             title.as_ptr(),
             channel.as_ptr(),
+            server.as_ptr(),
+            // -1: no timer.
+            since.map_or(-1, |ms| ms as i64),
             mic.is_some_and(|m| m.muted),
             ptr(&mic_label),
             ptr(&mic_press),

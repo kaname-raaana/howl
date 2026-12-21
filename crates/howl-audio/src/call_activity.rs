@@ -11,6 +11,10 @@ pub(crate) struct Activity<'a> {
     pub title: &'a str,
     /// `""` before the room names one.
     pub channel: &'a str,
+    pub server: &'a str,
+    /// The call's start, ms since the Unix epoch, which its timer counts
+    /// from.
+    pub since: Option<u64>,
     pub mic: Option<MicKey<'a>>,
     pub leave: Option<Key<'a>>,
 }
@@ -37,6 +41,8 @@ pub(crate) fn activity(notice: CallNotice<'_>) -> Option<Activity<'_>> {
     Some(Activity {
         title: notice.title,
         channel: notice.channel,
+        server: notice.server,
+        since: notice.since,
         mic: notice.mic.map(|mic| MicKey {
             muted: mic.muted,
             key: Key {
@@ -79,6 +85,8 @@ mod tests {
             title: "Howl 语音通话中",
             category: "语音通话",
             channel,
+            server: "127.0.0.1",
+            since: leave.map(|_| 1_000),
             mic: muted.map(|muted| MicNotice {
                 muted,
                 label: if muted { "取消闭麦" } else { "闭麦" },
@@ -115,6 +123,8 @@ mod tests {
         let shown = |channel, mic, leave| Activity {
             title: "Howl 语音通话中",
             channel,
+            server: "127.0.0.1",
+            since: Some(1_000),
             mic,
             leave: Some(leave),
         };
