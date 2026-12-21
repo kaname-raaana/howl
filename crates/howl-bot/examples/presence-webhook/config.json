@@ -1,5 +1,6 @@
 {
   "url": "https://hooks.example.com/howl",
+  "format": "json",
   "events": ["online", "offline", "voice_on", "voice_off", "moved"],
   "channels": [],
   "merge_seconds": 10

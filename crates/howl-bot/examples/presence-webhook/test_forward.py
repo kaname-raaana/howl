@@ -1,5 +1,8 @@
 # Runs forward.py on sample event lines against a webhook on 127.0.0.1 and
 # checks what it POSTs. Run: python3 test_forward.py
+import base64
+import hashlib
+import hmac
 import http.server
 import json
 import os
@@ -11,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ME = "9f" * 32
@@ -46,10 +50,13 @@ def moved(id, channel, came_from, at=1000):
 
 class Webhook:
     """A webhook on 127.0.0.1 that keeps each body it gets. `answer` picks
-    the status of each request by its number, and may wait first."""
+    the reply to each request by its number, a status or a status and a
+    body, and may wait first."""
 
     def __init__(self, answer=lambda n: 204):
         self.bodies = queue.Queue()
+        # The path and headers of each request, in step with `bodies`.
+        self.requests = queue.Queue()
         self.count = 0
         hook = self
 
@@ -58,10 +65,14 @@ class Webhook:
                 size = int(self.headers["Content-Length"])
                 body = json.loads(self.rfile.read(size).decode("utf-8"))
                 hook.count += 1
+                hook.requests.put((self.path, dict(self.headers)))
                 hook.bodies.put(body)
-                self.send_response(answer(hook.count))
-                self.send_header("Content-Length", "0")
+                reply = answer(hook.count)
+                status, data = reply if isinstance(reply, tuple) else (reply, b"")
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                self.wfile.write(data)
 
             def log_message(self, *args):
                 pass
@@ -291,6 +302,101 @@ class Failures(unittest.TestCase):
         self.assertIn("config.json: url must start with http:// or https://", plugin.end())
         plugin = Plugin({"url": "http://127.0.0.1:9", "events": ["typing"]})
         self.assertIn("unknown events ['typing']", plugin.end())
+
+
+OK = json.dumps({"errcode": 0, "errmsg": "ok"}).encode()
+
+
+class Formats(unittest.TestCase):
+    """Each chat robot gets the merged text as its plain text message."""
+
+    def robot(self, reply=(200, OK), **config):
+        hook = Webhook(lambda n: reply)
+        self.addCleanup(hook.close)
+        plugin = Plugin(dict({"url": hook.url + "?key=k", "merge_seconds": 0.5}, **config))
+        self.addCleanup(plugin.end)
+        plugin.send(HELLO, voice(ANN, True), joined(BOB))
+        body = hook.next()
+        path, headers = hook.requests.get(timeout=1)
+        self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
+        return body, path
+
+    TEXT = "阿青 加入语音 · 大厅\n小明 上线 · 大厅"
+
+    def test_wecom(self):
+        body, path = self.robot(format="wecom")
+        self.assertEqual(body, {"msgtype": "text", "text": {"content": self.TEXT}})
+        self.assertEqual(path, "/hook?key=k")
+
+    def test_feishu(self):
+        reply = {"StatusCode": 0, "StatusMessage": "success", "code": 0, "data": {}, "msg": "success"}
+        body, _ = self.robot((200, json.dumps(reply).encode()), format="feishu")
+        self.assertEqual(body, {"msg_type": "text", "content": {"text": self.TEXT}})
+
+    def test_dingtalk(self):
+        body, path = self.robot((200, b'{"errcode":"0","errmsg":"ok"}'), format="dingtalk")
+        self.assertEqual(body, {"msgtype": "text", "text": {"content": self.TEXT}})
+        self.assertEqual(path, "/hook?key=k")
+
+    def test_dingtalk_signs_the_url_with_the_secret(self):
+        began = round(time.time() * 1000)
+        _, path = self.robot(format="dingtalk", secret="SECabc")
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        timestamp = query["timestamp"][0]
+        self.assertTrue(began <= int(timestamp) <= round(time.time() * 1000))
+        text = ("%s\n%s" % (timestamp, "SECabc")).encode()
+        digest = hmac.new(b"SECabc", text, hashlib.sha256).digest()
+        self.assertEqual(query["sign"], [base64.b64encode(digest).decode()])
+        self.assertEqual(query["key"], ["k"])
+
+    def test_telegram(self):
+        reply = json.dumps({"ok": True, "result": {}}).encode()
+        body, _ = self.robot((200, reply), format="telegram", chat_id=-1001234)
+        self.assertEqual(body, {"chat_id": -1001234, "text": self.TEXT})
+
+    def test_slack(self):
+        body, _ = self.robot((200, b"ok"), format="slack")
+        self.assertEqual(body, {"text": self.TEXT})
+
+    def test_json_is_the_whole_post(self):
+        body, _ = self.robot(format="json")
+        self.assertEqual(body["text"], self.TEXT)
+        self.assertEqual(len(body["events"]), 2)
+
+    def test_a_200_that_says_failure_is_tried_again(self):
+        refusals = {
+            "wecom": b'{"errcode":93000,"errmsg":"invalid webhook url"}',
+            "feishu": b'{"code":19024,"msg":"Key Words Not Found"}',
+            "dingtalk": b'{"errcode":310000,"errmsg":"sign not match"}',
+            "telegram": b'{"ok":false,"error_code":400,"description":"chat not found"}',
+        }
+        for format, refusal in refusals.items():
+            with self.subTest(format):
+                answers = {1: (200, refusal)}
+                hook = Webhook(lambda n: answers.get(n, (200, b'{"errcode":0,"code":0,"ok":true}')))
+                config = {"url": hook.url, "format": format}
+                if format == "telegram":
+                    config["chat_id"] = 1
+                plugin = Plugin(config)
+                plugin.send(HELLO, voice(ANN, True))
+                first, again = hook.next(), hook.next(within=3)
+                self.assertEqual(first, again)
+                hook.none(within=0.5)
+                log = plugin.end()
+                hook.close()
+                self.assertIn("POST failed, trying again in 1 s: the webhook answered", log)
+                self.assertIn(refusal.decode(), log)
+
+    def test_a_format_needs_its_keys(self):
+        cases = [
+            ({"format": "teams"}, "unknown format 'teams'"),
+            ({"format": "telegram"}, "format telegram needs chat_id"),
+            ({"format": "slack", "chat_id": 1}, "chat_id goes with format telegram only"),
+            ({"format": "feishu", "secret": "s"}, "secret goes with format dingtalk only"),
+        ]
+        for config, reason in cases:
+            plugin = Plugin(dict({"url": "http://127.0.0.1:9"}, **config))
+            self.assertIn("config.json: " + reason, plugin.end())
 
 
 if __name__ == "__main__":

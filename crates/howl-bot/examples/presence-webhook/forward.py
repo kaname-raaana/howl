@@ -1,14 +1,21 @@
 # Forwards who comes online, goes offline, joins or leaves voice and
 # changes channel to the webhook in config.json. Events within
 # `merge_seconds` go out as one POST, each user's net change once.
+import base64
+import hashlib
+import hmac
 import json
 import queue
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 EVENTS = ("online", "offline", "voice_on", "voice_off", "moved")
+# `json` is the whole POST, for a receiver of your own. The others are chat
+# robots, which get the ready text as a plain text message.
+FORMATS = ("json", "wecom", "feishu", "dingtalk", "telegram", "slack")
 # One try of a POST may take this long.
 TIMEOUT = 5
 # Waits before the second, third and fourth try. Then the POST is dropped.
@@ -22,12 +29,30 @@ def log(text):
     print(text, file=sys.stderr, flush=True)
 
 
+class Target:
+    """Where and how the POSTs go."""
+
+    def __init__(self, config):
+        self.url = config.get("url", "")
+        if not self.url.startswith(("http://", "https://")):
+            raise ValueError("url must start with http:// or https://")
+        self.format = config.get("format", "json")
+        if self.format not in FORMATS:
+            raise ValueError("unknown format %r: use %s" % (self.format, ", ".join(FORMATS)))
+        self.chat_id = config.get("chat_id")
+        if self.format == "telegram" and self.chat_id is None:
+            raise ValueError("format telegram needs chat_id")
+        if self.format != "telegram" and self.chat_id is not None:
+            raise ValueError("chat_id goes with format telegram only")
+        self.secret = config.get("secret")
+        if self.secret is not None and self.format != "dingtalk":
+            raise ValueError("secret goes with format dingtalk only")
+
+
 def load_config():
     with open("config.json", encoding="utf-8") as f:
         config = json.load(f)
-    url = config.get("url", "")
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("url must start with http:// or https://")
+    target = Target(config)
     events = config.get("events") or list(EVENTS)
     unknown = [e for e in events if e not in EVENTS]
     if unknown:
@@ -35,7 +60,7 @@ def load_config():
     merge = config.get("merge_seconds", 0)
     if not isinstance(merge, (int, float)) or merge < 0:
         raise ValueError("merge_seconds must be a number of 0 or more")
-    return url, set(events), set(config.get("channels") or []), merge
+    return target, set(events), set(config.get("channels") or []), merge
 
 
 class Howl:
@@ -188,21 +213,68 @@ class Window:
         }
 
 
-def post(url, body):
+def encode(format, body, chat_id=None):
+    """The bytes and headers that POST `body` in `format`."""
+    text = body["text"]
+    if format in ("wecom", "dingtalk"):
+        body = {"msgtype": "text", "text": {"content": text}}
+    elif format == "feishu":
+        body = {"msg_type": "text", "content": {"text": text}}
+    elif format == "telegram":
+        body = {"chat_id": chat_id, "text": text}
+    elif format == "slack":
+        body = {"text": text}
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json; charset=utf-8"}
-    )
+    return data, {"Content-Type": "application/json; charset=utf-8"}
+
+
+def refusal(format, reply):
+    """The reply of a robot that answers 200 but did not send the message,
+    or None. Slack and the robots' other failures use the HTTP status,
+    which urlopen raises for."""
+    if format in ("json", "slack"):
+        return None
+    try:
+        answer = json.loads(reply)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        return reply[:200]
+    if format == "telegram":
+        failed = answer.get("ok") is not True
+    else:
+        # DingTalk's documented reply holds errcode as the string "0".
+        failed = str(answer.get("code" if format == "feishu" else "errcode")) != "0"
+    return reply[:200] if failed else None
+
+
+def signed(url, secret):
+    """`url` with DingTalk's signature: valid for an hour, so it is made
+    for each try."""
+    timestamp = str(round(time.time() * 1000))
+    text = "%s\n%s" % (timestamp, secret)
+    digest = hmac.new(secret.encode(), text.encode(), hashlib.sha256).digest()
+    sign = urllib.parse.quote_plus(base64.b64encode(digest))
+    return "%s%stimestamp=%s&sign=%s" % (url, "&" if "?" in url else "?", timestamp, sign)
+
+
+def post(target, body):
+    data, headers = encode(target.format, body, target.chat_id)
+    url = signed(target.url, target.secret) if target.secret else target.url
+    request = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        response.read()
+        reply = response.read()
+    problem = refusal(target.format, reply.decode("utf-8", "replace"))
+    if problem is not None:
+        raise RuntimeError("the webhook answered %s" % problem)
 
 
-def send_all(url, waiting):
+def send_all(target, waiting):
     while True:
         body = waiting.get()
         for tries, wait in enumerate(RETRY_WAITS + (None,), 1):
             try:
-                post(url, body)
+                post(target, body)
                 break
             except Exception as e:
                 if wait is None:
@@ -221,12 +293,12 @@ def read_lines(lines):
 
 def main():
     try:
-        url, events, channels, merge = load_config()
+        target, events, channels, merge = load_config()
     except (OSError, ValueError) as e:
         log("config.json: %s" % e)
         sys.exit(1)
     waiting = queue.Queue(BACKLOG)
-    threading.Thread(target=send_all, args=(url, waiting), daemon=True).start()
+    threading.Thread(target=send_all, args=(target, waiting), daemon=True).start()
     lines = queue.Queue()
     threading.Thread(target=read_lines, args=(lines,), daemon=True).start()
 
