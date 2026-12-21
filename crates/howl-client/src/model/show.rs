@@ -125,6 +125,7 @@ impl Model {
             me: r.me_id(),
             version: r.version,
             extensions: r.extensions(),
+            presence_lines: r.presence_lines(),
             link: e.health.marks(),
             online_ms: e.conn.session().map(|c| c.since_ms),
             icon: r.icon.map(|h| self.img(e, h)),

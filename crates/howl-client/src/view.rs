@@ -1106,6 +1106,10 @@ pub struct Room {
     /// The server marks bots and lists its extensions: its session is of
     /// `EXTENSIONS_REV` at least. An older one's bots show as people.
     pub extensions: bool,
+    /// The server writes who comes and goes into each channel's history:
+    /// its session is of `PRESENCE_REV` at least, and `Chat::events`
+    /// holds those lines. An older one's chat has none.
+    pub presence_lines: bool,
     /// The link since it last came up from off, oldest first. Time with
     /// no mark, as while this device slept, has no data.
     pub link: Arc<[LinkMark]>,

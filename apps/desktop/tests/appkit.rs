@@ -11,8 +11,9 @@
 //! mouse, voice and status, then the server's extensions
 //! (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
-//! closed), chat, watch, on-top (the share's own window, 总在最前
-//! pressed), live (我的直播 open), notice, audio, inbox, away
+//! closed), chat (presence lines over the peers' messages),
+//! chat-presence-tip (the pointer resting on one), watch, on-top (the
+//! share's own window, 总在最前 pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
 //! server never joined in view), retry, lobby, settings-<page>,
@@ -539,7 +540,28 @@ mod macos {
             "AXPress on 显示聊天"
         );
         until("the chat", |t| has(t, "AXCheckBox", "隐藏聊天")).await;
+        // The peers came online before this user: a presence line over
+        // their messages, merged, gray.
+        until("a presence line", |t| {
+            t.iter()
+                .any(|e| e.id == "presence" && e.value.contains("上线并加入语音，"))
+        })
+        .await;
         shot("chat").await;
+        // The pointer resting on the line lists each event with its time.
+        if std::env::var("HOWL_SHOTS").is_ok() {
+            let at = on_main(|| screen_frame("presence"))
+                .await
+                .expect("a presence line");
+            on_main(|| {
+                let mtm = MainThreadMarker::new().expect("main thread");
+                NSApplication::sharedApplication(mtm).activate();
+            })
+            .await;
+            hover(at).await;
+            timer(Duration::from_millis(1200)).await;
+            shot("chat-presence-tip").await;
+        }
         assert!(
             on_main(|| press("chat-toggle")).await,
             "AXPress on 隐藏聊天"
@@ -1252,9 +1274,14 @@ mod macos {
         until_in(settings_tree, "Echo's page", |t| {
             has(t, "AXButton", "批准")
                 && has(t, "AXButton", "移除扩展")
-                && ["出现在频道", "读取提到它的消息", "发消息"]
-                    .iter()
-                    .all(|s| t.iter().any(|e| e.label == *s && e.value == "1"))
+                && [
+                    "出现在频道",
+                    "读取提到它的消息",
+                    "发消息",
+                    "读取成员上下线和语音状态",
+                ]
+                .iter()
+                .all(|s| t.iter().any(|e| e.label == *s && e.value == "1"))
         })
         .await;
         settings_shot("ext-page").await;
@@ -1622,7 +1649,12 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             let granted = (*me.public(), "Dice", DICE_ASKS);
             let (addr, server, admin, _, links) =
                 crate::support::members_only_server_linking(0, vec![granted], 1);
-            let echo = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_MENTIONS.0 | Scopes::CHAT_WRITE.0);
+            let echo = Scopes(
+                Scopes::PRESENCE.0
+                    | Scopes::CHAT_MENTIONS.0
+                    | Scopes::CHAT_WRITE.0
+                    | Scopes::PRESENCE_READ.0,
+            );
             let link = links.into_iter().next();
             let keys = howl_server::Keypair::generate();
             std::mem::forget(Extension::open(addr, server, keys, link, "Echo", echo));

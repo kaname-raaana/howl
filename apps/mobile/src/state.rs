@@ -65,6 +65,9 @@ pub enum Sheet {
     ShareVolume,
     /// 网络: the link of the server whose room page opened it.
     Network(ServerKey),
+    /// The events of a presence line of a channel's chat: the line whose
+    /// first event has this seq.
+    Presence(ServerKey, ChannelId, u64),
 }
 
 /// That the clipboard took an invite link: for which server, and which
@@ -1024,6 +1027,7 @@ fn settle(state: State) {
             }
             Some(Sheet::ShareVolume) => !watching,
             Some(Sheet::Network(server)) => room_of != Some(server),
+            Some(Sheet::Presence(server, ..)) => shown.as_ref().is_none_or(|s| s.key != server),
             Some(Sheet::Join) => false,
         };
         if stale {

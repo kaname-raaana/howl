@@ -35,7 +35,7 @@ impl SheetHost {
         self.active.get() == Some(self.sheet)
     }
 
-    fn close(self) {
+    pub fn close(self) {
         if self.active.get_untracked() == Some(self.sheet) {
             self.active.set(None);
         }

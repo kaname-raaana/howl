@@ -2,8 +2,8 @@
 //! the server's channels and settings, and the notices of their changes.
 
 use howl_proto::{
-    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, ServerInfo, ServerMsg, User,
-    VoiceState,
+    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PRESENCE_REV, ServerInfo, ServerMsg,
+    User, VoiceState,
 };
 use tokio::time::Instant;
 
@@ -91,6 +91,11 @@ impl RoomState {
     /// The session speaks of bot commands: an older one never names them.
     pub(super) fn commands(&self) -> bool {
         self.rev >= COMMANDS_REV
+    }
+
+    /// The session hears the presence lines of each channel's history.
+    pub(super) fn presence_lines(&self) -> bool {
+        self.rev >= PRESENCE_REV
     }
 
     /// The server knows of voice apart from being online, and of

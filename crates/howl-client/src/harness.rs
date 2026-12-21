@@ -278,6 +278,10 @@ impl Peer {
         self.member(name, |m| m.channel)
     }
 
+    pub fn sees_in_voice(&self, name: &str) -> Option<bool> {
+        self.member(name, |m| m.in_voice)
+    }
+
     pub fn sees_name(&self, name: &str) -> bool {
         self.user(name).is_some()
     }

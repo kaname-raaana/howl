@@ -330,6 +330,21 @@ mod tests {
         assert_eq!((c.scopes.len(), c.added_by), (0, None));
     }
 
+    /// A bot that relays who comes and goes, out of every channel, lists
+    /// that it reads it in the admin's words.
+    #[test]
+    fn the_card_lists_reading_presence() {
+        let relay = ExtensionInfo {
+            wants: Scopes::PRESENCE_READ,
+            grant: Scopes::PRESENCE_READ,
+            ..dice()
+        };
+        let c = card(&server(false), relay);
+        let scopes: Vec<_> = c.scopes.iter().map(|w| w.get()).collect();
+        assert_eq!(scopes, ["读取成员上下线和语音状态"]);
+        assert_eq!(c.added_by.as_deref(), Some("由 阿岚 添加"));
+    }
+
     /// A bot that says nothing and has no commands shows its name alone;
     /// one offline shows so, on its key's color.
     #[test]
