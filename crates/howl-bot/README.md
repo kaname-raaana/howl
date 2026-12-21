@@ -187,6 +187,7 @@ It has no `presence` scope, so it never shows in a channel or the online list. I
 1. Set `url` in `examples/presence-webhook/config.json` to your webhook, and `format` to the robot it is, as in [Formats](#formats).
 2. Run it as any plugin: `./howl-bot run examples/presence-webhook --link -`, and paste the extension link.
 3. An admin approves `presence.read`. Until then the bot gets no `voice` events: it sends `online`, `offline` and `moved` only, and shows no one in voice.
+   The approval brings the plugin a new `hello` with who is in voice, and from then on it sends changes of voice too.
 
 `config.json`:
 
@@ -198,7 +199,7 @@ It has no `presence` scope, so it never shows in a channel or the online list. I
 - `format`: the body each POST has, as in [Formats](#formats). Left out: `json`.
 - `events`: which changes to send. `online`, `offline`, `voice_on`, `voice_off` and `moved`. Empty or left out: all of them.
 - `channels`: channel names or ids. A change is sent when its channel is one of them; a move also when the channel it left is. Empty or left out: all channels.
-- `merge_seconds`: changes within this many seconds of the first one go out as one POST. `0`, the default, sends each change at once.
+- `merge_seconds`: changes within this many seconds of the first one go out together. Left out: `10`. `0` sends each change at once.
 
 The plugin reads `config.json` when it starts. A bad one stops it with the reason in the log, and the runner starts it again as after a crash.
 
@@ -206,6 +207,15 @@ The plugin reads `config.json` when it starts. A bad one stops it with the reaso
 
 A chat robot gets `text` below as a plain text message, one line per change.
 `json` sends the whole POST, so it needs a receiver of your own.
+
+A text longer than the robot takes goes in several messages, cut at line ends, in order.
+A line too long alone is cut and ends in `…`.
+The limits: 2048 bytes of UTF-8 (企业微信), 4096 characters (Telegram), 40 000 characters (Slack), and 20 000 bytes of JSON body (飞书, 钉钉).
+The messages keep to each service's rate: one every 3 s (企业微信, 钉钉, Telegram), every 0.6 s (飞书), and every 1 s (Slack).
+
+A name cannot mention anyone in the group.
+Slack gets `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;`, and `"mrkdwn": false`, so that `<!channel>` is plain text.
+The other robots get `<`, `>`, `&` and `@` in their full-width forms `＜`, `＞`, `＆` and `＠`, so that `<at user_id="all">` (飞书) and `<@id>` (企业微信) are plain text too.
 
 | `format` | Robot | `url` to paste | Other keys |
 |---|---|---|---|
@@ -221,11 +231,13 @@ A chat robot gets `text` below as a plain text message, one line per change.
 3. 飞书's security settings are optional. A keyword refuses lines without it, and the plugin does not make 签名校验's signature: leave both off, or use an IP allowlist.
 4. Telegram: `chat_id` is the group's id, such as `-1001234567890`, or `@name` for a public channel. Add the bot to the group first.
 
-A robot that answers 200 with an error in the body counts as a failed POST, as an HTTP error does: a nonzero `errcode` (企业微信, 钉钉), a nonzero `code` (飞书), or `"ok": false` (Telegram). The log shows the reply.
+A robot that answers 2xx with an error in the body counts as a failed POST, as any status but 2xx does: a nonzero `errcode` (企业微信, 钉钉), a nonzero `code` (飞书), or `"ok": false` (Telegram).
+The log shows the status and the first 200 characters of the reply.
+A redirect fails too: the plugin follows none. Put the address the redirect names in `url`.
 
 ### The POST
 
-Each POST in `json` is a JSON object in UTF-8:
+Each POST in `json` is a JSON object in UTF-8, the whole of a window however long:
 
 ```json
 {"server": "开黑群", "at": 1766325490000, "text": "阿青、老陈 上线 · 大厅\n阿岚 从 大厅 移至 游戏",
@@ -238,23 +250,26 @@ Each POST in `json` is a JSON object in UTF-8:
 
 1. `server`: the server's name, or `null` when it has none. `at`: the time of the last change, in ms since the Unix epoch.
 2. `text`: ready to show, one line per channel and phrase. People with the same phrase in the same channel share a line, as `阿青、老陈 上线`. More than three show as `阿青、老陈、小林等 5 人 上线`.
-3. `events`: one entry per user, in the order they first changed.
+3. `events`: one entry per change, users in the order they first changed.
    - `event`: one of the names in `events` above. `channel`: the channel's name. `from`: the channel a `moved` user left.
    - `user`: the user's id and name. `at`: the time of the user's last change. `text`: the user's own line.
+   - A user who changed channel and voice has two entries, `moved` and then `voice_on` or `voice_off`, with one line: 阿青 从 大厅 移至 游戏 并加入语音. With only one of the two in `events`, only that one shows.
+
+Channels show by the name they had at the change, so a channel deleted or renamed after it still shows as it was.
 
 The phrases are the chat's: 上线, 上线并加入语音, 下线, 加入语音, 离开语音, and 从 {channel} 移至 {channel}.
-Within one POST each user shows once, by their net change: their state before the first change and after the last one.
+Within one window each user shows once, by their net change: their state before the first change and after the last one.
 
-1. The two differ: the change from one to the other, as offline to in voice: 上线并加入语音.
-2. They are the same, and the user changed in between: the first change and the way back, joined by 后, as 上线后下线.
+1. The two differ: the change from one to the other, as offline to in voice: 上线并加入语音. A change of channel and one of voice show both, joined by 并.
+2. They are the same, and the user changed in between: the first change and the way back, joined by 后, as 上线后下线 or 下线后上线.
 
 A user whose link drops shows offline only after 30 s, and not at all if they connect again within that time: the server holds `left` back.
 Events while the bot's link is down are lost: the next `hello` holds the new state, and the plugin sends no change for it.
 
-A try of a POST times out after 5 s. A failed POST is tried again after 1, 2 and 4 s, and then dropped with a line in the log.
-At most 64 POSTs wait for the webhook. Later ones are dropped and logged, so a slow webhook never stops the plugin from reading events.
+A try of a POST ends after 5 s, from looking up the host to the last byte of the answer. A failed POST is tried again after 1, 2 and 4 s, and then dropped with a line in the log. Of a window in several messages, only the failed one goes again.
+At most 64 windows wait for the webhook. Later ones are dropped and logged, so a slow webhook never stops the plugin from reading events.
 
-`python3 examples/presence-webhook/test_forward.py` runs the plugin on sample events against a webhook on 127.0.0.1 and checks what it sends. It takes about 40 s.
+`python3 examples/presence-webhook/test_forward.py` runs the plugin on sample events against a webhook on 127.0.0.1 and checks what it sends. It takes about 80 s.
 
 ## Failure rules
 

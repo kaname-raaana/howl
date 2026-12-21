@@ -4,10 +4,12 @@ import base64
 import hashlib
 import hmac
 import http.server
+import importlib.util
 import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,9 @@ import unittest
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("forward", os.path.join(HERE, "forward.py"))
+forward = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(forward)
 ME = "9f" * 32
 ANN, BOB, CAT, DAN, EVE = ("%02x" % n * 32 for n in range(1, 6))
 NAMES = {ANN: "阿青", BOB: "小明", CAT: "老陈", DAN: "小林", EVE: "阿岚"}
@@ -55,9 +60,12 @@ class Webhook:
 
     def __init__(self, answer=lambda n: 204):
         self.bodies = queue.Queue()
+        # When each body came, by time.monotonic().
+        self.times = queue.Queue()
         # The path and headers of each request, in step with `bodies`.
         self.requests = queue.Queue()
         self.count = 0
+        self.gets = 0
         hook = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -66,13 +74,22 @@ class Webhook:
                 body = json.loads(self.rfile.read(size).decode("utf-8"))
                 hook.count += 1
                 hook.requests.put((self.path, dict(self.headers)))
+                hook.times.put(time.monotonic())
                 hook.bodies.put(body)
                 reply = answer(hook.count)
-                status, data = reply if isinstance(reply, tuple) else (reply, b"")
+                status, data, *more = reply if isinstance(reply, tuple) else (reply, b"")
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(data)))
+                for name, value in more:
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(data)
+
+            def do_GET(self):
+                hook.gets += 1
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def log_message(self, *args):
                 pass
@@ -98,9 +115,11 @@ class Webhook:
 
 
 class Plugin:
-    """forward.py in a folder of its own with `config`."""
+    """forward.py in a folder of its own with `config`, which sends each
+    change at once unless it sets `merge_seconds`."""
 
     def __init__(self, config):
+        config = dict({"merge_seconds": 0}, **config)
         self.dir = tempfile.mkdtemp()
         shutil.copy(os.path.join(HERE, "forward.py"), self.dir)
         with open(os.path.join(self.dir, "config.json"), "w", encoding="utf-8") as f:
@@ -266,6 +285,70 @@ class Forward(unittest.TestCase):
         self.hook.none(within=1)
 
 
+    def test_voice_unknown_before_the_grant_is_learned_after_it(self):
+        # Before presence.read the hello holds no voice: Ann's is unknown.
+        plugin = self.start()
+        blind = dict(HELLO, scopes=[], users=[{"id": ANN, "name": "阿青", "channel": 1, "bot": False}])
+        plugin.send(blind, {"t": "granted", "scopes": ["presence.read"]}, voice(ANN, False))
+        self.assertEqual(self.hook.next()["text"], "阿青 离开语音 · 大厅")
+        # The hello after the grant holds it.
+        seen = dict(HELLO, users=[dict(HELLO["users"][0], voice=True)])
+        plugin.send(seen, voice(ANN, False, at=2000))
+        self.assertEqual(self.hook.next()["text"], "阿青 离开语音 · 大厅")
+        self.hook.none(within=0.5)
+
+    def test_a_quit_and_return_inside_a_window_shows_both(self):
+        plugin = self.start(merge_seconds=0.5)
+        plugin.send(left(ANN, at=10), joined(ANN, at=20))
+        body = self.hook.next()
+        self.assertEqual(body["text"], "阿青 下线后上线 · 大厅")
+        self.assertEqual([(e["event"], e["at"]) for e in body["events"]], [("online", 20)])
+
+    def test_a_channel_shows_by_its_name_when_it_changed(self):
+        # The server moves Ann out of 大厅, then deletes it.
+        plugin = self.start(merge_seconds=0.5, channels=["大厅"])
+        plugin.send(moved(ANN, 2, 1), {"t": "server", "name": "开黑群", "channels": [{"id": 2, "name": "游戏"}]})
+        body = self.hook.next()
+        self.assertEqual(body["text"], "阿青 从 大厅 移至 游戏")
+        self.assertEqual(body["events"][0]["from"], "大厅")
+        # A new 大厅; Ann goes back, and 游戏 is renamed after she left it.
+        plugin.send(
+            {"t": "server", "name": "开黑群", "channels": [{"id": 3, "name": "大厅"}, {"id": 2, "name": "游戏"}]},
+            moved(ANN, 3, 2),
+            {"t": "server", "name": "开黑群", "channels": [{"id": 3, "name": "大厅"}, {"id": 2, "name": "客厅"}]},
+        )
+        self.assertEqual(self.hook.next()["text"], "阿青 从 游戏 移至 大厅")
+
+    def test_a_move_and_a_change_of_voice_show_both(self):
+        both = ["阿青 从 大厅 移至 游戏 并加入语音"]
+        cases = [
+            ("voice then move", None, [voice(ANN, True), moved(ANN, 2, 1)], both),
+            ("move then voice", None, [moved(ANN, 2, 1), voice(ANN, True, channel=2)], both),
+            ("voice only", ["voice_on"], [voice(ANN, True), moved(ANN, 2, 1)], ["阿青 加入语音 · 游戏"]),
+            ("move only", ["moved"], [voice(ANN, True), moved(ANN, 2, 1)], ["阿青 从 大厅 移至 游戏"]),
+        ]
+        for name, events, sent, text in cases:
+            with self.subTest(name):
+                config = {"url": self.hook.url, "merge_seconds": 0.5}
+                if events:
+                    config["events"] = events
+                plugin = Plugin(config)
+                plugin.send(HELLO, *sent)
+                body = self.hook.next()
+                self.assertEqual(body["text"].split("\n"), text)
+                plugin.end()
+        body_events = [e["event"] for e in body["events"]]
+        self.assertEqual(body_events, ["moved"])
+        plugin = self.start(merge_seconds=0.5)
+        plugin.send(voice(ANN, True), dict(HELLO, users=[dict(HELLO["users"][0], voice=True)]))
+        self.hook.next()
+        plugin.send(moved(ANN, 2, 1), voice(ANN, False, channel=2))
+        body = self.hook.next()
+        self.assertEqual(body["text"], "阿青 从 大厅 移至 游戏 并离开语音")
+        self.assertEqual([e["event"] for e in body["events"]], ["moved", "voice_off"])
+        self.assertEqual(body["events"][1]["channel"], "游戏")
+
+
 class Failures(unittest.TestCase):
     def test_a_hung_webhook_times_out_and_the_post_is_tried_again(self):
         # The first request outlasts the 5 s timeout.
@@ -302,6 +385,78 @@ class Failures(unittest.TestCase):
         self.assertIn("config.json: url must start with http:// or https://", plugin.end())
         plugin = Plugin({"url": "http://127.0.0.1:9", "events": ["typing"]})
         self.assertIn("unknown events ['typing']", plugin.end())
+
+    def test_a_trickling_answer_is_cut_off_and_later_posts_go(self):
+        # The first answer sends its status line, then a byte a second.
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        self.addCleanup(server.close)
+        got = queue.Queue()
+
+        def serve():
+            n = 0
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                n += 1
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    head += conn.recv(4096)
+                got.put((n, time.monotonic()))
+                try:
+                    if n == 1:
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                        for _ in range(20):
+                            time.sleep(1)
+                            conn.sendall(b"x")
+                    else:
+                        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                except OSError:
+                    pass
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        url = "http://127.0.0.1:%d/hook" % server.getsockname()[1]
+        plugin = Plugin({"url": url, "format": "slack"})
+        plugin.send(HELLO, voice(ANN, True))
+        _, began = got.get(timeout=3)
+        plugin.send(voice(ANN, False))
+        # The try ends at 5 s, the wait is 1 s, and the second try goes.
+        _, again = got.get(timeout=9)
+        self.assertLess(again - began, 7.5)
+        got.get(timeout=3)
+        log = plugin.end()
+        self.assertIn("no whole answer within 5 s", log)
+        self.assertNotIn("dropped", log)
+
+    def test_a_redirect_fails_and_an_error_logs_its_answer(self):
+        answers = {1: (302, b"", ("Location", "/landed")), 2: (400, b'{"description":"chat not found"}')}
+        hook = Webhook(lambda n: answers.get(n, 204))
+        self.addCleanup(hook.close)
+        plugin = Plugin({"url": hook.url})
+        plugin.send(HELLO, voice(ANN, True))
+        for _ in range(3):
+            hook.next(within=5)
+        log = plugin.end()
+        self.assertEqual(hook.gets, 0)
+        self.assertIn("POST failed, trying again in 1 s: the webhook answered HTTP 302", log)
+        self.assertIn('the webhook answered HTTP 400 {"description":"chat not found"}', log)
+
+    def test_merge_seconds_is_10_when_left_out(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        with open(os.path.join(folder, "config.json"), "w") as f:
+            json.dump({"url": "http://127.0.0.1:9"}, f)
+        here = os.getcwd()
+        os.chdir(folder)
+        try:
+            _, _, _, merge = forward.load_config()
+        finally:
+            os.chdir(here)
+        self.assertEqual(merge, 10)
 
 
 OK = json.dumps({"errcode": 0, "errmsg": "ok"}).encode()
@@ -356,7 +511,7 @@ class Formats(unittest.TestCase):
 
     def test_slack(self):
         body, _ = self.robot((200, b"ok"), format="slack")
-        self.assertEqual(body, {"text": self.TEXT})
+        self.assertEqual(body, {"text": self.TEXT, "mrkdwn": False})
 
     def test_json_is_the_whole_post(self):
         body, _ = self.robot(format="json")
@@ -379,7 +534,8 @@ class Formats(unittest.TestCase):
                     config["chat_id"] = 1
                 plugin = Plugin(config)
                 plugin.send(HELLO, voice(ANN, True))
-                first, again = hook.next(), hook.next(within=3)
+                # The robot's rate spaces the tries 3 s apart.
+                first, again = hook.next(), hook.next(within=5)
                 self.assertEqual(first, again)
                 hook.none(within=0.5)
                 log = plugin.end()
@@ -397,6 +553,125 @@ class Formats(unittest.TestCase):
         for config, reason in cases:
             plugin = Plugin(dict({"url": "http://127.0.0.1:9"}, **config))
             self.assertIn("config.json: " + reason, plugin.end())
+
+    def test_names_never_mention_anyone(self):
+        loud = {ANN: "<!channel>", BOB: '<at user_id="all"></at>'}
+        hello = dict(HELLO, users=[dict(HELLO["users"][0], name=loud[ANN])])
+        for format in ("slack", "feishu", "wecom", "dingtalk", "telegram"):
+            with self.subTest(format):
+                hook = Webhook(lambda n: (200, b'{"errcode":0,"code":0,"ok":true}'))
+                config = {"url": hook.url, "format": format, "merge_seconds": 0.5}
+                if format == "telegram":
+                    config["chat_id"] = 1
+                plugin = Plugin(config)
+                bob = joined(BOB)
+                bob["user"]["name"] = loud[BOB]
+                plugin.send(hello, voice(ANN, True), bob)
+                body = json.dumps(hook.next(), ensure_ascii=False)
+                plugin.end()
+                hook.close()
+                self.assertNotIn("<", body)
+                if format == "slack":
+                    self.assertIn("&lt;!channel&gt;", body)
+                else:
+                    self.assertIn("＜!channel＞", body)
+                    self.assertIn("＜at user_id=", body)
+
+    def test_a_long_window_goes_in_pieces_at_the_robots_rate(self):
+        # 40 channels, each with someone online: 40 lines, far past 2048
+        # bytes. Each piece is whole lines, and the pieces come 3 s apart.
+        channels = [{"id": n, "name": "频道名字有点长的第%02d号" % n} for n in range(1, 41)]
+        users = ["%02x" % n * 32 for n in range(100, 140)]
+        hook = Webhook(lambda n: (200, OK))
+        self.addCleanup(hook.close)
+        plugin = Plugin({"url": hook.url, "format": "wecom", "merge_seconds": 0.5})
+        self.addCleanup(plugin.end)
+        plugin.send(dict(HELLO, server={"name": "开黑群", "channels": channels}))
+        for n, id in enumerate(users, 1):
+            user = {"id": id, "name": "成员名字也很长的第%02d位" % n, "channel": n, "bot": False, "voice": True}
+            plugin.send({"t": "joined", "user": user, "at": n})
+        pieces, times = [], []
+        while len("\n".join(pieces).split("\n")) < 40:
+            pieces.append(hook.next(within=5)["text"]["content"])
+            times.append(hook.times.get(timeout=1))
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(len(p.encode()) <= 2048 for p in pieces))
+        lines = "\n".join(pieces).split("\n")
+        self.assertEqual(lines[0], "成员名字也很长的第01位 上线并加入语音 · 频道名字有点长的第01号")
+        self.assertEqual(len(lines), 40)
+        self.assertTrue(all(b - a >= 2.9 for a, b in zip(times, times[1:])))
+
+
+class Pieces(unittest.TestCase):
+    """How a robot's text is cut so that each message fits."""
+
+    def target(self, format):
+        config = {"url": "http://127.0.0.1:9", "format": format}
+        if format == "telegram":
+            config["chat_id"] = -1001234
+        return forward.Target(config)
+
+    def texts(self, format, text):
+        target = self.target(format)
+        out = []
+        for data in target.requests({"text": text}):
+            message = json.loads(data)
+            if format in ("wecom", "dingtalk"):
+                out.append(message["text"]["content"])
+            elif format == "feishu":
+                out.append(message["content"]["text"])
+            else:
+                out.append(message["text"])
+        return out
+
+    def test_wecom_counts_utf8_bytes(self):
+        # 3 bytes a Chinese character, 4 an emoji, 1 a line end.
+        line = "青" * 99 + "😀"  # 301 bytes
+        text = "\n".join([line] * 6) + "\n" + "a" * 241  # 6 * 302 + 241 = 2053
+        text = text[:-5]  # 2048 bytes
+        self.assertEqual(len(text.encode()), 2048)
+        self.assertEqual(self.texts("wecom", text), [text])
+        over = text + "a"
+        pieces = self.texts("wecom", over)
+        self.assertEqual(pieces, ["\n".join([line] * 6), "a" * 237])
+
+    def test_telegram_counts_utf16_units(self):
+        # An emoji is two units.
+        text = "😀" * 2048
+        self.assertEqual(self.texts("telegram", text), [text])
+        self.assertEqual(self.texts("telegram", text + "\n青"), [text, "青"])
+
+    def test_slack_counts_its_escapes(self):
+        # Each "&" goes as "&amp;", five units.
+        text = "&" * 8000
+        self.assertEqual(self.texts("slack", text), ["&amp;" * 8000])
+        pieces = self.texts("slack", text + "\n&")
+        self.assertEqual(pieces, ["&amp;" * 8000, "&amp;"])
+
+    def test_feishu_and_dingtalk_count_the_whole_body(self):
+        for format, empty in (("feishu", '{"msg_type": "text", "content": {"text": ""}}'), ("dingtalk", '{"msgtype": "text", "text": {"content": ""}}')):
+            with self.subTest(format):
+                room = 20000 - len(empty.encode())
+                # A quote goes as \", two bytes.
+                text = "青" * ((room - 2) // 3) + '"' * (((room - 2) % 3) // 2)
+                text = text + "a" * (room - len(json.dumps(text, ensure_ascii=False).encode()) + 2)
+                data = self.target(format).requests({"text": text})
+                self.assertEqual(len(data), 1)
+                self.assertEqual(len(data[0]), 20000)
+                self.assertEqual(len(self.target(format).requests({"text": text + "\na"})), 2)
+
+    def test_a_line_too_long_alone_is_cut_with_an_ellipsis(self):
+        line = "青" * 1000
+        pieces = self.texts("wecom", "上线\n" + line + "\n下线")
+        self.assertEqual(len(pieces), 3)
+        self.assertTrue(pieces[1].endswith("…"))
+        self.assertTrue(line.startswith(pieces[1][:-1]))
+        self.assertEqual(len(pieces[1].encode()), 2046)
+        self.assertEqual((pieces[0], pieces[2]), ("上线", "下线"))
+
+    def test_json_stays_whole(self):
+        body = {"server": None, "at": 1, "text": "青" * 10000, "events": []}
+        self.assertEqual(self.target("json").requests(body), [json.dumps(body, ensure_ascii=False).encode()])
 
 
 if __name__ == "__main__":

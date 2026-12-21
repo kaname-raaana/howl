@@ -1,28 +1,52 @@
 # Forwards who comes online, goes offline, joins or leaves voice and
 # changes channel to the webhook in config.json. Events within
-# `merge_seconds` go out as one POST, each user's net change once.
+# `merge_seconds` go out together, each user's net change once.
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import queue
+import socket
 import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 EVENTS = ("online", "offline", "voice_on", "voice_off", "moved")
 # `json` is the whole POST, for a receiver of your own. The others are chat
 # robots, which get the ready text as a plain text message.
 FORMATS = ("json", "wecom", "feishu", "dingtalk", "telegram", "slack")
-# One try of a POST may take this long.
+# One try of a POST, from looking up the host to the reply's last byte,
+# ends after this long.
 TIMEOUT = 5
 # Waits before the second, third and fourth try. Then the POST is dropped.
 RETRY_WAITS = (1, 2, 4)
-# POSTs that wait for the webhook. More are dropped, so a dead webhook
+# Windows that wait for the webhook. More are dropped, so a dead webhook
 # never stops the plugin from reading its events.
 BACKLOG = 64
+# The most of a reply the plugin reads. Telegram's answer repeats the
+# message, up to about 25 KB.
+MAX_REPLY = 64 * 1024
+# What each robot's limit counts, and the limit: the text's UTF-8 bytes
+# (企业微信), its UTF-16 units, which are its characters or more
+# (Telegram, Slack), or the whole JSON body's bytes (飞书, 钉钉).
+LIMITS = {
+    "wecom": ("bytes", 2048),
+    "telegram": ("units", 4096),
+    "slack": ("units", 40000),
+    "feishu": ("body", 20000),
+    "dingtalk": ("body", 20000),
+}
+# Seconds from one POST to the next, within each service's rate: 20 a
+# minute for 企业微信, 钉钉 and a Telegram group; 5 a second and 100 a
+# minute for 飞书; 1 a second for Slack.
+SPACING = {"json": 0, "wecom": 3, "dingtalk": 3, "telegram": 3, "feishu": 0.6, "slack": 1}
+# A name holds what it likes: these marks would mention people in the
+# robots that parse them, as `<at user_id="all">` in 飞书, `<@id>` in
+# 企业微信 and `@name` in Telegram. Their full-width forms read the same
+# and mention no one.
+FULL_WIDTH = str.maketrans({"<": "＜", ">": "＞", "&": "＆", "@": "＠"})
 
 
 def log(text):
@@ -36,6 +60,8 @@ class Target:
         self.url = config.get("url", "")
         if not self.url.startswith(("http://", "https://")):
             raise ValueError("url must start with http:// or https://")
+        if not urllib.parse.urlsplit(self.url).hostname:
+            raise ValueError("url has no host")
         self.format = config.get("format", "json")
         if self.format not in FORMATS:
             raise ValueError("unknown format %r: use %s" % (self.format, ", ".join(FORMATS)))
@@ -48,6 +74,60 @@ class Target:
         if self.secret is not None and self.format != "dingtalk":
             raise ValueError("secret goes with format dingtalk only")
 
+    def message(self, text):
+        """The robot's plain text message of `text`."""
+        if self.format == "slack":
+            # Slack's own escapes, the only ones it decodes. Plain
+            # "@channel" mentions no one without `link_names`.
+            text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            return {"text": text, "mrkdwn": False}
+        text = text.translate(FULL_WIDTH)
+        if self.format in ("wecom", "dingtalk"):
+            return {"msgtype": "text", "text": {"content": text}}
+        if self.format == "feishu":
+            return {"msg_type": "text", "content": {"text": text}}
+        return {"chat_id": self.chat_id, "text": text}
+
+    def fits(self, text):
+        """Whether `text` goes in one message of the robot."""
+        measure, limit = LIMITS[self.format]
+        message = self.message(text)
+        if measure == "body":
+            return len(encode(message)) <= limit
+        sent = message["text"]["content"] if self.format == "wecom" else message["text"]
+        if measure == "bytes":
+            return len(sent.encode("utf-8")) <= limit
+        return len(sent.encode("utf-16-le")) // 2 <= limit
+
+    def requests(self, body):
+        """The bodies of the POSTs that carry `body`: the whole of it for
+        `json`, else its text in messages that each fit the robot, cut at
+        line ends, in order."""
+        if self.format == "json":
+            return [encode(body)]
+        pieces = []
+        for line in body["text"].split("\n"):
+            line = self.shortened(line)
+            if pieces and self.fits(pieces[-1] + "\n" + line):
+                pieces[-1] += "\n" + line
+            else:
+                pieces.append(line)
+        return [encode(self.message(piece)) for piece in pieces]
+
+    def shortened(self, line):
+        """`line`, or as much of it as fits with "…" after it."""
+        if self.fits(line):
+            return line
+        # A start of `short` characters fits; one of `long` does not.
+        short, long = 0, len(line)
+        while long - short > 1:
+            mid = (short + long) // 2
+            if self.fits(line[:mid] + "…"):
+                short = mid
+            else:
+                long = mid
+        return line[:short] + "…"
+
 
 def load_config():
     with open("config.json", encoding="utf-8") as f:
@@ -57,7 +137,7 @@ def load_config():
     unknown = [e for e in events if e not in EVENTS]
     if unknown:
         raise ValueError("unknown events %s: use %s" % (unknown, ", ".join(EVENTS)))
-    merge = config.get("merge_seconds", 0)
+    merge = config.get("merge_seconds", 10)
     if not isinstance(merge, (int, float)) or merge < 0:
         raise ValueError("merge_seconds must be a number of 0 or more")
     return target, set(events), set(config.get("channels") or []), merge
@@ -69,11 +149,13 @@ class Howl:
     def __init__(self, hello):
         self.me = hello["me"]["id"]
         self.server(hello["server"])
-        # A user's state: None when offline, else (channel id, in voice).
+        # A user's state: None when offline, else (channel id, in voice),
+        # with in voice None while unknown: a bot without presence.read
+        # gets no `voice`.
         self.states = {}
         self.names = {}
         for u in hello["users"]:
-            self.states[u["id"]] = (u["channel"], u.get("voice", False))
+            self.states[u["id"]] = (u["channel"], u.get("voice"))
             self.names[u["id"]] = u["name"]
 
     def server(self, server):
@@ -94,7 +176,7 @@ class Howl:
             return None
         if t == "joined":
             user = event["user"]
-            id, new = user["id"], (user["channel"], user.get("voice", False))
+            id, new = user["id"], (user["channel"], user.get("voice"))
             self.names[id] = user["name"]
         else:
             id = event.get("id")
@@ -115,47 +197,31 @@ class Howl:
         return id, new
 
 
-def change(howl, a, b):
-    """(event, phrase, channel id, from channel id) of a user who goes from
-    state `a` to state `b`, which differ."""
+def changes(a, b):
+    """What changed from state `a` to state `b`: (event, channel id, from
+    channel id) each, a move before a change of voice."""
+    if a == b:
+        return []
     if a is None:
-        return "online", "上线并加入语音" if b[1] else "上线", b[0], None
+        return [("online", b[0], None)]
     if b is None:
-        return "offline", "下线", a[0], None
+        return [("offline", a[0], None)]
+    found = []
     if a[0] != b[0]:
-        phrase = "从 %s 移至 %s" % (howl.channel(a[0]), howl.channel(b[0]))
-        return "moved", phrase, b[0], a[0]
-    if b[1]:
-        return "voice_on", "加入语音", b[0], None
-    return "voice_off", "离开语音", b[0], None
+        found.append(("moved", b[0], a[0]))
+    if a[1] != b[1] and b[1] is not None:
+        found.append(("voice_on" if b[1] else "voice_off", b[0], None))
+    return found
 
 
-def net_change(howl, path):
-    """The one change shown for a user whose states in a window were
-    `path`, from the state before its first event to the last one.
-
-    Start and end differ: the change from start to end. They are the same
-    but the user changed in between: "{there}后{back}", as "上线后下线".
-    Otherwise None."""
-    start, end = path[0], path[-1]
-    if start != end:
-        return change(howl, start, end)
-    mid = next((s for s in path if s != start), None)
-    if mid is None:
-        return None
-    _, there, _, _ = change(howl, start, mid)
-    event, back, channel, came_from = change(howl, mid, end)
-    return event, there + "后" + back, channel, came_from
-
-
-def line(names, event, phrase, channel):
-    """A line of text: "阿青、老陈 上线 · 大厅"; a move names its own
-    channels."""
+def line(names, phrase, channel):
+    """A line of text: "阿青、老陈 上线 · 大厅"; one of a move, which names
+    its own channels, has no `channel`."""
     if len(names) > 3:
         who = "、".join(names[:3]) + "等 %d 人" % len(names)
     else:
         who = "、".join(names)
-    if event == "moved":
+    if channel is None:
         return "%s %s" % (who, phrase)
     return "%s %s · %s" % (who, phrase, channel)
 
@@ -167,71 +233,109 @@ class Window:
     def __init__(self):
         self.paths = {}
         self.at = {}
+        # Each channel's name at the last event that named it, so that one
+        # deleted or renamed later in the window shows as it was.
+        self.channels = {}
 
-    def add(self, id, old, new, at):
+    def add(self, howl, id, old, new, at):
         self.paths.setdefault(id, [old]).append(new)
         self.at[id] = at
+        for state in (old, new):
+            if state is not None:
+                self.channels[state[0]] = howl.channel(state[0])
+
+    def channel(self, id):
+        return self.channels.get(id, "频道 %d" % id)
+
+    def say(self, found, state):
+        """The phrase of the changes `found` that end in `state`, and the
+        channel its line names."""
+        phrases = []
+        for event, channel, came_from in found:
+            if event == "online":
+                phrases.append("上线并加入语音" if state[1] else "上线")
+            elif event == "offline":
+                phrases.append("下线")
+            elif event == "moved":
+                phrases.append("从 %s 移至 %s" % (self.channel(came_from), self.channel(channel)))
+            else:
+                phrases.append("加入语音" if event == "voice_on" else "离开语音")
+        moved = any(event == "moved" for event, _, _ in found)
+        return " 并".join(phrases), None if moved else self.channel(found[-1][1])
 
     def body(self, howl, events, channels):
-        """The POST body, or None when nothing passes the filters."""
-        items = []
-        for id, path in self.paths.items():
-            found = net_change(howl, path)
-            if found is None:
-                continue
-            event, phrase, channel, came_from = found
+        """The POST body, or None when nothing passes the filters.
+
+        Each user shows once, by the net change from the state before
+        their first event to the last one, its channel and its voice each
+        judged alone. A user back where they began, who changed in
+        between, shows the first change and the way back, as "上线后下线".
+        """
+
+        def passes(change):
+            event, channel, came_from = change
             if event not in events:
-                continue
-            shown = {channel, howl.channel(channel)}
+                return False
+            shown = {channel, self.channel(channel)}
             if came_from is not None:
-                shown |= {came_from, howl.channel(came_from)}
-            if channels and not shown & channels:
-                continue
-            item = {
-                "channel": howl.channel(channel),
-                "event": event,
-                "user": {"id": id, "name": howl.names.get(id, id[:8])},
-                "at": self.at[id],
-            }
-            if came_from is not None:
-                item["from"] = howl.channel(came_from)
-            item["text"] = line([item["user"]["name"]], event, phrase, item["channel"])
-            items.append((phrase, item))
-        if not items:
+                shown |= {came_from, self.channel(came_from)}
+            return not channels or bool(shown & channels)
+
+        users = []
+        for id, path in self.paths.items():
+            start, end = path[0], path[-1]
+            if start != end:
+                kept = [c for c in changes(start, end) if passes(c)]
+                if not kept:
+                    continue
+                phrase, channel = self.say(kept, end)
+            else:
+                between = [s for s in path if s != start]
+                if not between:
+                    continue
+                back = changes(between[0], end)
+                kept = [c for c in back if passes(c)]
+                if not kept:
+                    continue
+                there, _ = self.say(changes(start, between[0]), between[0])
+                phrase, channel = self.say(back, end)
+                phrase = there + "后" + phrase
+            users.append((id, kept, phrase, channel))
+        if not users:
             return None
+        items = []
         # People with the same phrase in the same channel share a line.
         groups = {}
-        for phrase, item in items:
-            key = (item["event"], phrase, item["channel"])
-            groups.setdefault(key, []).append(item["user"]["name"])
+        for id, kept, phrase, channel in users:
+            name = howl.names.get(id, id[:8])
+            groups.setdefault((phrase, channel), []).append(name)
+            for event, at_channel, came_from in kept:
+                item = {
+                    "channel": self.channel(at_channel),
+                    "event": event,
+                    "user": {"id": id, "name": name},
+                    "at": self.at[id],
+                }
+                if came_from is not None:
+                    item["from"] = self.channel(came_from)
+                item["text"] = line([name], phrase, channel)
+                items.append(item)
         text = "\n".join(line(names, *key) for key, names in groups.items())
         return {
             "server": howl.name,
-            "at": max(item["at"] for _, item in items),
+            "at": max(item["at"] for item in items),
             "text": text,
-            "events": [item for _, item in items],
+            "events": items,
         }
 
 
-def encode(format, body, chat_id=None):
-    """The bytes and headers that POST `body` in `format`."""
-    text = body["text"]
-    if format in ("wecom", "dingtalk"):
-        body = {"msgtype": "text", "text": {"content": text}}
-    elif format == "feishu":
-        body = {"msg_type": "text", "content": {"text": text}}
-    elif format == "telegram":
-        body = {"chat_id": chat_id, "text": text}
-    elif format == "slack":
-        body = {"text": text}
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    return data, {"Content-Type": "application/json; charset=utf-8"}
+def encode(message):
+    return json.dumps(message, ensure_ascii=False).encode("utf-8")
 
 
 def refusal(format, reply):
-    """The reply of a robot that answers 200 but did not send the message,
-    or None. Slack and the robots' other failures use the HTTP status,
-    which urlopen raises for."""
+    """The reply of a robot that answers 2xx but did not send the message,
+    or None. Slack and the robots' other failures use the HTTP status."""
     if format in ("json", "slack"):
         return None
     try:
@@ -258,30 +362,79 @@ def signed(url, secret):
     return "%s%stimestamp=%s&sign=%s" % (url, "&" if "?" in url else "?", timestamp, sign)
 
 
-def post(target, body):
-    data, headers = encode(target.format, body, target.chat_id)
+HEADERS = {"Content-Type": "application/json; charset=utf-8", "User-Agent": "howl-presence-webhook"}
+
+
+def attempt(url, data, read):
+    """POSTs `data` to `url` once: the HTTP status and the start of the
+    reply, which is read when `read` or the status is not 2xx. The whole
+    try ends within TIMEOUT, however slowly the webhook answers."""
+    parts = urllib.parse.urlsplit(url)
+    kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = kind(parts.hostname, parts.port, timeout=TIMEOUT)
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    result = []
+
+    def run():
+        try:
+            connection.request("POST", path, body=data, headers=HEADERS)
+            response = connection.getresponse()
+            ok = 200 <= response.status < 300
+            reply = response.read(MAX_REPLY) if read or not ok else b""
+            result.append((response.status, reply.decode("utf-8", "replace")))
+        except Exception as e:
+            result.append(e)
+
+    # A socket timeout bounds each read, not the try: a webhook that
+    # trickles its reply, or a name lookup that hangs, would hold the
+    # sender. So the try runs aside and is cut off at the deadline.
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(TIMEOUT)
+    if worker.is_alive():
+        sock = connection.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        raise TimeoutError("no whole answer within %d s" % TIMEOUT)
+    connection.close()
+    if isinstance(result[0], Exception):
+        raise result[0]
+    return result[0]
+
+
+def post(target, data):
     url = signed(target.url, target.secret) if target.secret else target.url
-    request = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-        reply = response.read()
-    problem = refusal(target.format, reply.decode("utf-8", "replace"))
+    status, reply = attempt(url, data, target.format != "json")
+    # A redirect fails too: following one would send no body.
+    if not 200 <= status < 300:
+        raise RuntimeError("the webhook answered HTTP %d %s" % (status, reply[:200]))
+    problem = refusal(target.format, reply)
     if problem is not None:
         raise RuntimeError("the webhook answered %s" % problem)
 
 
 def send_all(target, waiting):
+    """POSTs each window that waits, in order, each piece within the
+    robot's rate, and tries each failed piece again alone."""
+    next_at = 0
     while True:
         body = waiting.get()
-        for tries, wait in enumerate(RETRY_WAITS + (None,), 1):
-            try:
-                post(target, body)
-                break
-            except Exception as e:
-                if wait is None:
-                    log("dropped a POST after %d tries: %s" % (tries, e))
-                else:
-                    log("POST failed, trying again in %d s: %s" % (wait, e))
-                    time.sleep(wait)
+        for data in target.requests(body):
+            for tries, wait in enumerate(RETRY_WAITS + (None,), 1):
+                time.sleep(max(0, next_at - time.monotonic()))
+                next_at = time.monotonic() + SPACING[target.format]
+                try:
+                    post(target, data)
+                    break
+                except Exception as e:
+                    if wait is None:
+                        log("dropped a POST after %d tries: %s" % (tries, e))
+                    else:
+                        log("POST failed, trying again in %d s: %s" % (wait, e))
+                        time.sleep(wait)
 
 
 def read_lines(lines):
@@ -314,7 +467,7 @@ def main():
         try:
             waiting.put_nowait(body)
         except queue.Full:
-            log("dropped a POST: %d wait for the webhook" % BACKLOG)
+            log("dropped a window: %d wait for the webhook" % BACKLOG)
 
     while True:
         try:
@@ -339,11 +492,12 @@ def main():
         if changed is None:
             continue
         id, new = changed
-        window.add(id, old, new, event.get("at") or int(time.time() * 1000))
+        window.add(howl, id, old, new, event.get("at") or int(time.time() * 1000))
         if due is None:
             due = time.monotonic() + merge
         if merge == 0:
             flush()
 
 
-main()
+if __name__ == "__main__":
+    main()
