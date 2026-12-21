@@ -1,8 +1,9 @@
 //! The Windows entry: the Win32 backend runs the app's window under the
-//! system's title bar, and a watched share and the preview each show in
-//! a screen of the device's, a native view whose visual NSH composes with
-//! its own drawing. The app's login item is a value of the `Run` key.
-//! The session's last input tells when the device is idle.
+//! system's title bar, over Mica where the system draws it, and a watched
+//! share and the preview each show in a screen of the device's, a native
+//! view whose visual NSH composes with its own drawing. The app's login
+//! item is a value of the `Run` key. The session's last input tells when
+//! the device is idle.
 
 #[allow(unsafe_code)]
 #[path = "win/idle.rs"]
@@ -10,6 +11,9 @@ mod idle;
 #[allow(unsafe_code)]
 #[path = "win/login.rs"]
 mod login;
+#[allow(unsafe_code)]
+#[path = "win/os.rs"]
+mod os;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -53,6 +57,9 @@ pub fn run() -> std::process::ExitCode {
     set_components(register);
     howl_desktop::use_screens();
     howl_desktop::use_system_title_bar();
+    if os::draws_backdrop() {
+        howl_desktop::use_system_backdrop();
+    }
     let root = howl_desktop::root();
     // Windows has no Info.plist: the runner registers these schemes for
     // the user and passes on a link from the command line, at launch or

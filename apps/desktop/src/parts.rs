@@ -50,6 +50,30 @@ pub fn fluent() -> bool {
     os() == Os::Windows
 }
 
+static SYSTEM_BACKDROP: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// The platform entry calls it before the app runs where the system draws
+/// Mica behind a window that asks for it.
+pub fn use_system_backdrop() {
+    let _ = SYSTEM_BACKDROP.set(());
+}
+
+/// The main window's base shows the system's Mica, as WinUI's base layer
+/// does, under every pick but 暖纸: the wallpaper's tint would replace its
+/// paper color.
+pub fn mica() -> bool {
+    SYSTEM_BACKDROP.get().is_some() && theme::picked() != theme::Appearance::Warm
+}
+
+/// The main window's base layer: clear over Mica, else the rail's color.
+pub fn base() -> Rgba {
+    if mica() {
+        colors().clear
+    } else {
+        colors().surface_rail
+    }
+}
+
 /// A tooltip: NSH shows the element given as it is, with no bubble, so
 /// every hint takes this one. A solid popover layer with its stroke and
 /// shadow on every platform, as AppKit's and WinUI's tooltips are; glass

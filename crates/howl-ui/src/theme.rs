@@ -387,6 +387,23 @@ mod tests {
         }
     }
 
+    /// The desktop window's base shows Windows' Mica under light and dark.
+    /// Mica falls back to a solid color with transparency off, on battery
+    /// saver and in an inactive window; text on the base reads on it.
+    #[test]
+    fn text_reads_on_the_mica_fallback() {
+        for (theme, mica) in [
+            (Theme::Light, rgba(0xf3f3f3ff)),
+            (Theme::Dark, rgba(0x202020ff)),
+        ] {
+            let p = theme.palette();
+            for (name, ink) in [("primary", p.text_primary), ("secondary", p.text_secondary)] {
+                let ratio = contrast(ink, mica);
+                assert!(ratio >= 4.5, "{theme:?} {name} on Mica: {ratio:.2}:1");
+            }
+        }
+    }
+
     /// On its ground an avatar's circle stands apart, and a name chip
     /// over the ground stays legible.
     #[test]

@@ -14,7 +14,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
-use crate::parts::{Typeset, dot, fluent, icon, icon_picture, tip};
+use crate::parts::{Typeset, base, dot, fluent, icon, icon_picture, tip};
 use crate::state::State;
 use crate::volume;
 
@@ -33,7 +33,7 @@ pub fn rail(state: State, system_title_bar: bool) -> View {
         .w(px(theme::RAIL_WIDTH))
         .flex_none()
         .pt(px(top))
-        .bg(move || colors().surface_rail)
+        .bg(base)
         .window_drag(true)
         .test_id("rail")
         .child(

@@ -12,13 +12,13 @@ use howl_ui::media;
 use howl_ui::onboarding::{Layout, Target};
 use howl_ui::strings;
 use howl_ui::theme::{self, colors};
-use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
+use nsh_core::desktop::{Backdrop, QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::Root;
 use nsh_core::element::desktop::{OpenChange, on_app_quit, on_reopen, set_quit_mode, window};
 use nsh_core::prelude::*;
 
 use crate::layer::{Layer, on};
-use crate::parts::{Typeset, fluent};
+use crate::parts::{Typeset, base, fluent, mica};
 use crate::state::State;
 use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 
@@ -178,7 +178,18 @@ pub fn App() -> impl IntoElement {
         .id("main")
         .title(strings::APP_NAME)
         .default_size(size(px(theme::WINDOW_WIDTH), px(theme::WINDOW_HEIGHT)))
-        .attributes(attributes);
+        .attributes(attributes)
+        // Bound apart from the rest: a pick turns Mica on or off while the
+        // window is open.
+        .attributes(|| {
+            let mut asked = WindowAttributes::default();
+            asked.backdrop = Some(if mica() {
+                Backdrop::Window
+            } else {
+                Backdrop::None
+            });
+            asked
+        });
     let launch = howl_ui::onboarding::launch(Layout::Desktop);
     match started {
         Some(state) => window
@@ -232,7 +243,7 @@ fn main(state: State) -> View {
         .flex_1()
         .flex_row()
         .relative()
-        .bg(move || colors().surface_rail)
+        .bg(base)
         .text_color(move || colors().text_primary)
         .child(
             when(
