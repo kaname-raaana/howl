@@ -179,24 +179,48 @@ It needs Python 3 and nothing else.
 It asks only for `presence.read`. The admin sees 读取成员上下线和语音状态 ("Read who is online and in voice") on its page before approving.
 It has no `presence` scope, so it never shows in a channel or the online list. It has no chat scopes: it reads no message and says nothing.
 
-1. Set `url` in `examples/presence-webhook/config.json` to your webhook.
+1. Set `url` in `examples/presence-webhook/config.json` to your webhook, and `format` to the robot it is, as in [Formats](#formats).
 2. Run it as any plugin: `./howl-bot run examples/presence-webhook --link -`, and paste the extension link.
 3. An admin approves `presence.read`. Until then the bot gets no `voice` events: it sends `online`, `offline` and `moved` only, and shows no one in voice.
 
 `config.json`:
 
 ```json
-{"url": "https://hooks.example.com/howl", "events": ["online", "offline", "voice_on", "voice_off", "moved"], "channels": [], "merge_seconds": 10}
+{"url": "https://hooks.example.com/howl", "format": "json", "events": ["online", "offline", "voice_on", "voice_off", "moved"], "channels": [], "merge_seconds": 10}
 ```
 
 - `url`: the webhook, `http://` or `https://`. Required.
+- `format`: the body each POST has, as in [Formats](#formats). Left out: `json`.
 - `events`: which changes to send. `online`, `offline`, `voice_on`, `voice_off` and `moved`. Empty or left out: all of them.
 - `channels`: channel names or ids. A change is sent when its channel is one of them; a move also when the channel it left is. Empty or left out: all channels.
 - `merge_seconds`: changes within this many seconds of the first one go out as one POST. `0`, the default, sends each change at once.
 
 The plugin reads `config.json` when it starts. A bad one stops it with the reason in the log, and the runner starts it again as after a crash.
 
-Each POST is a JSON object in UTF-8:
+### Formats
+
+A chat robot gets `text` below as a plain text message, one line per change.
+`json` sends the whole POST, so it needs a receiver of your own.
+
+| `format` | Robot | `url` to paste | Other keys |
+|---|---|---|---|
+| `json` | your own receiver | its URL | |
+| `wecom` | 企业微信群机器人 | `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…` | |
+| `feishu` | 飞书自定义机器人 | `https://open.feishu.cn/open-apis/bot/v2/hook/…` | |
+| `dingtalk` | 钉钉自定义机器人 | `https://oapi.dingtalk.com/robot/send?access_token=…` | `secret` |
+| `telegram` | Telegram bot | `https://api.telegram.org/bot<token>/sendMessage` | `chat_id` |
+| `slack` | Slack incoming webhook | `https://hooks.slack.com/services/…` | |
+
+1. Copy the robot's webhook address from the group's robot settings into `url`.
+2. 钉钉 wants one security setting on each robot. Pick 加签 and put the `SEC…` string it shows in `secret`; the plugin signs each try. An IP allowlist also works, with no `secret`. Custom keywords do not suit: the lines hold no fixed word.
+3. 飞书's security settings are optional. A keyword refuses lines without it, and the plugin does not make 签名校验's signature: leave both off, or use an IP allowlist.
+4. Telegram: `chat_id` is the group's id, such as `-1001234567890`, or `@name` for a public channel. Add the bot to the group first.
+
+A robot that answers 200 with an error in the body counts as a failed POST, as an HTTP error does: a nonzero `errcode` (企业微信, 钉钉), a nonzero `code` (飞书), or `"ok": false` (Telegram). The log shows the reply.
+
+### The POST
+
+Each POST in `json` is a JSON object in UTF-8:
 
 ```json
 {"server": "开黑群", "at": 1766325490000, "text": "阿青、老陈 上线 · 大厅\n阿岚 从 大厅 移至 游戏",
@@ -225,7 +249,7 @@ Events while the bot's link is down are lost: the next `hello` holds the new sta
 A try of a POST times out after 5 s. A failed POST is tried again after 1, 2 and 4 s, and then dropped with a line in the log.
 At most 64 POSTs wait for the webhook. Later ones are dropped and logged, so a slow webhook never stops the plugin from reading events.
 
-`python3 examples/presence-webhook/test_forward.py` runs the plugin on sample events against a webhook on 127.0.0.1 and checks what it sends. It takes about 25 s.
+`python3 examples/presence-webhook/test_forward.py` runs the plugin on sample events against a webhook on 127.0.0.1 and checks what it sends. It takes about 40 s.
 
 ## Failure rules
 
