@@ -45,13 +45,13 @@ pub use msg::{
     MAX_CHANNELS, MAX_CHAT_CHARS, MAX_COMMAND_ABOUT_CHARS, MAX_COMMAND_NAME, MAX_COMMANDS,
     MAX_COMMANDS_BYTES, MAX_EXTENSIONS, MAX_INVITES, MAX_KEPT_CHANNELS, MAX_MEMBERS, MAX_MENTIONS,
     MAX_NAME_CHARS, MAX_ONLINE, MAX_SHARES, MAX_WATCHERS, MOVE_BURST, MOVE_WINDOW, MemberInfo,
-    Mention, Open, PAGE, PAGE_BURST, PAGE_WINDOW, PING_INTERVAL, PRESENCE_REV, Posted, Presence,
-    RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, SHARE_GRACE, STATUS_BURST, STATUS_WINDOW,
-    SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal,
-    Spot, Token, UNREAD_MENTIONS, UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST,
-    WATCH_WINDOW, WELCOME_PARTS, Wants, bound_commands, check_commands, command_char, invoked,
-    now_ms, relay_bitrates, share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions,
-    valid_name, valid_say, valid_say_at,
+    Mention, Open, PAGE, PAGE_BURST, PAGE_WINDOW, PING_INTERVAL, PRESENCE_LINES, PRESENCE_REV,
+    Posted, Presence, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, SHARE_GRACE,
+    STATUS_BURST, STATUS_WINDOW, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    ShareInfo, ShareKind, ShareRefusal, Spot, Token, UNREAD_MENTIONS, UNREAD_PARTS, User, UserId,
+    VoiceState, WATCH_BURST, WATCH_WINDOW, WELCOME_PARTS, Wants, bound_commands, check_commands,
+    command_char, invoked, now_ms, relay_bitrates, share_fits, valid_chat, valid_chat_within,
+    valid_line, valid_mentions, valid_name, valid_say, valid_say_at,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

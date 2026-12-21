@@ -64,6 +64,11 @@ pub const HISTORY: usize = 24;
 /// The most chat messages one `Page` holds, so it fits one message as a
 /// `History` does.
 pub const PAGE: usize = HISTORY;
+/// The most presence lines one `History` or `Page` holds among its
+/// messages. A voice channel makes many more of them than messages, and
+/// each is small: with as few as the messages, they would crowd the
+/// messages out.
+pub const PRESENCE_LINES: usize = 4 * HISTORY;
 /// A server answers at most `PAGE_BURST` pages of one link in any
 /// `PAGE_WINDOW`, as each one costs a read of the disk and up to about
 /// 64 KB. A client that scrolls back fast asks for about 4 pages a second,
@@ -1328,8 +1333,9 @@ pub enum ServerMsg {
     NotSaid(SayId),
     /// The channel's last chat messages, oldest first, to a user who enters
     /// it: after the `Welcome` or the user's own `Moved`. From revision 5,
-    /// with the presence lines among them: the newest lines, at most
-    /// `HISTORY` of each kind, with no line between them left out.
+    /// with the presence lines among them, at most `PRESENCE_LINES`, and
+    /// no line between them left out: fewer messages only when more
+    /// presence lines than that came after them.
     History {
         channel: ChannelId,
         chats: Vec<Chat>,
@@ -1424,7 +1430,9 @@ pub enum ServerMsg {
     /// the channel's first message. It comes in its own time, between the
     /// other messages, as the disk answers. From revision 5, with the
     /// presence lines among them, as `History` holds them, and `start`
-    /// says they reach the channel's first line.
+    /// says they reach the channel's first line. A page may hold no
+    /// message and not reach the start: the next page goes on from its
+    /// oldest line.
     Page {
         channel: ChannelId,
         before: u64,
@@ -2215,7 +2223,7 @@ mod tests {
         assert!(fits(&ServerMsg::History {
             channel: ChannelId(u32::MAX),
             chats: Vec::new(),
-            events: vec![worst_presence(1); HISTORY],
+            events: vec![worst_presence(1); PRESENCE_LINES],
         }));
         let news = ServerMsg::Presence {
             channel: ChannelId(u32::MAX),

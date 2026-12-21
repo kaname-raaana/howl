@@ -6,10 +6,10 @@ use howl_proto::{
     Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
     ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, Invoke, KEPT_MENTIONS, KEPT_SAYS,
-    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PRESENCE_REV, PUT_BURST,
-    PUT_REFILL, Picture, Posted, Presence, Purpose, RELAY_BITRATES, SayId, Scopes, ServerInfo,
-    ServerMsg, ShareEnd, ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId, VoiceId,
-    VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
+    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PRESENCE_LINES,
+    PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, RELAY_BITRATES, SayId,
+    Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId,
+    VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -302,7 +302,7 @@ pub struct Kept {
     /// database's tail, kept here so that no one entering a channel waits
     /// for the disk.
     pub recent: HashMap<ChannelId, VecDeque<Chat>>,
-    /// As `recent`: each channel's last `HISTORY` presence lines.
+    /// As `recent`: each channel's last `PRESENCE_LINES` presence lines.
     pub events: HashMap<ChannelId, VecDeque<Presence>>,
     pub book: Book,
     pub index: Index,
@@ -1560,7 +1560,7 @@ impl Hub {
             return;
         }
         let events = self.events.entry(channel).or_default();
-        if events.len() == HISTORY {
+        if events.len() == PRESENCE_LINES {
             events.pop_front();
         }
         events.push_back(presence.clone());
@@ -1652,7 +1652,8 @@ impl Hub {
             true => VecDeque::new(),
             false => self.events.get(&channel).cloned().unwrap_or_default(),
         };
-        let (chats_start, events_start) = (chats.len() < HISTORY, events.len() < HISTORY);
+        let chats_start = chats.len() < HISTORY;
+        let events_start = events.len() < PRESENCE_LINES;
         let lines = store::lines((chats, chats_start), (events, events_start));
         ServerMsg::History {
             channel,
@@ -4174,15 +4175,17 @@ mod tests {
         assert_eq!(old, without_voice);
     }
 
-    /// The history a peer of revision 5 gets holds the presence lines among
-    /// the messages, at most `HISTORY` of each kind with none between them
-    /// left out; an older peer's holds its last `HISTORY` messages alone.
-    /// A newest message counts as unread, a newer presence line does not:
-    /// it moves the tail alone.
+    /// The history a peer of revision 5 gets holds the last `HISTORY`
+    /// messages and the presence lines among them, with none between them
+    /// left out: many more presence lines than messages after them leave
+    /// them in, and only more than `PRESENCE_LINES` crowd them out. An
+    /// older peer's holds its last `HISTORY` messages alone. A newest
+    /// message counts as unread, a newer presence line does not: it moves
+    /// the tail alone.
     #[test]
     fn history_and_unread_follow_the_revision_and_skip_presence_lines() {
         let (mut hub, _voice) = hub();
-        let mut link = join(&mut hub, [1; 32], 1, 8 * HISTORY);
+        let mut link = join(&mut hub, [1; 32], 1, 8 * PRESENCE_LINES);
         let ann = link.id;
         for _ in 0..HISTORY {
             hub.act(ann, 1, say_to(None, SayId::generate()));
@@ -4190,20 +4193,25 @@ mod tests {
         land(&mut hub);
         link.received();
         let said = hub.recent[&LOBBY].back().unwrap().seq;
-        for _ in 0..HISTORY {
-            hub.act(ann, 1, voice_off(true));
-            hub.act(ann, 1, voice_off(false));
-        }
-        land(&mut hub);
-        let ServerMsg::History { chats, events, .. } = hub.history(LOBBY, PRESENCE_REV) else {
-            panic!("no History")
+        let flip = |hub: &mut Hub, times| {
+            for _ in 0..times {
+                hub.act(ann, 1, voice_off(true));
+                hub.act(ann, 1, voice_off(false));
+            }
+            land(hub);
         };
-        assert_eq!(events.len(), HISTORY);
-        let oldest = events[0].seq;
-        assert!(
-            chats.iter().all(|c| c.seq > oldest),
-            "none left out between"
-        );
+        let history = |hub: &Hub| match hub.history(LOBBY, PRESENCE_REV) {
+            ServerMsg::History { chats, events, .. } => (chats, events),
+            _ => panic!("no History"),
+        };
+        flip(&mut hub, HISTORY);
+        let (chats, events) = history(&hub);
+        assert_eq!(chats.len(), HISTORY, "presence lines crowd out none");
+        assert_eq!(events.len(), 2 * HISTORY);
+        flip(&mut hub, PRESENCE_LINES / 2 - HISTORY + 1);
+        let (chats, events) = history(&hub);
+        assert_eq!(events.len(), PRESENCE_LINES);
+        assert_eq!(chats, [], "older than every presence line held");
         let ServerMsg::History { chats, events, .. } = hub.history(LOBBY, PRESENCE_REV - 1) else {
             panic!("no History")
         };
@@ -4214,6 +4222,29 @@ mod tests {
         assert_eq!(hub.lasts(WIRE_REV)[0], (LOBBY, said, tail));
         assert!(tail > said);
         assert_eq!(hub.reads.mark_of(ann, LOBBY), said, "read as its author");
+    }
+
+    /// A channel with fewer messages than `HISTORY` keeps them all in its
+    /// history, among more presence lines after them than `HISTORY`.
+    #[test]
+    fn a_channel_of_few_messages_keeps_them_among_many_presence_lines() {
+        let (mut hub, _voice) = hub();
+        let mut link = join(&mut hub, [1; 32], 1, 8 * PRESENCE_LINES);
+        let ann = link.id;
+        for _ in 0..3 {
+            hub.act(ann, 1, say_to(None, SayId::generate()));
+        }
+        for _ in 0..HISTORY {
+            hub.act(ann, 1, voice_off(true));
+            hub.act(ann, 1, voice_off(false));
+        }
+        land(&mut hub);
+        link.received();
+        let ServerMsg::History { chats, events, .. } = hub.history(LOBBY, PRESENCE_REV) else {
+            panic!("no History")
+        };
+        assert_eq!(chats.len(), 3);
+        assert_eq!(events.len(), 2 * HISTORY + 1, "with the login's");
     }
 
     /// The server stops: each member online goes offline in the history,
