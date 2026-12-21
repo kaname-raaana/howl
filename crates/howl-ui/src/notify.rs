@@ -242,7 +242,7 @@ struct Shown {
     /// The system's answer to the last request. `Default`: the system
     /// could not ask the user, so it asks as the app next comes to the
     /// front.
-    answer: Option<Permission>,
+    answer: Signal<Option<Permission>>,
 }
 
 impl Shown {
@@ -270,7 +270,7 @@ impl Notes {
             waiting: Vec::new(),
             shown: HashSet::new(),
             asking: false,
-            answer: None,
+            answer: signal(None),
         })));
         let this = notes.clone();
         effect(move || {
@@ -292,10 +292,15 @@ impl Notes {
         notes
     }
 
+    /// The system's answer to the last request; none before the first.
+    pub(crate) fn answer(&self) -> Signal<Option<Permission>> {
+        self.0.borrow().answer
+    }
+
     /// Asks for the permission the call's notification needs, unless the
     /// user answered already: the system would not ask again.
     fn call_began(&self) {
-        let answer = self.0.borrow().answer;
+        let answer = self.0.borrow().answer.get_untracked();
         if matches!(answer, None | Some(Permission::Default)) {
             self.ask();
         }
@@ -339,7 +344,7 @@ impl Notes {
                 close_notification(id);
             }
         }
-        let ask = if s.answer == Some(Permission::Default) {
+        let ask = if s.answer.get_untracked() == Some(Permission::Default) {
             came
         } else {
             !s.waiting.is_empty()
@@ -372,7 +377,7 @@ impl Notes {
     fn answered(&self, answer: Permission) {
         let mut s = self.0.borrow_mut();
         s.asking = false;
-        s.answer = Some(answer);
+        let last = s.answer;
         match answer {
             Permission::Granted => {
                 for note in std::mem::take(&mut s.waiting) {
@@ -387,6 +392,8 @@ impl Notes {
             Permission::Denied | Permission::Unavailable => s.waiting.clear(),
         }
         drop(s);
+        // Out of the borrow: the effects that follow it run now.
+        last.set(Some(answer));
         // Notes that came while it asked.
         self.settle(false);
     }
