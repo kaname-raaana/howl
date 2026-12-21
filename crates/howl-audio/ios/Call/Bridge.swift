@@ -11,6 +11,9 @@ private enum Command {
     case end
     /// The app came to the front, where alone an activity can start.
     case front
+    /// The app is about to quit: end every activity, signal, and take no
+    /// more commands.
+    case quit(DispatchSemaphore)
 }
 
 /// One consumer, so the commands reach ActivityKit in the order Rust sent
@@ -20,12 +23,24 @@ private let commands: AsyncStream<Command>.Continuation = {
     NotificationCenter.default.addObserver(
         forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
     ) { _ in continuation.yield(.front) }
+    // A call keeps the app running in the background, so a swipe in the
+    // app switcher reaches here; without it the activity would outlive
+    // the call until the next launch. iOS kills the app about five
+    // seconds after this notification, so the wait stops sooner.
+    NotificationCenter.default.addObserver(
+        forName: UIApplication.willTerminateNotification, object: nil, queue: nil
+    ) { _ in
+        let done = DispatchSemaphore(value: 0)
+        continuation.yield(.quit(done))
+        _ = done.wait(timeout: .now() + 3)
+    }
     Task.detached { await run(stream) }
     return continuation
 }()
 
 private func run(_ stream: AsyncStream<Command>) async {
-    // An activity outlives a process that the system or the user ended.
+    // An activity outlives a process that ended before `.quit` ran: a
+    // crash, or a kill by the system.
     for old in Activity<HowlCallAttributes>.activities {
         await old.end(nil, dismissalPolicy: .immediate)
     }
@@ -49,6 +64,12 @@ private func run(_ stream: AsyncStream<Command>) async {
             wanted = nil
             await current?.end(nil, dismissalPolicy: .immediate)
             current = nil
+        case .quit(let done):
+            for activity in Activity<HowlCallAttributes>.activities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            done.signal()
+            return
         }
     }
 }
