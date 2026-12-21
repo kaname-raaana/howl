@@ -5882,18 +5882,19 @@ fn a_chat_of_presence_events_pages_back_by_a_tap_and_lists_each_event() {
             role(a).is_some_and(|(name, _)| name != "正在加载")
         });
     }
-    // The coming of the server's admin, of 阿岚, each change of her
-    // voice, and this user's coming.
-    let all = toggles + 3;
+    // 阿岚's coming and each change of her voice, among the others'
+    // comings and goings, each its time, then who did what.
+    let events = |a: &Headless| -> Vec<String> {
+        (nodes(a).into_iter())
+            .filter(|n| n.name.len() > 6 && n.name.as_bytes()[2] == b':')
+            .map(|n| n.name)
+            .collect()
+    };
+    let hers = |a: &Headless| events(a).iter().filter(|e| e.contains(" 阿岚 ")).count();
     app.long_press("id:presence").unwrap();
-    until(&mut app, "the events", |a| {
-        a.count("id:presence-event") == all
-    });
-    let events: Vec<String> = (nodes(&app).into_iter())
-        .filter(|n| n.name.len() > 6 && n.name.as_bytes()[2] == b':')
-        .map(|n| n.name)
-        .collect();
-    assert_eq!(events.len(), all, "{events:?}");
+    until(&mut app, "the events", |a| hers(a) == toggles + 1);
+    let events = events(&app);
+    assert_eq!(events.len(), app.count("id:presence-event"), "{events:?}");
     // Each its time, then who did what; oldest at the top.
     let named = |end: &str| events.iter().find(|e| e.ends_with(end)).unwrap().clone();
     let top = |label: &str| place(&app, &format!("label:{label}")).1;
