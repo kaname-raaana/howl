@@ -9,7 +9,7 @@ use howl_proto::{
     LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PRESENCE_LINES,
     PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, RELAY_BITRATES, SayId,
     Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId,
-    VoiceId, VoiceSetup, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
+    VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -659,11 +659,11 @@ impl Hub {
         let (from, old_name) = was.unzip();
         if old_name.is_some_and(|old| old != me.name) {
             let name = &me.name;
-            self.tell_extensions(|_| {
-                Some(ExtEvent::Renamed {
+            self.tell_extensions(|_, _| {
+                vec![ExtEvent::Renamed {
                     id,
                     name: name.clone(),
-                })
+                }]
             });
         }
         self.went(&me, from, Some(spot(&place)), now_ms());
@@ -1697,38 +1697,44 @@ impl Hub {
                 self.unsaved_events.push_back((channel, presence));
             }
         }
-        self.tell_extensions(|(ext, scopes, rev)| match (from, to) {
-            (None, Some(_)) => (ext != id).then(|| ExtEvent::Joined(user.clone(), at)),
-            (Some(f), None) => Some(ExtEvent::Left(id, Some(f.channel), at)),
-            (Some(f), Some(t)) if f.channel != t.channel => Some(ExtEvent::Moved {
+        // A change of channel and of voice at once, as a login that
+        // replaces a session may bring, is a move, then the voice there.
+        self.tell_extensions(|scopes, rev| {
+            let reads = scopes.contains(Scopes::PRESENCE_READ) && rev >= PRESENCE_REV;
+            let voice = |t: Spot| ExtEvent::Voice {
                 id,
                 channel: t.channel,
-                from: Some(f.channel),
+                on: t.voice,
                 at,
-            }),
-            (Some(_), Some(t)) => {
-                let reads = scopes.contains(Scopes::PRESENCE_READ) && rev >= PRESENCE_REV;
-                reads.then_some(ExtEvent::Voice {
-                    id,
-                    channel: t.channel,
-                    on: t.voice,
-                    at,
-                })
+            };
+            match (from, to) {
+                (None, Some(_)) => vec![ExtEvent::Joined(seen_by(user, scopes), at)],
+                (Some(f), None) => vec![ExtEvent::Left(id, Some(f.channel), at)],
+                (Some(f), Some(t)) => {
+                    let moved = (f.channel != t.channel).then_some(ExtEvent::Moved {
+                        id,
+                        channel: t.channel,
+                        from: Some(f.channel),
+                        at,
+                    });
+                    let voiced = (reads && f.voice != t.voice).then(|| voice(t));
+                    moved.into_iter().chain(voiced).collect()
+                }
+                (None, None) => Vec::new(),
             }
-            (None, None) => None,
         });
     }
 
-    /// Tells each extension online what `event` gives it, by its id, its
-    /// scopes and its link's revision.
-    fn tell_extensions(&mut self, event: impl Fn((UserId, Scopes, u16)) -> Option<ExtEvent>) {
+    /// Tells each extension online what `events` gives it, by its scopes
+    /// and its link's revision.
+    fn tell_extensions(&mut self, events: impl Fn(Scopes, u16) -> Vec<ExtEvent>) {
         let links: Vec<_> = (self.online.iter())
             .filter(|(_, s)| matches!(s.out, Out::Extension(_)))
             .map(|(ext, s)| (*ext, self.scopes(*ext), s.rev))
             .collect();
-        for link in links {
-            if let Some(e) = event(link) {
-                self.tell(link.0, e);
+        for (ext, scopes, rev) in links {
+            for event in events(scopes, rev) {
+                self.tell(ext, event);
             }
         }
     }
@@ -2020,6 +2026,7 @@ impl Hub {
         // Those within their grace are still online to extensions: one
         // back in time makes no `Joined`.
         users.extend(self.dropped.values().map(|d| d.user.clone()));
+        let users = users.iter().map(|u| seen_by(u, scopes)).collect();
         let info = self.book.info.clone();
         let welcome = ExtEvent::welcome(id, scopes, info, users, rev);
         for (permit, event) in first.zip(welcome) {
@@ -2043,12 +2050,13 @@ impl Hub {
             stored: VecDeque::new(),
             held: VecDeque::new(),
         };
+        // Before its link is online: its welcome holds it as it lands.
+        self.went(&me, was, present.then_some(spot(&place)), now_ms());
         self.online.insert(id, session);
         self.hold(id, kept, Held::Welcome(saved));
         if present {
             self.send(To::AllBut(id), ServerMsg::Joined(me.clone()));
         }
-        self.went(&me, was, present.then_some(spot(&place)), now_ms());
         self.send(To::All, self.extensions());
     }
 
@@ -2217,6 +2225,27 @@ fn event(msg: &ServerMsg, me: UserId, scopes: Scopes) -> Option<ExtEvent> {
     })
 }
 
+/// The voice state an extension sees of one whose voice it may not see.
+const NO_VOICE: VoiceState = VoiceState {
+    muted: false,
+    deafened: false,
+    off: true,
+};
+
+/// `user` as an extension of `scopes` sees them: in voice or not only
+/// with `PRESENCE_READ`, else out of it, as everyone, so the state tells
+/// nothing. A bot holds no voice, so it is never in it.
+fn seen_by(user: &User, scopes: Scopes) -> User {
+    let state = match scopes.contains(Scopes::PRESENCE_READ) && !user.bot {
+        true => user.state,
+        false => NO_VOICE,
+    };
+    User {
+        state,
+        ..user.clone()
+    }
+}
+
 /// Where a user is, as presence lines tell it.
 fn spot(place: &Place) -> Spot {
     Spot {
@@ -2248,7 +2277,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality, VoiceState};
+    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality};
 
     use super::*;
     use crate::index::Meta;
@@ -3976,6 +4005,12 @@ mod tests {
 
     const LOBBY: ChannelId = ChannelId(1);
     const SIDE: ChannelId = ChannelId(2);
+    /// Out of voice, as a login with `off` starts.
+    const OUT: VoiceState = VoiceState {
+        off: true,
+        muted: false,
+        deafened: false,
+    };
     /// Out of voice, with the user's mute and deafen kept for their return.
     const OFF: VoiceState = VoiceState {
         off: true,
@@ -4130,6 +4165,7 @@ mod tests {
     /// with each change, each stamped with its time: who comes, goes and
     /// moves to every one, and who joins or leaves voice only with
     /// `PRESENCE_READ` on a link of revision 5: an older one cannot read it.
+    /// One without the scope sees no voice state of whoever joins.
     #[test]
     fn an_extension_hears_presence_with_its_time_and_voice_with_its_scope() {
         let (mut hub, _voice) = hub();
@@ -4171,8 +4207,209 @@ mod tests {
             .filter(|e| !matches!(e, ExtEvent::Voice { .. }))
             .cloned()
             .collect();
-        assert_eq!(base, without_voice);
         assert_eq!(old, without_voice);
+        let unscoped: Vec<_> = (without_voice.into_iter())
+            .map(|e| match e {
+                ExtEvent::Joined(u, at) => ExtEvent::Joined(
+                    User {
+                        state: NO_VOICE,
+                        ..u
+                    },
+                    at,
+                ),
+                e => e,
+            })
+            .collect();
+        assert_eq!(base, unscoped);
+    }
+
+    /// The users of an extension's welcome, with the `Online` after it.
+    fn welcomed(hub: &mut Hub, (key, conn): ([u8; 32], u64), scopes: Scopes) -> Vec<User> {
+        let (login, mut rx) = ext_login(hub, (key, conn), "late", (scopes, scopes), &[]);
+        hub.join_extension(login);
+        (ext_heard(&mut rx).into_iter())
+            .flat_map(|e| match e {
+                ExtEvent::Welcome { users, .. } | ExtEvent::Online(users) => users,
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// An extension sees who is in voice only with `PRESENCE_READ`: to one
+    /// without it, a member who logs in in voice and one who logs in out
+    /// of it look the same, as they join and in its welcome. No extension
+    /// sees a bot in voice: it holds none.
+    #[test]
+    fn an_extension_sees_voice_only_with_its_scope_and_never_a_bots() {
+        let (mut hub, _voice) = hub();
+        let (read, shown) = (Scopes::PRESENCE_READ, Scopes::PRESENCE);
+        let dice = UserId([6; 32]);
+        let _dice = join_ext(&mut hub, ([6; 32], 6), "dice", (shown, shown), &[]);
+        let mut plain = join_bot(&mut hub, [9; 32], 9);
+        let mut reads = join_ext(&mut hub, ([8; 32], 8), "feed", (read, read), &[]);
+        let mut links = Vec::new();
+        for (n, off) in [(1, false), (2, true)] {
+            let invite = Some(hub.book.member_invite());
+            let (login, link) = login([n; 32], n.into(), 64, invite);
+            hub.join(Login { off, ..login }, Vec::new());
+            links.push(link);
+        }
+        let [ann, bob] = [UserId([1; 32]), UserId([2; 32])];
+        let states = |events: Vec<ExtEvent>| -> Vec<(UserId, VoiceState)> {
+            (events.into_iter())
+                .filter_map(|e| match e {
+                    ExtEvent::Joined(u, _) => Some((u.id, u.state)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let on = VoiceState::default();
+        assert_eq!(
+            states(ext_heard(&mut plain)),
+            [(ann, NO_VOICE), (bob, NO_VOICE)]
+        );
+        assert_eq!(states(ext_heard(&mut reads)), [(ann, on), (bob, OUT)]);
+
+        let state_of = |users: &[User], id| users.iter().find(|u| u.id == id).unwrap().state;
+        let users = welcomed(&mut hub, ([7; 32], 7), Scopes::CHAT_WRITE);
+        let seen = [ann, bob, dice].map(|id| state_of(&users, id));
+        assert_eq!(seen, [NO_VOICE; 3]);
+        let users = welcomed(&mut hub, ([5; 32], 5), read);
+        let seen = [ann, bob, dice].map(|id| state_of(&users, id));
+        assert_eq!(seen, [on, OUT, NO_VOICE]);
+        assert!(!hub.online[&dice].place.state.off, "members see it as ever");
+    }
+
+    /// A login that changes channel and voice at once, replacing a session
+    /// or back within the grace, tells an extension with `PRESENCE_READ`
+    /// of the move, then of the voice where it went, at one time; one
+    /// without the scope hears of the move alone.
+    #[test]
+    fn a_login_that_moves_and_changes_voice_tells_both() {
+        let (mut hub, _voice) = hub();
+        let read = Scopes::PRESENCE_READ;
+        let mut reads = join_ext(&mut hub, ([8; 32], 8), "feed", (read, read), &[]);
+        let mut plain = join_bot(&mut hub, [9; 32], 9);
+        let link = join(&mut hub, [1; 32], 1, 64);
+        let ann = link.id;
+        ext_heard(&mut reads);
+        ext_heard(&mut plain);
+        let back = |hub: &mut Hub, conn, channel, off| {
+            let (login, link) = login([1; 32], conn, 64, None);
+            let name = "u1".into();
+            let channel = Some(channel);
+            hub.join(
+                Login {
+                    channel,
+                    off,
+                    name,
+                    ..login
+                },
+                Vec::new(),
+            );
+            link
+        };
+        let _replaced = back(&mut hub, 2, SIDE, true);
+        let heard = ext_heard(&mut reads);
+        let [
+            ExtEvent::Moved {
+                id,
+                channel: SIDE,
+                from: Some(LOBBY),
+                at,
+            },
+            ExtEvent::Voice {
+                id: voiced,
+                channel: SIDE,
+                on: false,
+                at: then,
+            },
+        ] = heard[..]
+        else {
+            panic!("{heard:?}")
+        };
+        assert_eq!((id, voiced, at), (ann, ann, then));
+        let plain_heard = ext_heard(&mut plain);
+        assert!(
+            matches!(plain_heard[..], [ExtEvent::Moved { channel: SIDE, .. }]),
+            "{plain_heard:?}"
+        );
+
+        hub.leave(2, Ending::Lost);
+        let _back = back(&mut hub, 3, LOBBY, false);
+        let heard = ext_heard(&mut reads);
+        assert!(
+            matches!(
+                heard[..],
+                [
+                    ExtEvent::Moved {
+                        channel: LOBBY,
+                        from: Some(SIDE),
+                        ..
+                    },
+                    ExtEvent::Voice {
+                        channel: LOBBY,
+                        on: true,
+                        ..
+                    },
+                ]
+            ),
+            "{heard:?}"
+        );
+    }
+
+    /// A bot granted `PRESENCE` while online hears itself join, then its
+    /// own moves, and itself leave as the grant goes; one that logs in
+    /// shown holds itself in its welcome and hears no join of its own.
+    #[test]
+    fn a_bot_hears_itself_join_when_first_shown() {
+        let (mut hub, _voice) = hub();
+        let (read, shown) = (Scopes::PRESENCE_READ, Scopes::PRESENCE);
+        let id = UserId([6; 32]);
+        let mut dice = join_ext(&mut hub, ([6; 32], 6), "dice", (read, read | shown), &[]);
+        hub.book.extensions.get_mut(&id).unwrap().grant = read | shown;
+        hub.regranted(id, read);
+        let heard = ext_heard(&mut dice);
+        assert!(
+            matches!(&heard[..], [ExtEvent::Granted(_), ExtEvent::Joined(u, _)]
+                if u.id == id && u.state.off),
+            "{heard:?}"
+        );
+        let to_side = ExtAct::Move {
+            re: 1,
+            channel: SIDE,
+        };
+        hub.act(id, 6, Act::Ext(to_side));
+        let heard = ext_heard(&mut dice);
+        assert!(
+            matches!(heard[0], ExtEvent::Moved { id: m, channel: SIDE, .. } if m == id),
+            "{heard:?}"
+        );
+        hub.book.extensions.get_mut(&id).unwrap().grant = read;
+        hub.regranted(id, read | shown);
+        let heard = ext_heard(&mut dice);
+        assert!(
+            matches!(heard[..], [ExtEvent::Granted(_), ExtEvent::Left(m, Some(SIDE), _)] if m == id),
+            "{heard:?}"
+        );
+
+        let (login, mut again) = ext_login(
+            &mut hub,
+            ([6; 32], 7),
+            "dice",
+            (read | shown, read | shown),
+            &[],
+        );
+        hub.join_extension(login);
+        let heard = ext_heard(&mut again);
+        let ExtEvent::Welcome { users, .. } = &heard[0] else {
+            panic!("{heard:?}")
+        };
+        assert!(users.iter().any(|u| u.id == id));
+        assert!(
+            !heard.iter().any(|e| matches!(e, ExtEvent::Joined(..))),
+            "{heard:?}"
+        );
     }
 
     /// The history a peer of revision 5 gets holds the last `HISTORY`
