@@ -394,8 +394,8 @@ impl Default for Live {
     }
 }
 
-/// What the phone's call notification shows of the call, apart from its
-/// words: `Live::call_notice`.
+/// What the phone's call notification or Live Activity shows of the
+/// call, apart from its words: `Live::call_notice`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CallShown {
     channel: String,
@@ -1089,12 +1089,12 @@ impl Live {
         }
     }
 
-    /// What the phone's call notification shows, all of one call: this
-    /// user's channel while the call's room shows, and the mic key and the
-    /// leave key as the call bar has them. Out of a call it shows none of
-    /// them, also while another server keeps this user in its voice: the
-    /// keys act on the call only. A failing device gives no mic key, as
-    /// only the app says why.
+    /// What the phone's call notification or Live Activity shows, all of
+    /// one call: this user's channel while the call's room shows, and the
+    /// mic key and the leave key as the call bar has them. Out of a call it
+    /// shows none of them, also while another server keeps this user in
+    /// its voice: the keys act on the call only. A failing device gives no
+    /// mic key, as only the app says why.
     pub(crate) fn call_notice(&self) -> CallShown {
         let call = self.call().map(|s| self.shown(s));
         let mic = match self.mic() {

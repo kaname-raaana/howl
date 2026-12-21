@@ -127,8 +127,8 @@ pub enum Event {
     /// window. Until then a sharer's badge does not watch, and the share
     /// button does nothing.
     Device(Device),
-    /// A press on the system's controls of the call, such as Android's
-    /// call notification.
+    /// A press on the system's controls of the call: Android's call
+    /// notification or iOS's Live Activity.
     Control(CallControl),
 }
 
