@@ -108,11 +108,12 @@ impl Side {
         std::iter::once(self.into()).chain(setting)
     }
 
-    /// What stays once its top page went back: 我 under a setting's page.
-    fn back(self) -> Option<Side> {
-        match self {
-            Side::Me(Some(_)) => Some(Side::Me(None)),
-            Side::Me(None) | Side::Inbox => None,
+    /// What stays once `page`, one of its pages, went back: 我 under a
+    /// setting's page; nothing once 我 or 通知 went.
+    fn back_from(self, page: Page) -> Option<Side> {
+        match page {
+            Page::Setting(_) => Some(Side::Me(None)),
+            _ => None,
         }
     }
 }
@@ -210,18 +211,23 @@ impl Route {
         }
     }
 
-    /// The route once `page` went back, when it is on top; else as it is.
+    /// The route once `page` went back; without it, as it is. A page the
+    /// app pushed while a pop ran stands over the popped one here but not
+    /// on the screen: iOS reports the popped pages after the pop, bottom
+    /// to top, so the report can name a page that is not on top. So a page
+    /// that went takes along the pages that stand only on it, in any
+    /// report order, and 通知 or 我 over a room page stays on the root.
     pub fn back_from(self, page: Page) -> Route {
-        if self.top() != page {
+        if !self.pages().contains(&page) {
             return self;
         }
         match self {
+            Route::Room(..) if page == Page::Room => self.without_room(),
             Route::Room(room, Some(Over::Side(side))) => {
-                Route::Room(room, side.back().map(Over::Side))
+                Route::Room(room, side.back_from(page).map(Over::Side))
             }
-            Route::Room(room, Some(_)) => Route::Room(room, None),
-            Route::Root(side) => Route::Root(side.and_then(Side::back)),
-            Route::Room(_, None) => Route::Root(None),
+            Route::Room(room, _) => Route::Room(room, None),
+            Route::Root(side) => Route::Root(side.and_then(|s| s.back_from(page))),
         }
     }
 
@@ -1203,7 +1209,11 @@ pub(crate) mod tests {
             voice.back_from(Page::Setting(Setting::Voice)),
             Route::Root(me(None))
         );
-        assert_eq!(voice.back_from(Page::Me), voice, "not on top");
+        assert_eq!(
+            voice.back_from(Page::Me),
+            Route::Root(None),
+            "the setting's page goes with 我"
+        );
         assert_eq!(voice.with_side(Side::Me(None)), Route::Root(me(None)));
 
         let over_room = Route::Room(room, me(None).map(Over::Side)).with_setting(Setting::Look);
@@ -1221,6 +1231,89 @@ pub(crate) mod tests {
         ] {
             assert_eq!(elsewhere.with_setting(Setting::Voice), elsewhere);
         }
+    }
+
+    /// A page the stack reports gone takes the pages over it along, on
+    /// top or not: 通知 or 我 over a room page stays on the root, a page
+    /// that stands only on it goes. A page not in the route changes
+    /// nothing.
+    #[test]
+    fn a_page_that_went_back_takes_the_pages_over_it() {
+        let room = on(&mk_server(1, 2, Status::Online), 1);
+        let me = |s| Some(Side::Me(s));
+        let over_room = |side: Option<Side>| Route::Room(room, side.map(Over::Side));
+        for (route, page, then) in [
+            (over_room(me(None)), Page::Room, Route::Root(me(None))),
+            (
+                over_room(me(Some(Setting::Look))),
+                Page::Room,
+                Route::Root(me(Some(Setting::Look))),
+            ),
+            (
+                over_room(Some(Side::Inbox)),
+                Page::Room,
+                Route::Root(Some(Side::Inbox)),
+            ),
+            (
+                Route::Room(room, Some(Over::Chat)),
+                Page::Room,
+                Route::Root(None),
+            ),
+            (
+                Route::Room(room, Some(Over::Watch { fullscreen: true })),
+                Page::Room,
+                Route::Root(None),
+            ),
+            (
+                over_room(me(Some(Setting::Look))),
+                Page::Me,
+                Route::Room(room, None),
+            ),
+            (
+                Route::Root(me(Some(Setting::Voice))),
+                Page::Me,
+                Route::Root(None),
+            ),
+            (Route::Root(me(None)), Page::Room, Route::Root(me(None))),
+            (
+                Route::Room(room, Some(Over::Chat)),
+                Page::Watch,
+                Route::Room(room, Some(Over::Chat)),
+            ),
+        ] {
+            assert_eq!(route.back_from(page), then, "{page:?} from {route:?}");
+        }
+    }
+
+    /// The tap that opens 我 can land while the room page's pop runs: the
+    /// stack pushes 我 over the root and reports the room page gone. Back
+    /// from 我 then shows the root, and a channel tap opens its room page
+    /// again.
+    #[test]
+    fn a_channel_opens_its_page_after_me_came_during_the_room_page_s_pop() {
+        in_app(|| {
+            let state = State::new();
+            let a = with_channel(mk_server(1, 2, Status::Online), 2, "游戏开黑");
+            state.live.apply(state, Update::Servers(vec![a.clone()]));
+            state.live.picked.set(Some(a.key));
+            state.open_channel(ChannelId(1));
+            assert_eq!(state.route.get_untracked(), Route::Room(on(&a, 1), None));
+
+            // Back pops the room page; before the pop ends, the user's own
+            // row on the root opens 我.
+            state.show_side(Side::Me(None));
+            state.back_from(Page::Room);
+            assert_eq!(
+                state.route.get_untracked().pages(),
+                [Page::Me],
+                "我 over the root, as the stack shows it"
+            );
+            state.back_from(Page::Me);
+            assert_eq!(state.route.get_untracked(), Route::Root(None));
+
+            state.open_channel(ChannelId(2));
+            assert_eq!(state.route.get_untracked(), Route::Room(on(&a, 2), None));
+        });
     }
 
     fn with_channel(mut a: Server, id: u32, name: &str) -> Server {
