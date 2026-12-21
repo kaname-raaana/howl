@@ -449,12 +449,15 @@ impl VoiceStarts {
 }
 
 /// Hands `send` each change of the call's notice, with when the call
-/// began by `now`.
+/// began by `now`, and the notice again once the app may notify,
+/// `granted`: Android drops a call's notification posted before that.
 fn call_notices(
     live: Live,
+    granted: impl Fn() -> bool + 'static,
     now: impl Fn() -> u64 + 'static,
     send: impl Fn(CallNotice<'_>) + 'static,
 ) {
+    let granted = computed(granted);
     let notice = computed(move || live.call_notice());
     let voiced = computed(move || live.voiced());
     let starts = Rc::new(RefCell::new(VoiceStarts::default()));
@@ -465,6 +468,8 @@ fn call_notices(
         move || voiced.with(|v| starts.borrow_mut().keep(v))
     });
     effect(move || {
+        // Read only to send the same notice again.
+        granted.get();
         notice.with(|n| {
             let since = starts.borrow_mut().of(n.key, now());
             send(n.words(since));
@@ -558,9 +563,16 @@ pub fn start(
     });
     // The words go before the first block, and again in each language the
     // user picks: the notification can show as soon as a server is online,
-    // before the room names a channel. Only a change goes to the system,
-    // which drops a notification's updates beyond a few a second.
-    call_notices(live, now_ms, howl_client::set_call_notice);
+    // before the room names a channel. Only a change, or the grant to
+    // notify, goes to the system, which drops a notification's updates
+    // beyond a few a second.
+    let answer = notes.answer();
+    call_notices(
+        live,
+        move || answer.get() == Some(notify::Permission::Granted),
+        now_ms,
+        howl_client::set_call_notice,
+    );
     effect(|| {
         howl_client::set_share_notice(ShareNotice {
             channel: strings::SHARE_NOTICE_CATEGORY.get(),
@@ -2360,6 +2372,7 @@ mod tests {
             let sent = Rc::new(RefCell::new(Vec::new()));
             call_notices(
                 live,
+                || false,
                 {
                     let c = Rc::clone(&clock);
                     move || c.get()
@@ -2446,6 +2459,31 @@ mod tests {
                 (a, Some(70)),
                 "joined again"
             );
+        });
+    }
+
+    /// The grant to notify sends the call's notice again as it was:
+    /// Android dropped the one before.
+    #[test]
+    fn a_grant_sends_the_call_notice_again() {
+        with_live(|live, _| {
+            let granted = signal(false);
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            call_notices(live, move || granted.get(), || 5, {
+                let sent = Rc::clone(&sent);
+                move |n| sent.borrow_mut().push((n.server.to_owned(), n.since))
+            });
+            live.settings.set(Some(Settings {
+                active: Some(A),
+                ..fixture::settings()
+            }));
+            live.servers.set(vec![online(A)]);
+            let call = (online(A).label, Some(5));
+            assert_eq!(sent.borrow().last(), Some(&call));
+            let before = sent.borrow().len();
+            granted.set(true);
+            assert_eq!(sent.borrow().len(), before + 1);
+            assert_eq!(sent.borrow().last(), Some(&call));
         });
     }
 
