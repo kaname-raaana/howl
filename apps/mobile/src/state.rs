@@ -211,11 +211,12 @@ impl Route {
         }
     }
 
-    /// The route once `page` went back; without it, as it is. The stack
-    /// reports each page the user popped, bottom to top, and a page the
+    /// The route once `page` went back; without it, as it is. A page the
     /// app pushed while a pop ran stands over the popped one here but not
-    /// on the screen. So a page that went takes along the pages that
-    /// stand only on it, and 通知 or 我 over a room page stays on the root.
+    /// on the screen: iOS reports the popped pages after the pop, bottom
+    /// to top, so the report can name a page that is not on top. So a page
+    /// that went takes along the pages that stand only on it, in any
+    /// report order, and 通知 or 我 over a room page stays on the root.
     pub fn back_from(self, page: Page) -> Route {
         if !self.pages().contains(&page) {
             return self;
