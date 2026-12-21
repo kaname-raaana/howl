@@ -5754,8 +5754,10 @@ fn the_chat_moves_only_for_messages() {
     });
 }
 
-/// A note on a room page floats above its field: above the bars, or above
-/// the keyboard while it is up.
+/// A note over a chat page floats above its field: above the bars, or
+/// above the keyboard while it is up. The chat of another channel holds no
+/// presence line of this user's call, so who comes into the call shows as
+/// a note over it.
 #[test]
 fn a_note_on_a_room_page_floats_above_the_field() {
     let Some(_one) = own_app() else { return };
@@ -5768,7 +5770,10 @@ fn a_note_on_a_room_page_floats_above_the_field() {
         };
         let mut app = boot(Os::Android, &dirs.path().join("me"), device);
         welcome(&mut app, &link);
-        open_chat(&mut app);
+        to_channels(&mut app);
+        let game = channel_key(&app, "游戏开黑");
+        choose_held(&mut app, &game, "view-messages");
+        app.wait_id("id:page-chat");
         app.wait_id("id:message");
         let _deer = Peer::join(&dirs.path().join("lu"), &link, "小鹿", 0, false);
         until(&mut app, "小鹿's note", |a| a.count("id:note") == 1);
@@ -5778,6 +5783,29 @@ fn a_note_on_a_room_page_floats_above_the_field() {
             "keyboard {keyboard}: the note {note:?} covers the field {field:?}"
         );
     }
+}
+
+/// Who comes into this user's call shows on the open chat page of its
+/// channel as a quiet presence line, merged with this user's own coming,
+/// and no note floats over it.
+#[test]
+fn the_chat_page_shows_who_came_as_a_presence_line_not_a_note() {
+    let Some(_one) = own_app() else { return };
+    let (link, _) = server("杭州");
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = enter(Os::Ios, &dirs.path().join("me"), &link);
+    open_chat(&mut app);
+    app.wait_id("id:message");
+    let _deer = Peer::join(&dirs.path().join("lu"), &link, "小鹿", 0, false);
+    let line = |a: &Headless| {
+        (nodes(a).into_iter())
+            .find(|n| n.name.contains("、小鹿 上线并加入语音，"))
+            .map(|n| n.role)
+    };
+    until(&mut app, "the line", |a| line(a).is_some());
+    assert_eq!(line(&app), Some(Some(AccessibilityRole::Text)));
+    assert_eq!(app.count("id:presence"), 1);
+    assert_eq!(app.count("id:note"), 0, "no note over the chat");
 }
 
 /// Android's sheets are Material bottom sheets: a handle screen readers
