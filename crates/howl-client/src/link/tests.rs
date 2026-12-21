@@ -240,6 +240,7 @@ async fn log_in_server(
         open: Opener::new(&setup.c2s),
     };
     let dial = Dial {
+        channel: None,
         addr: addr.to_string(),
         me: me(),
         server: *key.public(),
@@ -580,10 +581,12 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
             },
         },
         ServerMsg::History {
+            events: Vec::new(),
             channel: ChannelId(1),
             chats: vec![pictured(10, 10), pictured(2049, 10)],
         },
         ServerMsg::History {
+            events: Vec::new(),
             channel: ChannelId(2),
             chats: Vec::new(),
         },
@@ -592,6 +595,7 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         page(1, 1, vec![1]),
         page(1, 9, vec![3, 2]),
         ServerMsg::Page {
+            events: Vec::new(),
             channel: ChannelId(1),
             before: 9,
             chats: vec![pictured(2049, 10)],
@@ -827,6 +831,7 @@ async fn an_unknown_message_is_dropped_and_the_link_stays() {
 /// A page of `channel` before `before`, of messages numbered `seqs`.
 fn page(channel: u32, before: u64, seqs: Vec<u64>) -> ServerMsg {
     ServerMsg::Page {
+        events: Vec::new(),
         channel: ChannelId(channel),
         before,
         chats: (seqs.into_iter())
@@ -894,6 +899,7 @@ async fn a_login_that_gets_no_answer_times_out() {
     held(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dial = Dial {
+            channel: None,
             addr: listener.local_addr().unwrap().to_string(),
             me: me(),
             server: *Keypair::generate().public(),

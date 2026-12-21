@@ -1,13 +1,14 @@
 //! A server's chat as this client holds it, by channel: each channel's last
-//! `RETAIN` messages the server numbered, which the store keeps too, and
-//! every message of this user's that it has not. The channel open also
-//! holds, in memory alone, the older pages the user asked for.
+//! `RETAIN` lines the server numbered, messages and presence lines, which
+//! the store keeps too, and every message of this user's that it has not.
+//! The channel open also holds, in memory alone, the older pages the user
+//! asked for.
 
 use std::collections::HashMap;
 
 use howl_proto::{
-    ChannelId, ChatFile, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture, SayId,
-    Scopes, invoked,
+    ChannelId, ChatFile, ExtensionInfo, Hash, Invoke, MAX_MENTIONS, Mention, Picture, Presence,
+    SayId, Scopes, invoked,
 };
 
 use crate::view::{Color, Delivery, Names, UserId, id_suffix};
@@ -169,14 +170,21 @@ pub fn command(text: &str, picked: Option<Invoke>, bots: &[ExtensionInfo]) -> Op
     }
 }
 
+/// The window of a channel the store keeps, and the older pages, hold
+/// every numbered line of both kinds between their oldest and newest seq:
+/// a line leaves the window oldest first, whatever its kind.
 #[derive(Default)]
 struct Channel {
-    /// The window the store keeps. In time order.
+    /// The window's messages. In time order.
     lines: Vec<Line>,
-    /// Numbered lines older than every numbered one in `lines`, in memory
-    /// alone; only the open channel has any. In time order.
+    /// The window's presence lines. In seq order.
+    events: Vec<Presence>,
+    /// Numbered messages older than every numbered line in the window, in
+    /// memory alone; only the open channel has any. In time order.
     older: Vec<Line>,
-    /// The lines held reach the channel's first message.
+    /// As `older`, the presence lines. In seq order.
+    older_events: Vec<Presence>,
+    /// The lines held reach the channel's first line.
     start: bool,
 }
 
@@ -184,16 +192,77 @@ impl Channel {
     fn all(&self) -> impl Iterator<Item = &Line> {
         self.older.iter().chain(&self.lines)
     }
+
+    fn all_events(&self) -> impl Iterator<Item = &Presence> {
+        self.older_events.iter().chain(&self.events)
+    }
+
+    fn has_older(&self) -> bool {
+        !self.older.is_empty() || !self.older_events.is_empty()
+    }
+
+    /// Takes the window's oldest numbered line of either kind out while
+    /// it holds more than `RETAIN`. One goes to the older pages when the
+    /// channel is open and it is `added`, or older pages exist that it
+    /// adjoins; else the lines held no longer reach the start.
+    fn trim(&mut self, open: bool, added: Kept, gone: &mut Vec<Gone>) -> bool {
+        let mut kept = true;
+        while self.lines.iter().filter(|l| l.seq.is_some()).count() + self.events.len() > RETAIN {
+            let line = (self.lines.iter().enumerate())
+                .filter_map(|(i, l)| Some((l.seq?, i)))
+                .min();
+            let event = self.events.first().map(|e| e.seq);
+            let older = |c: &Self, this| open && (this || c.has_older());
+            match (line, event) {
+                (Some((seq, i)), e) if e.is_none_or(|e| seq < e) => {
+                    let out = self.lines.remove(i);
+                    let this = added == Kept::Line(out.id);
+                    gone.push(Gone::Line(out.id));
+                    kept &= !this;
+                    match older(self, this) {
+                        true => insert(&mut self.older, out),
+                        false => self.start = false,
+                    }
+                }
+                _ => {
+                    let out = self.events.remove(0);
+                    let this = added == Kept::Event(out.seq);
+                    gone.push(Gone::Event(out.seq));
+                    kept &= !this;
+                    match older(self, this) {
+                        true => insert_event(&mut self.older_events, out),
+                        false => self.start = false,
+                    }
+                }
+            }
+        }
+        kept
+    }
 }
 
-/// What `Chats::add` did with a line.
+/// The line `Channel::trim` follows, by its kind's own key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Line(i64),
+    Event(u64),
+}
+
+/// A line the store must not keep: a message by its id, a presence line
+/// by its seq.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    Line(i64),
+    Event(u64),
+}
+
+/// What `Chats::add` or `Chats::add_event` did with a line.
 pub struct Added {
     /// The line is in the window the store keeps.
     pub kept: bool,
     /// The lines not in that window now, which the store must not keep:
     /// those that left it, and the line itself when it did not stay, as a
     /// failed line of the store's that a page confirms.
-    pub gone: Vec<i64>,
+    pub gone: Vec<Gone>,
 }
 
 #[derive(Default)]
@@ -211,6 +280,12 @@ fn insert(lines: &mut Vec<Line>, line: Line) {
     lines.insert(at, line);
 }
 
+/// Puts the presence line in seq order.
+fn insert_event(events: &mut Vec<Presence>, event: Presence) {
+    let at = events.partition_point(|e| e.seq < event.seq);
+    events.insert(at, event);
+}
+
 impl Chats {
     /// Oldest first.
     pub fn lines(&self, channel: ChannelId) -> impl Iterator<Item = &Line> {
@@ -220,12 +295,18 @@ impl Chats {
             .flat_map(Channel::all)
     }
 
+    /// The channel's presence lines, oldest first.
+    pub fn events(&self, channel: ChannelId) -> impl Iterator<Item = &Presence> {
+        (self.channels.get(&channel).into_iter()).flat_map(Channel::all_events)
+    }
+
     /// Opens `channel`, and drops the older pages of every other one.
     pub fn open(&mut self, channel: Option<ChannelId>) {
         self.open = channel;
         for (id, c) in &mut self.channels {
-            if Some(*id) != channel && !c.older.is_empty() {
+            if Some(*id) != channel && c.has_older() {
                 c.older.clear();
+                c.older_events.clear();
                 c.start = false;
             }
         }
@@ -236,66 +317,95 @@ impl Chats {
     }
 
     /// Puts the line in time order. Only the newest `RETAIN` numbered lines
-    /// stay in the window, by seq, as the server's clock may step back; a
-    /// line not numbered yet stays there too: one sending until its echo
-    /// finds it, one failed until the user resends or discards it. A line
-    /// that leaves the window goes to the older pages of the open channel
-    /// when it is one, or would leave a gap between them and the window.
+    /// of both kinds stay in the window, by seq, as the server's clock may
+    /// step back; a line not numbered yet stays there too: one sending
+    /// until its echo finds it, one failed until the user resends or
+    /// discards it. A line that leaves the window goes to the older pages
+    /// of the open channel when it is one, or would leave a gap between
+    /// them and the window.
     pub fn add(&mut self, channel: ChannelId, line: Line) -> Added {
         let open = self.open == Some(channel);
         let c = self.channels.entry(channel).or_default();
         let id = line.id;
         insert(&mut c.lines, line);
-        let mut added = Added {
-            kept: true,
-            gone: Vec::new(),
-        };
-        while c.lines.iter().filter(|l| l.seq.is_some()).count() > RETAIN {
-            let oldest = (c.lines.iter().enumerate())
-                .filter_map(|(i, l)| Some((l.seq?, i)))
-                .min();
-            let out = c.lines.remove(oldest.unwrap().1);
-            added.kept &= out.id != id;
-            added.gone.push(out.id);
-            if open && (out.id == id || !c.older.is_empty()) {
-                insert(&mut c.older, out);
-            } else {
-                c.start = false;
-            }
+        let mut gone = Vec::new();
+        let kept = c.trim(open, Kept::Line(id), &mut gone);
+        Added { kept, gone }
+    }
+
+    /// Puts the presence line in seq order, as `add` does a message; one
+    /// held already changes nothing and is not kept again.
+    pub fn add_event(&mut self, channel: ChannelId, event: Presence) -> Added {
+        let open = self.open == Some(channel);
+        let c = self.channels.entry(channel).or_default();
+        let seq = event.seq;
+        if c.all_events().any(|e| e.seq == seq) {
+            return Added {
+                kept: false,
+                gone: Vec::new(),
+            };
         }
-        added
+        insert_event(&mut c.events, event);
+        let mut gone = Vec::new();
+        let kept = c.trim(open, Kept::Event(seq), &mut gone);
+        Added { kept, gone }
     }
 
-    /// The oldest seq the channel holds.
+    /// The oldest seq of either kind the channel holds: a page goes back
+    /// from it.
     pub fn oldest(&self, channel: ChannelId) -> Option<u64> {
-        self.lines(channel).filter_map(|l| l.seq).min()
+        let lines = self.lines(channel).filter_map(|l| l.seq);
+        lines.chain(self.events(channel).map(|e| e.seq)).min()
     }
 
-    /// The newest seq the channel holds.
+    /// The seq of the newest message the channel holds: presence lines
+    /// are never unread.
     pub fn newest(&self, channel: ChannelId) -> Option<u64> {
         self.lines(channel).filter_map(|l| l.seq).max()
+    }
+
+    /// The newest seq of either kind the channel holds: one past it that
+    /// the server has is a gap.
+    pub fn tail(&self, channel: ChannelId) -> Option<u64> {
+        let lines = self.lines(channel).filter_map(|l| l.seq);
+        lines.chain(self.events(channel).map(|e| e.seq)).max()
+    }
+
+    /// The channel holds the line `seq`, of either kind.
+    pub fn holds(&self, channel: ChannelId, seq: u64) -> bool {
+        self.lines(channel).any(|l| l.seq == Some(seq))
+            || self.events(channel).any(|e| e.seq == seq)
     }
 
     pub fn start(&self, channel: ChannelId) -> bool {
         self.channels.get(&channel).is_some_and(|c| c.start)
     }
 
-    /// The lines held reach the channel's first message.
+    /// The lines held reach the channel's first line.
     pub fn reached_start(&mut self, channel: ChannelId) {
         self.channels.entry(channel).or_default().start = true;
     }
 
-    /// Drops the numbered lines older than `seq`, and returns the ids of
-    /// those in the window: lines that may not adjoin the newer ones.
-    pub fn cut(&mut self, channel: ChannelId, seq: u64) -> Vec<i64> {
+    /// Drops the numbered lines of both kinds older than `seq`, and
+    /// returns those in the window: lines that may not adjoin the newer
+    /// ones.
+    pub fn cut(&mut self, channel: ChannelId, seq: u64) -> Vec<Gone> {
         let Some(c) = self.channels.get_mut(&channel) else {
             return Vec::new();
         };
         let before = |l: &Line| l.seq.is_some_and(|s| s < seq);
         c.older.clear();
+        c.older_events.clear();
         c.start = false;
-        let gone = c.lines.iter().filter(|l| before(l)).map(|l| l.id).collect();
+        let lines = c
+            .lines
+            .iter()
+            .filter(|l| before(l))
+            .map(|l| Gone::Line(l.id));
+        let events = c.events.iter().filter(|e| e.seq < seq);
+        let gone = lines.chain(events.map(|e| Gone::Event(e.seq))).collect();
         c.lines.retain(|l| !before(l));
+        c.events.retain(|e| e.seq >= seq);
         gone
     }
 
@@ -326,14 +436,15 @@ impl Chats {
         (self.channels.iter()).flat_map(|(id, c)| c.all().map(move |l| (*id, l)))
     }
 
-    /// Drops each channel `keep` refuses, and returns the ids of its lines
-    /// in the window.
-    pub fn retain(&mut self, keep: impl Fn(ChannelId) -> bool) -> Vec<i64> {
+    /// Drops each channel `keep` refuses, and returns its lines in the
+    /// window.
+    pub fn retain(&mut self, keep: impl Fn(ChannelId) -> bool) -> Vec<Gone> {
         let mut gone = Vec::new();
         self.channels.retain(|channel, c| {
             let kept = keep(*channel);
             if !kept {
-                gone.extend(c.lines.iter().map(|l| l.id));
+                gone.extend(c.lines.iter().map(|l| Gone::Line(l.id)));
+                gone.extend(c.events.iter().map(|e| Gone::Event(e.seq)));
             }
             kept
         });
@@ -475,6 +586,78 @@ mod tests {
         assert_eq!(mentions(written, &[ann, lee])[0].user, ann.id);
         assert_eq!(text(0x11, &[ann, lee]).as_deref(), Some("@Ann Lee"));
         assert_eq!(text(7, &[ann]), None, "not among the people");
+    }
+
+    fn numbered(seq: u64) -> Line {
+        Line {
+            id: seq as i64,
+            seq: Some(seq),
+            say_id: SayId([0; 6]),
+            author: UserId([2; 32]),
+            name: "Bob".into(),
+            color: Color::default(),
+            at: seq,
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            delivery: Delivery::Sent,
+            bot: false,
+            command: None,
+            live: false,
+        }
+    }
+
+    fn event(seq: u64) -> Presence {
+        Presence {
+            seq,
+            user: UserId([2; 32]),
+            name: "Bob".into(),
+            color: Color::default(),
+            at: seq,
+            from: None,
+            to: None,
+        }
+    }
+
+    /// The window holds `RETAIN` numbered lines of both kinds, the oldest
+    /// of either going first, so it never skips a line between its oldest
+    /// and newest. Only messages count as the newest for unread; a page
+    /// goes back from the oldest line of either kind, and a gap shows past
+    /// the newest of either.
+    #[test]
+    fn the_window_holds_both_kinds_and_drops_the_oldest_of_either() {
+        let lobby = ChannelId(1);
+        let mut chats = Chats::default();
+        let mut gone = Vec::new();
+        for seq in 1..=RETAIN as u64 {
+            let added = match seq % 2 {
+                0 => chats.add_event(lobby, event(seq)),
+                _ => chats.add(lobby, numbered(seq)),
+            };
+            assert!(added.kept);
+            gone.extend(added.gone);
+        }
+        assert!(gone.is_empty());
+        let added = chats.add_event(lobby, event(RETAIN as u64 + 1));
+        assert_eq!(added.gone, [Gone::Line(1)]);
+        let added = chats.add(lobby, numbered(RETAIN as u64 + 2));
+        assert_eq!(added.gone, [Gone::Event(2)]);
+        assert_eq!(chats.oldest(lobby), Some(3));
+        assert_eq!(chats.newest(lobby), Some(RETAIN as u64 + 2));
+        assert_eq!(chats.tail(lobby), Some(RETAIN as u64 + 2));
+        let again = chats.add_event(lobby, event(4));
+        assert!(!again.kept && again.gone.is_empty(), "held already");
+        let added = chats.add_event(lobby, event(RETAIN as u64 + 3));
+        assert_eq!(chats.tail(lobby), Some(RETAIN as u64 + 3));
+        assert_eq!(chats.newest(lobby), Some(RETAIN as u64 + 2));
+        assert_eq!(added.gone, [Gone::Line(3)]);
+
+        let cut = chats.cut(lobby, RETAIN as u64);
+        assert_eq!(cut.len(), RETAIN - 4);
+        assert!(cut.contains(&Gone::Event(4)) && cut.contains(&Gone::Line(5)));
+        assert_eq!(chats.oldest(lobby), Some(RETAIN as u64));
+        assert_eq!(chats.events(lobby).count(), 3);
     }
 
     fn person(n: u8, name: &str) -> Person<'_> {

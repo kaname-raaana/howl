@@ -1,4 +1,5 @@
 use super::*;
+use howl_proto::{Presence, Spot};
 
 /// A message names whom it mentions by id as it goes: the `@` and the
 /// name of someone online. Another's message that names this user says
@@ -195,6 +196,7 @@ fn the_chat_shows_and_pages_any_channel_wherever_this_user_is() {
         A,
         link,
         ServerMsg::Page {
+            events: Vec::new(),
             channel: SIDE,
             before: u64::MAX,
             chats: page,
@@ -238,6 +240,7 @@ fn a_channel_opened_with_its_messages_missing_asks_for_its_newest_page() {
     assert_eq!(t.chat(A).unwrap().older, Older::Loading);
     let chats: Vec<_> = (7..=9).map(|seq| chat(bob, seq, "side")).collect();
     let answer = |chats| ServerMsg::Page {
+        events: Vec::new(),
         channel: SIDE,
         before: u64::MAX,
         chats,
@@ -376,6 +379,7 @@ fn history_with_a_failed_message_shows_it_once_as_sent() {
         ..chat(ME, 3, "mine")
     };
     let history = || ServerMsg::History {
+        events: Vec::new(),
         channel: ChannelId(1),
         chats: vec![
             chat(UserId([2; 32]), 1, "theirs"),
@@ -415,6 +419,7 @@ fn a_message_lost_between_two_echoes_fails_alone_and_goes_again_as_itself() {
     let link = T::dialed(&t.act(Action::NetworkChanged), A);
     t.welcome(A, link, &["Lobby"]);
     let history = ServerMsg::History {
+        events: Vec::new(),
         channel: LOBBY,
         chats: vec![one],
     };
@@ -457,6 +462,7 @@ fn a_page_with_a_failed_message_shows_it_once_as_sent() {
     assert_eq!(failed(&mut t), 1);
     t.act(Action::Older(A));
     let page = ServerMsg::Page {
+        events: Vec::new(),
         channel: LOBBY,
         before: top - H,
         chats: vec![mine],
@@ -495,6 +501,7 @@ fn a_failed_line_a_page_finds_past_the_window_leaves_the_store() {
     }
     t.act(Action::Older(A));
     let page = ServerMsg::Page {
+        events: Vec::new(),
         channel: LOBBY,
         before,
         chats: vec![mine],
@@ -530,6 +537,7 @@ fn a_message_sending_as_the_app_stops_shows_once_as_sent_after_a_restart() {
     let link = t.online(A, vec![]);
     assert_eq!(t.said(A), [s("mine", Delivery::Failed)]);
     let history = ServerMsg::History {
+        events: Vec::new(),
         channel: LOBBY,
         chats: vec![mine],
     };
@@ -545,6 +553,7 @@ fn replayed_history_repaints_a_kept_message_in_the_servers_color() {
     let path = dir.path().join("howl.db");
     let bob = UserId([2; 32]);
     let history = |color| ServerMsg::History {
+        events: Vec::new(),
         channel: ChannelId(1),
         chats: vec![howl_proto::Chat {
             color,
@@ -578,6 +587,7 @@ fn history_messages_are_not_live_and_chat_messages_are() {
         A,
         link,
         ServerMsg::History {
+            events: Vec::new(),
             channel: ChannelId(1),
             chats: vec![chat(UserId([2; 32]), 1, "old")],
         },
@@ -600,7 +610,11 @@ fn a_second_drop_before_the_history_keeps_old_messages_old() {
     let mut t = T::new();
     let mut link = t.online(A, vec![user(2, 2)]);
     let bob = UserId([2; 32]);
-    let history = |channel, chats| ServerMsg::History { channel, chats };
+    let history = |channel, chats| ServerMsg::History {
+        events: Vec::new(),
+        channel,
+        chats,
+    };
     let moved = ServerMsg::Moved {
         id: ME,
         channel: SIDE,
@@ -648,7 +662,11 @@ fn what_came_while_the_link_was_down_is_news() {
             ..chat(bob, seq, "@me hi")
         },
     };
-    let history = |channel, chats| ServerMsg::History { channel, chats };
+    let history = |channel, chats| ServerMsg::History {
+        events: Vec::new(),
+        channel,
+        chats,
+    };
     let moved = ServerMsg::Moved {
         id: ME,
         channel: SIDE,
@@ -776,6 +794,7 @@ fn the_chat_is_the_channel_this_user_is_in() {
         A,
         link,
         ServerMsg::History {
+            events: Vec::new(),
             channel: ChannelId(2),
             chats: vec![chat(UserId([2; 32]), 2, "in Side")],
         },
@@ -917,6 +936,7 @@ fn equal_messages_in_one_millisecond_stay_two() {
     let four = vec![s("same", Delivery::Sent); 4];
     assert_eq!(t.said(A), four);
     let history = ServerMsg::History {
+        events: Vec::new(),
         channel: ChannelId(1),
         chats: all,
     };
@@ -1056,6 +1076,7 @@ fn history_confirms_no_other_message_waiting() {
     let link = t.online(A, vec![]);
     t.say("hi");
     let history = ServerMsg::History {
+        events: Vec::new(),
         channel: ChannelId(1),
         chats: vec![chat(ME, 1, "hi")],
     };
@@ -1397,6 +1418,7 @@ fn a_picture_on_an_older_page_the_server_evicted_shows_as_gone() {
         ..chat(UserId([2; 32]), 99, "")
     };
     let answer = ServerMsg::Page {
+        events: Vec::new(),
         channel: LOBBY,
         before: 100,
         chats: vec![old],
@@ -1479,4 +1501,129 @@ fn a_failed_message_of_the_old_identity_never_goes_as_the_new_one() {
         "{out:?}"
     );
     assert_eq!(t.said(A), [s("as ME", Delivery::Failed)]);
+}
+
+/// A presence line from the server.
+fn came(channel: u32, seq: u64) -> ServerMsg {
+    ServerMsg::Presence {
+        channel: ChannelId(channel),
+        presence: presence(channel, seq),
+    }
+}
+
+/// Bob, online in `channel` as the line `seq`.
+fn presence(channel: u32, seq: u64) -> Presence {
+    Presence {
+        seq,
+        user: UserId([2; 32]),
+        name: "Bob".into(),
+        color: Color::new(2).unwrap(),
+        at: seq,
+        from: None,
+        to: Some(Spot {
+            channel: ChannelId(channel),
+            voice: true,
+        }),
+    }
+}
+
+fn shown_events(t: &mut T) -> Vec<u64> {
+    t.chat(A).unwrap().events.iter().map(|e| e.seq).collect()
+}
+
+/// A login's `Unread`, with each channel's newest line of either kind.
+fn unread_to(lasts: [u64; 2], tails: [u64; 2]) -> ServerMsg {
+    let channel = |i: usize| ChannelRead {
+        channel: [LOBBY, SIDE][i],
+        last: lasts[i],
+        read: lasts[i],
+        tail: tails[i],
+    };
+    ServerMsg::Unread {
+        channels: vec![channel(0), channel(1)],
+        mentions: Vec::new(),
+    }
+}
+
+/// Presence lines show in their channel's chat once each, in seq order,
+/// make no channel unread, and stay for the next start. A login whose
+/// channel has a newer line of either kind than those held drops them, as
+/// more came between.
+#[test]
+fn presence_lines_show_once_are_never_unread_and_stay_until_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("howl.db");
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![user(2, 1)]);
+    t.msg(A, link, unread_to([10, 0], [10, 0]));
+    t.msg(A, link, heard(1, chat(UserId([2; 32]), 10, "hi")));
+    for msg in [came(1, 12), came(1, 11), came(1, 12), came(2, 13)] {
+        t.msg(A, link, msg);
+    }
+    assert_eq!(shown_events(&mut t), [11, 12]);
+    assert_eq!(t.unread(A), [false, false]);
+    drop(t);
+
+    let mut t = T::with(Store::open(&path, ME).unwrap());
+    let link = t.online(A, vec![user(2, 1)]);
+    assert_eq!(shown_events(&mut t), [11, 12], "from the store");
+    t.msg(A, link, unread_to([10, 0], [12, 13]));
+    assert_eq!(shown_events(&mut t), [11, 12], "no gap");
+    assert_eq!(t.unread(A), [false, false]);
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    t.welcome(A, link, &["Lobby", "Side"]);
+    t.msg(A, link, ServerMsg::Shares(Vec::new()));
+    t.msg(A, link, unread_to([10, 0], [14, 13]));
+    assert!(shown_events(&mut t).is_empty(), "a line came between");
+    assert_eq!(t.held(A, LOBBY), 0);
+    assert_eq!(t.unread(A), [false, false]);
+    drop(t);
+    let kept = Store::open(&path, ME).unwrap().load(ME).unwrap();
+    let side: Vec<_> = (kept.events.iter()).map(|(_, c, e)| (*c, e.seq)).collect();
+    assert_eq!(side, [(SIDE, 13)], "the store follows");
+}
+
+/// A history and a page bring presence lines among the messages, and a
+/// page reaches the start once both kinds do. The page asked for goes
+/// back from the oldest line of either kind.
+#[test]
+fn a_history_and_pages_bring_presence_lines_in_one_order() {
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let bob = UserId([2; 32]);
+    t.msg(
+        A,
+        link,
+        ServerMsg::History {
+            channel: LOBBY,
+            chats: vec![chat(bob, 5, "5"), chat(bob, 7, "7")],
+            events: vec![presence(1, 4), presence(1, 6)],
+        },
+    );
+    let shown = t.chat(A).unwrap();
+    let seqs: Vec<_> = shown.messages.iter().map(|m| m.seq.unwrap()).collect();
+    assert_eq!(seqs, [5, 7]);
+    assert_eq!(shown_events(&mut t), [4, 6]);
+    assert_eq!(older(&mut t), Older::More);
+    let out = t.act(Action::Older(A));
+    let asked = ClientMsg::Page {
+        channel: LOBBY,
+        before: 4,
+    };
+    assert_eq!(out, [Out::Send(A, asked)]);
+    t.msg(
+        A,
+        link,
+        ServerMsg::Page {
+            channel: LOBBY,
+            before: 4,
+            chats: vec![chat(bob, 2, "2")],
+            events: vec![presence(1, 1), presence(1, 3)],
+            start: true,
+        },
+    );
+    assert_eq!(shown_events(&mut t), [1, 3, 4, 6]);
+    assert_eq!(t.chat(A).unwrap().messages.len(), 3);
+    assert_eq!(older(&mut t), Older::Start);
 }

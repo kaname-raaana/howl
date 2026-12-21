@@ -59,7 +59,7 @@ pub(crate) const MIC: u32 = 0;
 #[derive(Debug, PartialEq)]
 pub enum Out {
     /// Starts a link, ending any other one to the same server; `off`
-    /// opens the session out of voice.
+    /// opens the session out of voice, in `channel` when it names one.
     Dial {
         server: ServerKey,
         link: u64,
@@ -68,6 +68,7 @@ pub enum Out {
         avatar: Option<Hash>,
         invite: Option<Token>,
         off: bool,
+        channel: Option<ChannelId>,
     },
     /// Ends the link at once.
     Hang(ServerKey),
@@ -288,6 +289,11 @@ impl Model {
         for (server, channel, line) in kept.lines {
             if let Some(e) = servers.iter_mut().find(|e| e.saved.key == server) {
                 e.messages.keep_line(channel, line);
+            }
+        }
+        for (server, channel, event) in kept.events {
+            if let Some(e) = servers.iter_mut().find(|e| e.saved.key == server) {
+                e.messages.keep_event(channel, event);
             }
         }
         for (server, channel, seq) in kept.reads {
@@ -1015,7 +1021,8 @@ impl Model {
         | ServerMsg::SayBusy(_)
         | ServerMsg::History { .. }
         | ServerMsg::Unread { .. }
-        | ServerMsg::Page { .. } = msg
+        | ServerMsg::Page { .. }
+        | ServerMsg::Presence { .. } = msg
         {
             if e.on_chat(msg, &mut self.lines, &mut self.fx) {
                 self.flush(key);
@@ -1198,6 +1205,7 @@ impl Model {
             | ServerMsg::History { .. }
             | ServerMsg::Unread { .. }
             | ServerMsg::Page { .. }
+            | ServerMsg::Presence { .. }
             | ServerMsg::NotSaid(_)
             | ServerMsg::SayBusy(_)
             | ServerMsg::Welcome { .. }

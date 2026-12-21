@@ -62,7 +62,9 @@ struct Shared {
     id: ShareId,
     source: ShareSource,
     /// The channel the user shared to, where alone it goes out. A new
-    /// session starts in the first channel, which may be another.
+    /// session may start in another: a server before wire revision 5
+    /// starts it in the first channel, and one of 5 on in the channel the
+    /// user chose last.
     channel: ChannelId,
 }
 
@@ -544,7 +546,7 @@ impl Shares {
             fps: prefs.share_fps,
             bitrate: prefs.share_bitrate,
         };
-        // A link back from a drop starts in the first channel: the share
+        // A link back from a drop may start in another channel: the share
         // waits until the user is back in the one it went out in.
         let here = room.map(RoomState::here);
         let mine = self.mine_on(key);

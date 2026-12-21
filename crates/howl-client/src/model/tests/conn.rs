@@ -32,7 +32,13 @@ fn a_lost_link_retries_with_growing_waits_and_comes_back_where_it_was() {
         let until = t.retry_until(A);
         let wait = until - t.now;
         assert_eq!(t.pass(wait - Duration::from_millis(1)), []);
-        link = T::dialed(&t.pass(Duration::from_millis(1)), A);
+        let out = t.pass(Duration::from_millis(1));
+        link = T::dialed(&out, A);
+        let channel = out.iter().find_map(|o| match o {
+            Out::Dial { channel, .. } => Some(*channel),
+            _ => None,
+        });
+        assert_eq!(channel, Some(Some(ChannelId(2))), "where the user was");
         assert_eq!(t.server(A).status, Status::Connecting { attempt });
     }
     let welcome = welcome(vec!["Lobby".into(), "Side".into()], vec![]);
@@ -47,6 +53,41 @@ fn a_lost_link_retries_with_growing_waits_and_comes_back_where_it_was() {
         ]
     );
     assert_eq!(t.server(A).status, Status::Online);
+}
+
+/// A login to a server of wire revision 5 lands where the user was, so
+/// the client sends no move to get there.
+#[test]
+fn a_login_that_lands_where_the_user_was_sends_no_move() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    t.act(Action::Join {
+        server: A,
+        channel: SIDE,
+    });
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    let LinkEvent::Welcome {
+        mut users,
+        server,
+        version,
+        rev,
+    } = welcome(vec!["Lobby".into(), "Side".into()], vec![])
+    else {
+        unreachable!()
+    };
+    users.last_mut().unwrap().channel = SIDE;
+    let welcome = LinkEvent::Welcome {
+        users,
+        server,
+        version,
+        rev,
+    };
+    let out = t.event(A, link, welcome);
+    assert_eq!(moves(&out), []);
+    let room = t.room(A);
+    let me = room.members.iter().find(|m| m.id == room.me).unwrap();
+    assert_eq!(me.channel, SIDE);
 }
 
 /// The wait in ms before each retry, by failures in a row; the last repeats.

@@ -239,6 +239,7 @@ impl Model {
         Some(Chat {
             channel,
             messages,
+            events: e.messages.events(channel).cloned().collect(),
             older,
         })
     }

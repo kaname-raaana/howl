@@ -13,9 +13,9 @@ pub use howl_audio::{
 };
 pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
-    ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
-    RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Token, UserId, Version, Via,
-    VoiceQuality, command_char, invoked, relay_bitrates,
+    ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL, Presence,
+    RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Spot, Token, UserId, Version,
+    Via, VoiceQuality, command_char, invoked, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -1426,6 +1426,10 @@ pub struct Chat {
     pub channel: ChannelId,
     /// Oldest first.
     pub messages: Vec<Message>,
+    /// Who came online, went offline, joined or left voice, or changed
+    /// channel here, oldest first. Between the oldest line held of either
+    /// kind and the newest, none is left out.
+    pub events: Vec<Presence>,
     /// What comes before the oldest message.
     pub older: Older,
 }
