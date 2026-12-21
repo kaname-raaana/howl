@@ -92,7 +92,7 @@ Rules for both directions:
 
 ### Events (runner to plugin)
 
-`hello` comes first, and again after each reconnect and each restart of the plugin.
+`hello` comes first, and again after each reconnect, each restart of the plugin, and each `granted`.
 It holds the whole state: drop what you kept before it.
 `scopes` are the scopes granted now.
 
@@ -141,7 +141,8 @@ A server of Howl 0.1.6 or older never sends `voice`.
 {"t":"voice","id":"41ab…","channel":1,"on":false,"at":1766000000400}
 ```
 
-`granted`: an admin changed the scopes.
+`granted`: an admin changed the scopes. A new `hello` follows, with what the new scopes show, such as `voice` after `presence.read` comes.
+A server of Howl 0.1.6 or older sends no new `hello`.
 
 ```json
 {"t":"granted","scopes":["presence","chat.mentions"]}

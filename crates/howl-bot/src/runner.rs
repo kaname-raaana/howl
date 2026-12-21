@@ -167,6 +167,20 @@ impl View {
             users.iter_mut().find(|u| u.id == id)
         }
         match event {
+            ExtEvent::Welcome {
+                me,
+                grant,
+                server,
+                users,
+                ..
+            } => {
+                *self = View {
+                    me: *me,
+                    grant: *grant,
+                    server: server.clone(),
+                    users: users.clone(),
+                }
+            }
             ExtEvent::Joined(u, _) => {
                 self.users.retain(|x| x.id != u.id);
                 self.users.push(u.clone());
@@ -210,6 +224,9 @@ struct Online {
     heard: Instant,
     /// When the runner last sent anything: it pings `PING_INTERVAL` later.
     sent: Instant,
+    /// The `Online` messages still to come of a `Welcome` that a grant
+    /// brought: the plugin's new `hello` waits for the last.
+    pages: u16,
 }
 
 /// An action of the plugin's run `run`, on its way or sent and not yet
@@ -430,6 +447,7 @@ impl Runner {
             since: now,
             heard: now,
             sent: now,
+            pages: 0,
         });
         // What the last link took and never answered goes again, in
         // order: the server takes a `Say` once by its `say_id` among the
@@ -497,6 +515,20 @@ impl Runner {
                     && let Some(re) = self.for_this_run(&p)
                 {
                     self.push(api::denied(re, &api::why(*why)));
+                }
+                return Ok(());
+            }
+            ExtEvent::Welcome { more, .. } => {
+                online.pages = *more;
+                if online.pages == 0 {
+                    self.hello();
+                }
+                return Ok(());
+            }
+            ExtEvent::Online(_) if online.pages > 0 => {
+                online.pages -= 1;
+                if online.pages == 0 {
+                    self.hello();
                 }
                 return Ok(());
             }

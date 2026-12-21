@@ -638,11 +638,14 @@ impl Bot {
         self.link.recv().await.unwrap()
     }
 
-    /// The next event that is not news of the online list.
+    /// The next event that is not news of the online list, nor the list
+    /// again after a grant.
     pub async fn answer(&mut self) -> ExtEvent {
         loop {
             match self.next().await {
-                ExtEvent::Joined(..)
+                ExtEvent::Welcome { .. }
+                | ExtEvent::Online(_)
+                | ExtEvent::Joined(..)
                 | ExtEvent::Left(..)
                 | ExtEvent::Moved { .. }
                 | ExtEvent::Voice { .. } => {}

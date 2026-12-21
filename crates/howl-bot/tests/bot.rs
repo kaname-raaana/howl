@@ -34,7 +34,8 @@ async fn within<T>(what: &str, step: impl Future<Output = T>) -> T {
 }
 
 struct World {
-    server: Spawned<Vec<Token>>,
+    /// An admin's invite and members' invites.
+    server: Spawned<(Token, Vec<Token>)>,
     dir: tempfile::TempDir,
     bot: UserId,
 }
@@ -56,7 +57,7 @@ impl World {
             &dir.path().join("howl.db"),
             move |s| {
                 s.grant_extension(id, name, scopes)?;
-                s.member_invites(members)
+                Ok((s.admin_invite(false)?.unwrap(), s.member_invites(members)?))
             },
         );
         let state = State::open(&dir.path().join("state")).unwrap();
@@ -71,7 +72,15 @@ impl World {
     }
 
     async fn member(&mut self, name: &str) -> Member {
-        let invite = self.server.setup.pop().expect("an invite left");
+        let invite = self.server.setup.1.pop().expect("an invite left");
+        self.join(name, invite).await
+    }
+
+    async fn admin(&mut self, name: &str) -> Member {
+        self.join(name, self.server.setup.0).await
+    }
+
+    async fn join(&self, name: &str, invite: Token) -> Member {
         let addr = self.server.addr.to_string();
         within(
             "join",
@@ -195,6 +204,32 @@ async fn the_dice_answers_its_roll_command() {
             assert_eq!(rolls.iter().sum::<u32>(), sum.parse::<u32>().unwrap());
         }
     }
+    runner.abort();
+}
+
+/// An admin who grants `presence.read` while the bot runs gives the
+/// plugin, after `granted`, a new `hello` that holds who is in voice.
+#[tokio::test]
+async fn a_grant_while_running_brings_a_hello_with_voice() {
+    let before = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_WRITE.0);
+    let mut w = World::new("hello", before, 0);
+    let mut admin = w.admin("阿青").await;
+    let runner = w.run("tests/plugins/hello", None);
+    assert_eq!(
+        until(&mut admin, "a hello", bot_says(w.bot)).await,
+        "阿青:?"
+    );
+    let now = Scopes(before.0 | Scopes::PRESENCE_READ.0);
+    let approve = ClientMsg::SetExtension {
+        id: w.bot,
+        scopes: now,
+        enabled: true,
+        wants: now,
+        name: "hello".into(),
+    };
+    admin.send(&approve).await.unwrap();
+    let said = until(&mut admin, "a new hello", bot_says(w.bot)).await;
+    assert_eq!(said, "阿青:on");
     runner.abort();
 }
 

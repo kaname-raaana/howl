@@ -32,7 +32,9 @@ pub enum ExtEvent {
     /// messages follow at once with the users it cannot hold. A user's
     /// `state` here and in `Joined` is theirs only with `PRESENCE_READ`:
     /// else, and for every bot, which holds no voice, it is out of voice,
-    /// neither muted nor deafened.
+    /// neither muted nor deafened. From `PRESENCE_REV` on, a `Welcome` and
+    /// its `Online` also follow each `Granted`, with what the new scopes
+    /// show.
     #[wire(since = 3)]
     Welcome {
         me: UserId,
