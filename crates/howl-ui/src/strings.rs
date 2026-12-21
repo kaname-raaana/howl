@@ -167,10 +167,12 @@ words! {
     WENT_OFFLINE: "下线", "went offline";
     MOVED_IN_FROM: "从 {} 移入", "moved in from {}";
     MOVED_OUT_TO: "移至 {}", "moved to {}";
-    /// Came, then went: 上线后下线.
-    CAME_THEN_WENT: "{}后{}", "{}, then {}";
+    /// One thing a person did, then another: 上线后下线, 下线后上线.
+    FIRST_THEN: "{}后{}", "{}, then {}";
     /// Between the different things the people of one line did.
     THEN_ALSO: "，", "; ";
+    /// The title of the list of a presence line's events.
+    PRESENCE_EVENTS: "上下线记录", "Who came and went";
     /// A channel a presence line names that this device does not know,
     /// such as one deleted since.
     OTHER_CHANNEL: "其他频道", "another channel";
@@ -924,6 +926,15 @@ pub fn presence_people(names: &[&str], total: usize) -> (String, String) {
     )
 }
 
+/// The end of a presence line that shows only some of what its people
+/// did: how many more people it leaves out.
+pub fn presence_more(people: usize) -> String {
+    by(
+        || format!("另有 {people} 人"),
+        || format!("and {people} more"),
+    )
+}
+
 /// Where the call is: the channel, then the server; only the server
 /// before the room names a channel.
 pub fn call_place(channel: &str, server: &str) -> String {
@@ -1381,6 +1392,7 @@ mod tests {
                 let (who, then) = presence_people(&["阿岚", "Bob", "Cy"], 5);
                 who + &then
             }),
+            ("presence_more", presence_more(3)),
             ("address_example", address_example()),
             ("bar_place", bar_place("Lobby", "Hangzhou")),
             ("count", count(120)),

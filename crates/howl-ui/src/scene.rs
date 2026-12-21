@@ -1543,8 +1543,8 @@ pub fn shown(
 /// Messages of one person this close together share one name line.
 pub const GROUP_MS: u64 = 5 * 60 * 1000;
 
-/// What shows above a message: the day, the first time a message of that
-/// day shows, and the author's name line, unless the message follows one
+/// What shows above a message: the day, where it is not the day of the
+/// row above, and the author's name line, unless the message follows one
 /// of the same person on the same day within `GROUP_MS`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Head {
@@ -1552,21 +1552,37 @@ pub struct Head {
     pub author: bool,
 }
 
-/// Where a chat list stands: the last row it showed, and whether the
-/// user reads at its end. It starts at the end.
+/// Where a chat list stands: the chat it shows, its last row, this
+/// user's newest message in it, and whether the user reads at its end.
+/// It starts at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Follow {
-    last: Option<RowKey>,
+    chat: Option<(ServerKey, ChannelId)>,
+    /// The last row's key, and a presence line's last event, which
+    /// changes as the line takes events.
+    last: Option<(RowKey, u64)>,
+    mine: Option<i64>,
     at_end: bool,
 }
 
 impl Default for Follow {
     fn default() -> Self {
         Follow {
+            chat: None,
             last: None,
+            mine: None,
             at_end: true,
         }
     }
+}
+
+/// Where a chat list goes as its rows change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    /// Another chat, or the first rows of one: to its end at once.
+    Open,
+    /// To the end, as a new row comes.
+    Follow,
 }
 
 impl Follow {
@@ -1581,24 +1597,51 @@ impl Follow {
         offset <= theme::OLDER_EDGE
     }
 
-    /// The list's `rows` changed: whether it goes to their end. A new row
-    /// follows only while the user reads at the end, or when it is a
-    /// message this user, `me`, wrote, so no one else's message or
-    /// presence line pulls the user away from what they scrolled back to
-    /// read. A new conversation opens at its end.
-    pub fn changed(&mut self, rows: &[ChatRow], me: UserId) -> bool {
-        let before = std::mem::replace(&mut self.last, rows.last().map(ChatRow::key));
-        let Some(last) = self.last else {
-            return false;
-        };
-        if before == Some(last) {
-            return false;
+    /// The rows of `chat`, a server's channel, changed: where the list
+    /// goes. Another chat opens at its end. In one chat, a change at its
+    /// end, a presence line's growth too, follows only while the user
+    /// reads at the end; else only a new message this user, `me`, wrote
+    /// takes the list there, so nothing else pulls the user away from
+    /// what they scrolled back to read. A page of older rows, which may
+    /// merge into the first line, is never this user's new message.
+    pub fn changed(
+        &mut self,
+        chat: (ServerKey, ChannelId),
+        rows: &[ChatRow],
+        me: UserId,
+    ) -> Option<Scroll> {
+        let last = rows.last().map(|r| match r {
+            ChatRow::Presence(p) => (r.key(), p.last_seq()),
+            ChatRow::Message(..) => (r.key(), 0),
+        });
+        let mine = (rows.iter().rev()).find_map(|r| match r {
+            ChatRow::Message(_, m) if m.author == me && (m.live || m.seq.is_none()) => Some(m.id),
+            _ => None,
+        });
+        let before = std::mem::replace(
+            self,
+            Follow {
+                chat: Some(chat),
+                last,
+                mine,
+                at_end: self.at_end,
+            },
+        );
+        if before.chat != Some(chat) || before.last.is_none() {
+            return last.map(|_| Scroll::Open);
         }
-        let Some(at) = before.and_then(|b| rows.iter().rposition(|r| r.key() == b)) else {
-            return true;
-        };
-        let mine = |r: &ChatRow| matches!(r, ChatRow::Message(_, m) if m.author == me);
-        self.at_end || rows[at + 1..].iter().any(mine)
+        if before.last == last {
+            return None;
+        }
+        // Below the row that was last: a message this user discarded
+        // leaves an older one of theirs last, which is not new.
+        let at = |key: RowKey| rows.iter().rposition(|r| r.key() == key);
+        let new_mine = mine != before.mine
+            && match (mine.and_then(|id| at(RowKey::Message(id))), before.last) {
+                (Some(m), Some((was, _))) => at(was).is_some_and(|b| m > b),
+                _ => false,
+            };
+        (self.at_end || new_mine).then_some(Scroll::Follow)
     }
 }
 
@@ -2081,50 +2124,106 @@ mod tests {
     #[test]
     fn a_chat_follows_only_at_its_end_or_for_this_users_own_message() {
         let me = UserId([1; 32]);
+        let lobby = (ServerKey([1; 32]), ChannelId(1));
         let head = Head {
             day: None,
             author: true,
         };
         let said = |ids: &[(i64, u8)]| -> Vec<ChatRow> {
             (ids.iter())
-                .map(|&(id, author)| ChatRow::Message(head.clone(), fixture::message(id, author)))
+                .map(|&(id, author)| {
+                    let m = Message {
+                        live: true,
+                        ..fixture::message(id, author)
+                    };
+                    ChatRow::Message(head.clone(), m)
+                })
                 .collect()
         };
         let mut follow = Follow::default();
-        assert!(!follow.changed(&[], me), "nothing to show");
-        assert!(follow.changed(&said(&[(1, 2)]), me), "it opens at its end");
-        assert!(follow.changed(&said(&[(1, 2), (2, 2)]), me), "at the end");
+        let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
+        assert_eq!(changed(&[]), None, "nothing to show");
+        assert_eq!(changed(&said(&[(1, 2)])), Some(Scroll::Open), "it opens");
+        assert_eq!(
+            changed(&said(&[(1, 2), (2, 2)])),
+            Some(Scroll::Follow),
+            "at the end"
+        );
         follow.scrolled(0.0, 1000.0, 400.0);
+        let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
         let theirs = said(&[(1, 2), (2, 2), (3, 2)]);
-        assert!(!follow.changed(&theirs, me), "scrolled back");
-        assert!(!follow.changed(&theirs, me), "no change");
+        assert_eq!(changed(&theirs), None, "scrolled back");
+        assert_eq!(changed(&theirs), None, "no change");
         let mine = said(&[(1, 2), (2, 2), (3, 2), (4, 1), (5, 2)]);
-        assert!(follow.changed(&mine, me), "this user's own");
+        assert_eq!(changed(&mine), Some(Scroll::Follow), "this user's own");
         let older = said(&[(0, 2), (1, 2), (2, 2), (3, 2), (4, 1), (5, 2)]);
-        assert!(!follow.changed(&older, me), "history before stays");
-        assert!(follow.changed(&said(&[(9, 2)]), me), "another conversation");
+        assert_eq!(changed(&older), None, "history before stays");
+        // This user discards a failed message: an older one of theirs is
+        // their newest now, and it is not new.
+        let sent = said(&[(0, 2), (1, 2), (2, 2), (3, 2), (4, 1), (5, 2), (6, 1)]);
+        assert_eq!(changed(&sent), Some(Scroll::Follow), "sent again");
+        let discarded = said(&[(0, 2), (1, 2), (2, 2), (3, 2), (4, 1), (5, 2)]);
+        assert_eq!(changed(&discarded), None, "a discarded message");
+        let game = (ServerKey([1; 32]), ChannelId(2));
+        assert_eq!(
+            follow.changed(game, &said(&[(9, 2)]), me),
+            Some(Scroll::Open),
+            "another conversation"
+        );
         follow.scrolled(1000.0 - 400.0 - theme::FOLLOW_END, 1000.0, 400.0);
-        assert!(
-            follow.changed(&said(&[(9, 2), (10, 2)]), me),
+        assert_eq!(
+            follow.changed(game, &said(&[(9, 2), (10, 2)]), me),
+            Some(Scroll::Follow),
             "near the end"
         );
-        // A presence line follows as someone else's message does.
-        let line = |seq| {
+    }
+
+    /// A presence line follows as someone else's message does, its growth
+    /// too; one that leaves the end never pulls back a user who reads
+    /// history.
+    #[test]
+    fn a_presence_line_follows_only_at_the_end() {
+        let me = UserId([1; 32]);
+        let lobby = (ServerKey([1; 32]), ChannelId(1));
+        let line = |seq, events: &[u64]| {
             ChatRow::Presence(PresenceLine {
                 day: None,
                 seq,
                 mark: PresenceMark::Came,
                 runs: Vec::new(),
                 at_ms: 0,
-                events: Vec::new(),
+                events: (events.iter())
+                    .map(|&seq| PresenceEvent {
+                        seq,
+                        at_ms: 0,
+                        runs: Vec::new(),
+                    })
+                    .collect(),
             })
         };
-        let mut came = said(&[(9, 2), (10, 2)]);
-        came.push(line(11));
-        assert!(follow.changed(&came, me), "a presence line at the end");
+        let message = ChatRow::Message(
+            Head {
+                day: None,
+                author: true,
+            },
+            fixture::message(1, 2),
+        );
+        let mut follow = Follow::default();
+        let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
+        assert_eq!(changed(std::slice::from_ref(&message)), Some(Scroll::Open));
+        let one = [message.clone(), line(2, &[2])];
+        assert_eq!(changed(&one), Some(Scroll::Follow), "a line at the end");
+        let grown = [message.clone(), line(2, &[2, 3])];
+        assert_eq!(changed(&grown), Some(Scroll::Follow), "it grows");
         follow.scrolled(0.0, 1000.0, 400.0);
-        came.push(line(12));
-        assert!(!follow.changed(&came, me), "scrolled back");
+        let mut changed = |rows: &[ChatRow]| follow.changed(lobby, rows, me);
+        let more = [message.clone(), line(2, &[2, 3, 4])];
+        assert_eq!(changed(&more), None, "grows while the user reads back");
+        let next = [message.clone(), line(2, &[2, 3, 4]), line(9, &[9])];
+        assert_eq!(changed(&next), None, "a new line while reading back");
+        // A page of older events merges into the first line: its key
+        // changes, and the user reading back stays.
+        assert_eq!(changed(&[line(1, &[1, 2, 3, 4])]), None, "a page");
     }
 
     #[test]
@@ -3082,7 +3181,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_day_starts_a_name_line_and_each_day_is_named_once() {
+    fn a_day_other_than_the_row_above_s_starts_a_name_line_and_a_day_line() {
         let midnight = today_at(0, 0);
         let (before, after) = (midnight - 60_000, midnight + 60_000);
         // Two minutes apart, either side of midnight: a new day, so a new
@@ -3090,10 +3189,14 @@ mod tests {
         let new_day = heads(&[said(1, before), said(1, after)]);
         assert_eq!(new_day[1].day, Some(day(after)));
         assert!(new_day[1].author);
-        // A wrong clock puts yesterday after today: not named again.
+        // A wrong clock puts yesterday after today: named again, so it
+        // never reads as today's.
         let skew = heads(&[said(1, before), said(1, after), said(1, before + 30_000)]);
         let days: Vec<_> = skew.iter().map(|h| h.day.clone()).collect();
-        assert_eq!(days, [Some(day(before)), Some(day(after)), None]);
+        assert_eq!(
+            days,
+            [Some(day(before)), Some(day(after)), Some(day(before))]
+        );
         assert!(skew[2].author, "another day than the message above");
     }
 
