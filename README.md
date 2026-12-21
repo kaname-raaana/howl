@@ -91,7 +91,7 @@ cargo test --workspace
 # Run desktop client
 cargo run -p howl-desktop
 
-# Choose one or more targets from mac, windows, android, ios and server.
+# Choose one or more targets from mac, windows, android, ios, server and bot.
 # Check scripts/package.sh for requirements. Each run clears target/dist.
 scripts/package.sh ios
 
