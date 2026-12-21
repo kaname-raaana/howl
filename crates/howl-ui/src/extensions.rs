@@ -12,12 +12,13 @@ use crate::strings;
 
 /// Each scope an admin grants, in the order the sheet and a bot's card
 /// list them.
-pub(crate) const SCOPES: [(Scopes, Word); 5] = [
+pub(crate) const SCOPES: [(Scopes, Word); 6] = [
     (Scopes::PRESENCE, strings::SCOPE_PRESENCE),
     (Scopes::CHAT_COMMANDS, strings::SCOPE_CHAT_COMMANDS),
     (Scopes::CHAT_MENTIONS, strings::SCOPE_CHAT_MENTIONS),
     (Scopes::CHAT_READ, strings::SCOPE_CHAT_READ),
     (Scopes::CHAT_WRITE, strings::SCOPE_CHAT_WRITE),
+    (Scopes::PRESENCE_READ, strings::SCOPE_PRESENCE_READ),
 ];
 
 /// Where an extension stands.
@@ -630,7 +631,8 @@ mod tests {
         let sheet = extension_sheet(&server(true), std::slice::from_ref(&e), e.id).unwrap();
         let labels: Vec<_> = sheet.scopes.iter().map(|s| s.label.get()).collect();
         assert_eq!(labels[..2], ["出现在频道", "接收发给它的命令"]);
-        assert_eq!(labels.len(), 5);
+        assert_eq!(labels.len(), 6);
+        assert_eq!(labels[5], "读取成员上下线和语音状态");
     }
 
     /// The sheet lists each scope asked for or held, marks those asked

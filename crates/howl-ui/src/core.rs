@@ -1440,6 +1440,7 @@ mod tests {
     #[test]
     fn older_messages_are_asked_for_once_until_the_start() {
         let chat = |older| Chat {
+            events: Vec::new(),
             channel: ChannelId(1),
             messages: vec![fixture::message(1, 2)],
             older,
