@@ -50,6 +50,70 @@ pub fn fluent() -> bool {
     os() == Os::Windows
 }
 
+static SYSTEM_BACKDROP: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// The platform entry calls it before the app runs where the system draws
+/// Mica behind a window that asks for it.
+pub fn use_system_backdrop() {
+    let _ = SYSTEM_BACKDROP.set(());
+}
+
+/// The main window's base shows the system's Mica, as WinUI's base layer
+/// does, under every pick but 暖纸: the wallpaper's tint would replace its
+/// paper color.
+pub fn mica() -> bool {
+    SYSTEM_BACKDROP.get().is_some() && theme::picked() != theme::Appearance::Warm
+}
+
+/// The main window's base layer: clear over Mica, else the rail's color.
+pub fn base() -> Rgba {
+    if mica() {
+        colors().clear
+    } else {
+        colors().surface_rail
+    }
+}
+
+/// A ring that parts a mark from what it overlaps, as if cut out of the
+/// base. Mica has no one color: its solid fallback stays close to it.
+pub fn base_ring() -> Rgba {
+    if mica() {
+        colors().surface_mica
+    } else {
+        colors().surface_rail
+    }
+}
+
+/// The main window card's fill, and of what inside it matches the card.
+/// Over Mica it sits above the material, as WinUI's content layer does:
+/// dark Mica is lighter than the card's usual fill.
+pub fn card_fill() -> Rgba {
+    if mica() {
+        colors().surface_window_mica
+    } else {
+        colors().surface_window
+    }
+}
+
+/// A selected row's or key's fill on the card: a step above `card_fill`.
+pub fn card_selected() -> Rgba {
+    if mica() {
+        colors().fill_selected_mica
+    } else {
+        colors().fill_selected
+    }
+}
+
+/// Tertiary ink on the card: over Mica the card is a step lighter, so its
+/// faintest text is too, to keep 4.5:1 on its hovered and mentioned rows.
+pub fn card_tertiary() -> Rgba {
+    if mica() {
+        colors().text_tertiary_mica
+    } else {
+        colors().text_tertiary
+    }
+}
+
 /// A tooltip: NSH shows the element given as it is, with no bubble, so
 /// every hint takes this one. A solid popover layer with its stroke and
 /// shadow on every platform, as AppKit's and WinUI's tooltips are; glass
@@ -299,6 +363,15 @@ pub fn avatar(
     speaking: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     sized_avatar(face, move || size, speaking, || colors().surface_window)
+}
+
+/// As `avatar`, on the main window's card.
+pub fn card_avatar(
+    face: impl Fn() -> Face + Clone + 'static,
+    size: f32,
+    speaking: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    sized_avatar(face, move || size, speaking, card_fill)
 }
 
 /// As `avatar`, `size` across, on `ground`, the color under it, which
