@@ -52,6 +52,7 @@ struct CallActivity: Widget {
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     MicSymbol(mic: state.mic).font(.system(size: Phone.iconCall))
+                        .islandSide(.leading)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 0) {
@@ -62,7 +63,7 @@ struct CallActivity: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    CallTimer(since: state.since)
+                    CallTimer(since: state.since).islandSide(.trailing)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     Keys(state: state)
@@ -76,6 +77,17 @@ struct CallActivity: Widget {
                 MicSymbol(mic: state.mic)
             }
         }
+    }
+}
+
+extension View {
+    /// The expanded island's mic and timer: each centered in its region's
+    /// height, so the two share a line, and as far in from its side. iOS
+    /// clips the regions' content along the island's rounded corners, so
+    /// the timer keeps clear of the top corner.
+    func islandSide(_ edge: HorizontalEdge) -> some View {
+        frame(maxHeight: .infinity)
+            .padding(edge == .leading ? .leading : .trailing, Phone.tileGap)
     }
 }
 
