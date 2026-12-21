@@ -5393,6 +5393,56 @@ fn the_first_call_on_android_asks_to_notify() {
     });
 }
 
+/// A launch back on a server whose voice this user left asks nothing on
+/// Android, though the server holds the call until its room comes; the
+/// next call asks once. A launch back in a call asks once its room shows.
+#[test]
+fn a_launch_asks_to_notify_only_back_in_a_call() {
+    let Some(_one) = own_app() else { return };
+    let (link, _) = server("杭州");
+    let dirs = tempfile::tempdir().unwrap();
+    let dir = dirs.path().join("me");
+    // Notes from the first frame: the server reconnects at once.
+    let relaunch = || {
+        let mut config = engine(Os::Android, &dir, Device::default());
+        config.environment.notifications = true;
+        Headless::start(config).unwrap()
+    };
+    let mut app = enter(Os::Android, &dir, &link);
+    open_my_channel(&mut app);
+    howl_client::press_call_control(CallControl::Leave);
+    until(&mut app, "out of voice", |a| a.count("id:join-voice") == 1);
+    drop(app);
+
+    let mut app = relaunch();
+    until(&mut app, "the room, out of voice", |a| {
+        a.count("id:not-in-voice") == 1
+    });
+    app.tick(300);
+    assert_eq!(asked(&app), [], "a launch out of voice");
+    // Out of voice, no channel is this user's: opening one joins its voice.
+    app.tap("role:button[大厅]");
+    until(&mut app, "the call asks", |a| !asked(a).is_empty());
+    app.tick(300);
+    let once = |a: &Headless| {
+        matches!(
+            asked(a)[..],
+            [NotificationCommand::Permission { ask: true, .. }]
+        )
+    };
+    assert!(once(&app), "the call: {:?}", asked(&app));
+    drop(app);
+
+    let mut app = relaunch();
+    until(&mut app, "the call back asks", |a| !asked(a).is_empty());
+    assert!(
+        app.count("id:not-in-voice") == 0 && named(&app, "大厅").is_some(),
+        "asked before the room"
+    );
+    app.tick(300);
+    assert!(once(&app), "the call back: {:?}", asked(&app));
+}
+
 /// A member's one mark follows each change of their state, as the screen
 /// reader hears it: mic off, sound off, both back, then mic off again.
 #[test]

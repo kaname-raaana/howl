@@ -10,11 +10,12 @@
 //! replaces and which goes once the user sees that conversation; a press
 //! opens it, once its server is online. The system's permission is asked
 //! when the user turns 消息通知 on and before the first notification
-//! shows, never at launch. On Android a call asks too as it begins, until
-//! the user answered: Android 13 shows a call's notification, with its
-//! keys, only with that permission. A request the system could not put
-//! to the user, as Android's in the back, is asked again as the app comes
-//! to the front, and its notes wait until then.
+//! shows, never for the launch alone. On Android a call asks too, until
+//! the user answered, once its room shows this user in voice, also a
+//! call the launch brings back: Android 13 shows a call's notification,
+//! with its keys, only with that permission. A request the system could
+//! not put to the user, as Android's in the back, is asked again as the
+//! app comes to the front, and its notes wait until then.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -279,8 +280,17 @@ impl Notes {
             untracked(|| this.look(front, looking));
         });
         if os() == Os::Android {
+            // The room, not the call alone: at launch the call holds the
+            // server the core reconnects until its room comes, also when
+            // this user left its voice.
             let calling = computed(move || {
-                settings.with(|st| servers.with(|all| scene::call(all, st.as_ref()).is_some()))
+                settings.with(|st| {
+                    servers.with(|all| {
+                        scene::call(all, st.as_ref())
+                            .and_then(|s| s.room.as_ref())
+                            .is_some_and(scene::in_voice)
+                    })
+                })
             });
             let this = notes.clone();
             effect(move || {
