@@ -5710,11 +5710,11 @@ fn a_sheet_s_last_row_stays_above_the_navigation_bar() {
     );
 }
 
-/// The chat list scrolls only for a new message, not for the room's other
-/// changes, and its newest message stays above the field while the
-/// keyboard is up.
+/// The chat list scrolls for a new row, a message or a presence line, not
+/// for the room's other changes, and its newest message stays above the
+/// field while the keyboard is up.
 #[test]
-fn the_chat_moves_only_for_messages() {
+fn the_chat_moves_for_new_rows_not_for_the_rooms_other_changes() {
     both_os(|os, dir| {
         let (link, _) = server("杭州");
         let keyboard = Device {
@@ -5760,6 +5760,17 @@ fn the_chat_moves_only_for_messages() {
             .filter(|(_, c)| matches!(c, nsh_core::Command::ScrollTo { .. }))
             .count();
         assert_eq!(scrolls, 0, "{os:?}: the room changed, not the chat");
+        // Her leaving voice joins her line, the last row, which keeps its
+        // key: at the end, the chat follows it.
+        talker.client.act(Action::LeaveVoice(talker.server));
+        until(&mut app, "her line changed", |a| {
+            nodes(a).iter().any(|n| n.name.starts_with("阿岚 上线，"))
+        });
+        app.tick(300);
+        let scrolls = (app.screen().commands().iter())
+            .filter(|(_, c)| matches!(c, nsh_core::Command::ScrollTo { .. }))
+            .count();
+        assert!(scrolls > 0, "{os:?}: the chat follows its last line");
     });
 }
 
@@ -5815,6 +5826,87 @@ fn the_chat_page_shows_who_came_as_a_presence_line_not_a_note() {
     assert_eq!(line(&app), Some(Some(AccessibilityRole::Text)));
     assert_eq!(app.count("id:presence"), 1);
     assert_eq!(app.count("id:note"), 0, "no note over the chat");
+}
+
+/// A voice channel's chat of presence events alone, more than two pages of
+/// them and no message: the line over them is a key while older events
+/// may come, not while they are on their way, and taps on it page back
+/// to the chat's start whatever the list's height does. A long press on
+/// the line opens a sheet of each event with its time, oldest first,
+/// which its close key closes.
+#[test]
+fn a_chat_of_presence_events_pages_back_by_a_tap_and_lists_each_event() {
+    let Some(_one) = own_app() else { return };
+    let (link, key) = server("杭州");
+    let dirs = tempfile::tempdir().unwrap();
+    let mut app = start(Os::Ios, &dirs.path().join("me"));
+    // Two pages of events and more: 阿岚 comes, then joins and leaves
+    // voice again and again, all before this user comes.
+    let lan = Peer::join(&dirs.path().join("lan"), &link, "阿岚", 0, false);
+    until(&mut app, "阿岚 online", |_| {
+        lan.sees_in_voice("阿岚").is_some()
+    });
+    // A page holds 96 presence events, `howl_proto::PRESENCE_LINES`.
+    let toggles = 2 * 96 + 8;
+    for _ in 0..toggles {
+        let on = lan.sees_in_voice("阿岚") == Some(true);
+        lan.client.act(match on {
+            true => Action::LeaveVoice(key),
+            false => Action::JoinVoice {
+                server: key,
+                channel: lan.channel,
+            },
+        });
+        until(&mut app, "阿岚's voice changed", |_| {
+            lan.sees_in_voice("阿岚") == Some(!on)
+        });
+    }
+    welcome(&mut app, &link);
+    open_chat(&mut app);
+    until(&mut app, "the line", |a| a.count("id:presence") > 0);
+    let role = |a: &Headless| {
+        (a.screen().accessibility(Some("id:older")).ok().flatten()).map(|n| (n.name, n.role))
+    };
+    for step in 0.. {
+        assert!(step < 50, "the chat never reached its start");
+        match role(&app) {
+            Some((name, _)) if name == "没有更早的消息" => break,
+            Some((name, r)) if name == "加载更早的消息" => {
+                assert_eq!(r, Some(AccessibilityRole::Button));
+                app.tap("id:older");
+            }
+            Some((name, r)) => assert_ne!(r, Some(AccessibilityRole::Button), "{name}"),
+            None => {}
+        }
+        until(&mut app, "the line over the chat settled", |a| {
+            role(a).is_some_and(|(name, _)| name != "正在加载")
+        });
+    }
+    // The coming of the server's admin, of 阿岚, each change of her
+    // voice, and this user's coming.
+    let all = toggles + 3;
+    app.long_press("id:presence").unwrap();
+    until(&mut app, "the events", |a| {
+        a.count("id:presence-event") == all
+    });
+    let events: Vec<String> = (nodes(&app).into_iter())
+        .filter(|n| n.name.len() > 6 && n.name.as_bytes()[2] == b':')
+        .map(|n| n.name)
+        .collect();
+    assert_eq!(events.len(), all, "{events:?}");
+    // Each its time, then who did what; oldest at the top.
+    let named = |end: &str| events.iter().find(|e| e.ends_with(end)).unwrap().clone();
+    let top = |label: &str| place(&app, &format!("label:{label}")).1;
+    let (lan, me) = (named(" 阿岚 上线并加入语音"), named(" 林舟 上线并加入语音"));
+    assert!(top(&lan) < top(&me), "{lan} under {me}");
+    assert!(
+        nodes(&app).iter().any(|n| n.name == "上下线记录"),
+        "its title"
+    );
+    app.tap("role:button[关闭]");
+    until(&mut app, "the sheet closed", |a| {
+        a.count("id:presence-event") == 0
+    });
 }
 
 /// Android's sheets are Material bottom sheets: a handle screen readers
