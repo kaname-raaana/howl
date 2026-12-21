@@ -1,9 +1,13 @@
-//! Builds the vendored RNNoise; rnnoise/update.sh regenerates it.
+//! Builds the vendored RNNoise, which rnnoise/update.sh regenerates, and
+//! on iOS the app's side of the call's Live Activity.
 
 use std::env::var;
 use std::path::Path;
 
 fn main() {
+    if var("CARGO_CFG_TARGET_OS").unwrap() == "ios" {
+        swift_call_activity();
+    }
     let dir = Path::new("rnnoise");
     println!("cargo::rerun-if-changed={}", dir.display());
     let src = dir.join("src");
@@ -81,4 +85,64 @@ fn main() {
     base.files(sources.iter().map(|f| src.join(f)))
         .objects(simd)
         .compile("rnnoise");
+}
+
+/// Builds ios/Call into a static library that the app links, as
+/// ActivityKit has only a Swift API.
+fn swift_call_activity() {
+    use std::path::PathBuf;
+    use std::process::Command;
+    let sim = var("CARGO_CFG_TARGET_ABI").unwrap_or_default() == "sim";
+    let arch = match var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64".to_owned(),
+        other => other.to_owned(),
+    };
+    // MinimumOSVersion in apps/mobile/nsh.json.
+    let (sdk_name, triple) = match sim {
+        true => ("iphonesimulator", format!("{arch}-apple-ios17.0-simulator")),
+        false => ("iphoneos", format!("{arch}-apple-ios17.0")),
+    };
+    let xcrun = |args: &[&str]| {
+        let out = Command::new("xcrun").args(args).output().expect("xcrun");
+        assert!(out.status.success(), "xcrun {args:?} failed");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let sdk = xcrun(&["--sdk", sdk_name, "--show-sdk-path"]);
+    let swiftc = xcrun(&["--sdk", sdk_name, "-f", "swiftc"]);
+    let crate_dir = var("CARGO_MANIFEST_DIR").unwrap();
+    let out = PathBuf::from(var("OUT_DIR").unwrap());
+    let sources = ["ios/Call/CallActivity.swift", "ios/Call/Bridge.swift"];
+    for source in sources {
+        println!("cargo::rerun-if-changed={source}");
+    }
+    let status = Command::new(&swiftc)
+        .args([
+            "-wmo",
+            "-parse-as-library",
+            "-emit-library",
+            "-static",
+            "-O",
+        ])
+        .args(["-swift-version", "5", "-module-name", "HowlCall"])
+        .args(["-target", &triple, "-sdk", &sdk])
+        // No path of this machine in a package.
+        .arg("-file-prefix-map")
+        .arg(format!("{crate_dir}=crates/howl-audio"))
+        .args(sources)
+        .arg("-o")
+        .arg(out.join("libhowl_call.a"))
+        .current_dir(&crate_dir)
+        .status()
+        .expect("swiftc");
+    assert!(status.success(), "swiftc failed");
+    println!("cargo::rustc-link-search=native={}", out.display());
+    println!("cargo::rustc-link-lib=static=howl_call");
+    // The Swift runtime and overlays: the system's, which the objects name
+    // by autolink, and the toolchain's back-deployment shims.
+    let toolchain = Path::new(&swiftc).parent().unwrap().parent().unwrap();
+    println!("cargo::rustc-link-search=native={sdk}/usr/lib/swift");
+    println!(
+        "cargo::rustc-link-search=native={}",
+        toolchain.join("lib/swift").join(sdk_name).display()
+    );
 }

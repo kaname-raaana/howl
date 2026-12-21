@@ -590,8 +590,9 @@ words! {
     NAME_ON_SERVERS: "在各服务器显示为", "Name on each server";
     SAME_AS_GLOBAL: "与全局相同", "Same as global";
 
-    // Android's ongoing call notification: its title, and its category in
-    // the system's settings.
+    // The call as the system shows it, Android's ongoing call
+    // notification and iOS's Live Activity: its title, and the category of
+    // Android's in the system's settings.
     CALL_TITLE: "Howl 语音通话中", "In a Howl voice call";
     CALL_CATEGORY: "语音通话", "Voice calls";
     /// The notification while a phone records its screen for a share.

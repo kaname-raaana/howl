@@ -96,6 +96,11 @@ cargo run -p howl-desktop
 # 可选 mac、windows、android、ios 和 server，支持多选。
 # 工具链要求见 scripts/package.sh。每次打包都会清空 target/dist。
 scripts/package.sh ios
+
+# 为 iOS 模拟器构建手机 App，包含通话实时活动的小组件扩展，并装进已启动的模拟器。
+crates/howl-audio/ios/build-widgets.sh sim
+(cd apps/mobile && nsh package --target ios-simulator -o ../../target/sim)
+xcrun simctl install booted target/sim/Howl.app
 ```
 
 ## 开源协议

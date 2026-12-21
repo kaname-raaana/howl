@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -394,23 +395,30 @@ impl Default for Live {
     }
 }
 
-/// What the phone's call notification shows of the call, apart from its
-/// words: `Live::call_notice`.
+/// What the phone's call notification or Live Activity shows of the
+/// call, apart from its words: `Live::call_notice`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CallShown {
+    /// The call's server; `None` out of a call.
+    key: Option<ServerKey>,
     channel: String,
+    /// The call's server's name; `""` out of a call.
+    server: String,
     /// Whether the microphone is muted; `None` for no mic key.
     mic: Option<bool>,
     leave: Option<Leave>,
 }
 
 impl CallShown {
-    /// The notification in the language shown.
-    fn words(&self) -> CallNotice<'_> {
+    /// The notification in the language shown, of a call that began at
+    /// `since`.
+    fn words(&self, since: Option<u64>) -> CallNotice<'_> {
         CallNotice {
             title: strings::CALL_TITLE.get(),
             category: strings::CALL_CATEGORY.get(),
             channel: &self.channel,
+            server: &self.server,
+            since,
             mic: self.mic.map(|muted| MicNotice {
                 muted,
                 label: MicButton::Toggle { muted }.label().get(),
@@ -418,6 +426,50 @@ impl CallShown {
             leave: self.leave.map(|l| l.label().get()),
         }
     }
+}
+
+/// When this user's voice began on each server that keeps it, in ms by
+/// this device's clock: the start of the call on that server. Within one
+/// server's voice a mute, a language, a channel or a reconnect keeps it.
+#[derive(Debug, Default)]
+struct VoiceStarts(HashMap<ServerKey, u64>);
+
+impl VoiceStarts {
+    /// Drops the start of each server whose voice ended, so a later join
+    /// there begins a new call.
+    fn keep(&mut self, voiced: &[ServerKey]) {
+        self.0.retain(|key, _| voiced.contains(key));
+    }
+
+    /// The start of the call on `call`'s server: the one it kept, else
+    /// `now`, where the call on that server begins.
+    fn of(&mut self, call: Option<ServerKey>, now: u64) -> Option<u64> {
+        call.map(|key| *self.0.entry(key).or_insert(now))
+    }
+}
+
+/// Hands `send` each change of the call's notice, with when the call
+/// began by `now`.
+fn call_notices(
+    live: Live,
+    now: impl Fn() -> u64 + 'static,
+    send: impl Fn(CallNotice<'_>) + 'static,
+) {
+    let notice = computed(move || live.call_notice());
+    let voiced = computed(move || live.voiced());
+    let starts = Rc::new(RefCell::new(VoiceStarts::default()));
+    // The call's server is always one in voice, so the two effects may
+    // run in either order.
+    effect({
+        let starts = Rc::clone(&starts);
+        move || voiced.with(|v| starts.borrow_mut().keep(v))
+    });
+    effect(move || {
+        notice.with(|n| {
+            let since = starts.borrow_mut().of(n.key, now());
+            send(n.words(since));
+        })
+    });
 }
 
 /// How the device reaches the network, as the platform tells it.
@@ -508,8 +560,7 @@ pub fn start(
     // user picks: the notification can show as soon as a server is online,
     // before the room names a channel. Only a change goes to the system,
     // which drops a notification's updates beyond a few a second.
-    let notice = computed(move || live.call_notice());
-    effect(move || notice.with(|n| howl_client::set_call_notice(n.words())));
+    call_notices(live, now_ms, howl_client::set_call_notice);
     effect(|| {
         howl_client::set_share_notice(ShareNotice {
             channel: strings::SHARE_NOTICE_CATEGORY.get(),
@@ -1089,12 +1140,12 @@ impl Live {
         }
     }
 
-    /// What the phone's call notification shows, all of one call: this
-    /// user's channel while the call's room shows, and the mic key and the
-    /// leave key as the call bar has them. Out of a call it shows none of
-    /// them, also while another server keeps this user in its voice: the
-    /// keys act on the call only. A failing device gives no mic key, as
-    /// only the app says why.
+    /// What the phone's call notification or Live Activity shows, all of
+    /// one call: this user's channel while the call's room shows, the
+    /// call's server, and the mic key and the leave key as the call bar
+    /// has them. Out of a call it shows none of them, also while another
+    /// server keeps this user in its voice: the keys act on the call only.
+    /// A failing device gives no mic key, as only the app says why.
     pub(crate) fn call_notice(&self) -> CallShown {
         let call = self.call().map(|s| self.shown(s));
         let mic = match self.mic() {
@@ -1106,7 +1157,9 @@ impl Live {
             .and_then(|s| scene::my_channel(s.room.as_ref()?))
             .unwrap_or_default();
         CallShown {
+            key: call.as_ref().map(|s| s.key),
             channel: channel.to_owned(),
+            server: call.as_ref().map(|s| s.label.clone()).unwrap_or_default(),
             mic: mic.filter(|_| call.is_some()),
             leave: call.map(|s| Leave::of(&s)),
         }
@@ -1330,6 +1383,17 @@ impl Live {
     pub fn call(&self) -> Option<Server> {
         self.settings.with(|settings| {
             (self.servers).with(|all| scene::call(all, settings.as_ref()).cloned())
+        })
+    }
+
+    /// The servers that keep this user in their voice, the call's among
+    /// them.
+    fn voiced(&self) -> Vec<ServerKey> {
+        (self.servers).with(|all| {
+            all.iter()
+                .filter(|s| scene::holds_voice(s))
+                .map(|s| s.key)
+                .collect()
         })
     }
 
@@ -1602,6 +1666,8 @@ impl Live {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use howl_client::{ChannelId, Failure, Status};
     use nsh_core::element::Runtime;
 
@@ -1655,7 +1721,7 @@ mod tests {
             // The mic key's state and label, and the leave key's label.
             let keys = || {
                 let state = untracked(|| live.call_notice());
-                let n = state.words();
+                let n = state.words(None);
                 let mic = n.mic.map(|m| (m.muted, m.label.to_owned(), m.press()));
                 (mic, n.leave.map(str::to_owned))
             };
@@ -2283,6 +2349,106 @@ mod tests {
         });
     }
 
+    /// The call's timer counts from when this user's voice began on the
+    /// call's server: a mute, a channel or a reconnect keeps it; another
+    /// server's call has its own; a server kept in voice keeps its start
+    /// for a return; a new join on a server begins anew.
+    #[test]
+    fn the_call_notice_counts_from_the_voice_on_the_calls_server() {
+        with_live(|live, _| {
+            let clock = Rc::new(Cell::new(0));
+            let sent = Rc::new(RefCell::new(Vec::new()));
+            call_notices(
+                live,
+                {
+                    let c = Rc::clone(&clock);
+                    move || c.get()
+                },
+                {
+                    let sent = Rc::clone(&sent);
+                    move |n| sent.borrow_mut().push((n.server.to_owned(), n.since))
+                },
+            );
+            // The call's server and start as last sent, after `change` at `at`.
+            let at = |at: u64, change: &dyn Fn()| {
+                clock.set(at);
+                batch(change);
+                sent.borrow().last().cloned().unwrap()
+            };
+            let in_voice = |key, channel, status| {
+                fixture::server(key, status, Some(fixture::room(vec![member(1, channel)])))
+            };
+            let mut out_of_voice = online(A);
+            out_of_voice.room.as_mut().unwrap().members[0].in_voice = false;
+            let set = |active, muted, servers: Vec<Server>| {
+                live.settings.set(Some(Settings {
+                    active,
+                    muted,
+                    ..fixture::settings()
+                }));
+                live.servers.set(servers);
+            };
+            let a = online(A).label;
+            let b = online(B).label;
+            let retrying = Status::Retrying {
+                attempt: 1,
+                retry_at_ms: 1,
+                error: Failure::Dropped,
+            };
+            let a_in = || in_voice(A, 1, Status::Online);
+            let b_in = || in_voice(B, 1, Status::Online);
+
+            assert_eq!(
+                at(1, &|| set(None, false, vec![a_in()])),
+                (String::new(), None)
+            );
+            assert_eq!(
+                at(5, &|| set(Some(A), false, vec![a_in()])),
+                (a.clone(), Some(5))
+            );
+            let kept = (a.clone(), Some(5));
+            assert_eq!(at(6, &|| set(Some(A), true, vec![a_in()])), kept, "a mute");
+            let moved = || set(Some(A), true, vec![in_voice(A, 2, Status::Online)]);
+            assert_eq!(at(7, &moved), kept, "a channel");
+            let dropped = || set(Some(A), true, vec![in_voice(A, 2, retrying.clone())]);
+            assert_eq!(at(8, &dropped), kept, "a reconnect");
+
+            assert_eq!(
+                at(20, &|| set(Some(B), false, vec![a_in(), b_in()])),
+                (b.clone(), Some(20)),
+                "B's call"
+            );
+            assert_eq!(
+                at(30, &|| set(Some(A), false, vec![a_in(), b_in()])),
+                (a.clone(), Some(5)),
+                "back to A"
+            );
+            assert_eq!(
+                at(40, &|| set(Some(B), false, vec![a_in(), b_in()])),
+                (b.clone(), Some(20))
+            );
+            at(45, &|| {
+                set(Some(B), false, vec![out_of_voice.clone(), b_in()])
+            });
+            assert_eq!(
+                at(50, &|| set(Some(A), false, vec![a_in(), b_in()])),
+                (a.clone(), Some(50)),
+                "A's voice ended"
+            );
+
+            assert_eq!(
+                at(60, &|| set(Some(A), false, vec![out_of_voice.clone()])),
+                (String::new(), None),
+                "left"
+            );
+            assert_eq!(
+                at(70, &|| set(Some(A), false, vec![a_in()])),
+                (a, Some(70)),
+                "joined again"
+            );
+        });
+    }
+
     /// The call notification names this user's channel in the call while
     /// its room shows, else nothing. Voice on another server names nothing
     /// and gives no keys, as they act on the call only.
@@ -2319,7 +2485,9 @@ mod tests {
             let mut a_left = a_in(Status::Online, 1);
             a_left.room.as_mut().unwrap().members[0].in_voice = false;
             let left = CallShown {
+                key: None,
                 channel: String::new(),
+                server: String::new(),
                 mic: None,
                 leave: None,
             };

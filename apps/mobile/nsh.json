@@ -19,14 +19,21 @@
       "MinimumOSVersion": "17.0",
       "NSMicrophoneUsageDescription": "Howl uses the microphone when you talk in a voice channel.",
       "NSCameraUsageDescription": "Howl uses the camera when you share it in a voice channel.",
-      "UIBackgroundModes": ["audio", "screen-capture"]
+      "UIBackgroundModes": ["audio", "screen-capture"],
+      "NSSupportsLiveActivities": true
     },
     "infoPlistStrings": {
       "zh-Hans": {
         "NSMicrophoneUsageDescription": "在语音频道中说话时需要使用麦克风。",
         "NSCameraUsageDescription": "在语音频道中共享摄像头时需要使用摄像头。"
       }
-    }
+    },
+    "extensions": [
+      {
+        "path": "../../target/ios-widgets/device/HowlWidgets.appex",
+        "simulatorPath": "../../target/ios-widgets/sim/HowlWidgets.appex"
+      }
+    ]
   },
   "android": {
     "permissions": [
