@@ -118,9 +118,11 @@ pub struct CallNotice<'a> {
     pub category: &'a str,
     pub channel: &'a str,
     pub server: &'a str,
-    /// When the call began, in ms since the Unix epoch by this device's
-    /// clock, the same through every change of one call; `None` out of a
-    /// call. A timer counts from it.
+    /// When this user's voice on the call's server began, in ms since the
+    /// Unix epoch by this device's clock; `None` out of a call. A mute, a
+    /// language, a channel or a reconnect keeps it. Each server's call has
+    /// its own, kept while that server keeps this user in its voice, and a
+    /// new join there begins anew. A timer counts from it.
     pub since: Option<u64>,
     /// `None` shows no microphone button.
     pub mic: Option<MicNotice<'a>>,

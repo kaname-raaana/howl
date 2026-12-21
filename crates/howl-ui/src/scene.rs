@@ -1495,12 +1495,15 @@ pub fn call<'a>(servers: &'a [Server], settings: Option<&Settings>) -> Option<&'
     servers
         .iter()
         .find(|s| s.key == active)
-        .filter(|s| Phase::of(Some(s)).call_state().is_some())
-        .filter(|s| {
-            s.room
-                .as_ref()
-                .is_none_or(|r| me(r).is_none_or(|m| m.in_voice))
-        })
+        .filter(|s| holds_voice(s))
+}
+
+/// `server` keeps this user in its voice, as far as the app knows: from
+/// the first try until 离开, 离开语音 or a refusal, also while its room
+/// has not come yet or while it retries.
+pub fn holds_voice(server: &Server) -> bool {
+    Phase::of(Some(server)).call_state().is_some()
+        && (server.room.as_ref()).is_none_or(|r| me(r).is_none_or(|m| m.in_voice))
 }
 
 /// The title over the channel column: the shown server's label, which
