@@ -600,10 +600,13 @@ package_ios() {
         return 1
     fi
     local widgets=$app/PlugIns/HowlWidgets.appex/Info.plist
+    local short
+    short=$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")
     if [ "$(plutil -extract CFBundleIdentifier raw "$widgets")" != "$ios_id.widgets" ] ||
+        [ "$(plutil -extract CFBundleShortVersionString raw "$widgets")" != "$short" ] ||
         [ "$(plutil -extract CFBundleVersion raw "$widgets")" != "$build" ] ||
         [ "$(plutil -extract DTPlatformName raw "$widgets")" != iphoneos ]; then
-        echo "HowlWidgets.appex is not $ios_id.widgets build $build for iphoneos" >&2
+        echo "HowlWidgets.appex is not $ios_id.widgets $short build $build for iphoneos" >&2
         return 1
     fi
     check_weak_framework "$app/Howl" ScreenCaptureKit
