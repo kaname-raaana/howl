@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use howl_proto::{
-    Availability, BanTarget, Candidate, ChannelId, Chat, ClientMsg, CloseReason, Hash,
-    IDLE_TIMEOUT, INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_WINDOW,
-    MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_WINDOW, Open, OutOfWindow, PAGE_BURST,
-    PAGE_WINDOW, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, Reach, STATUS_BURST,
+    Availability, BanTarget, Candidate, ChannelId, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT,
+    INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_WINDOW, MAX_CANDIDATES,
+    MIN_PEER_REV, MOVE_BURST, MOVE_WINDOW, Open, OutOfWindow, PAGE_BURST, PAGE_WINDOW,
+    PRESENCE_REV, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, Reach, STATUS_BURST,
     STATUS_WINDOW, ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_WINDOW, benchmarking_v4,
     global_v6, private_ip, valid_mentions, valid_name, valid_say,
 };
@@ -23,7 +23,7 @@ use crate::blobs::{self, Shared};
 use crate::extension;
 use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
 use crate::pace::Window;
-use crate::store::PageRead;
+use crate::store::{Lines, PageRead};
 
 /// A request read from the link: most go to the hub, and a page goes to
 /// the disk.
@@ -37,11 +37,7 @@ enum Request {
 }
 
 /// A page asked of the disk, which the link sends once it hears.
-type Paging = (
-    ChannelId,
-    u64,
-    oneshot::Receiver<rusqlite::Result<(VecDeque<Chat>, bool)>>,
-);
+type Paging = (ChannelId, u64, oneshot::Receiver<rusqlite::Result<Lines>>);
 
 /// Covers the handshake and the `Open` that follows it.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -85,7 +81,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     };
     // Read once the handshake is done, so a ban made during it holds too.
     let banned = bans.borrow().contains(&BanTarget::ip(ip));
-    let (name, avatar, invite, off) = match first {
+    let (name, avatar, invite, off, channel) = match first {
         // A blobs link reads no `ServerMsg`.
         Ok(Open::Blobs) if banned => return Ending::Lost,
         Ok(Open::Extension { .. }) if banned => {
@@ -99,7 +95,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             avatar,
             invite,
             off,
-        }) => (name, avatar, invite, off),
+            channel,
+        }) => (name, avatar, invite, off, channel),
         Ok(Open::Blobs) => {
             blobs::serve(link, UserId(peer), hub, shared, handshake).await;
             return Ending::Lost;
@@ -142,6 +139,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         avatar,
         invite,
         off,
+        channel,
         ip,
         conn,
         rev: link.rev(),
@@ -204,6 +202,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         (shared.disk()).page(PageRead {
                             channel,
                             before,
+                            events: link.rev() >= PRESENCE_REV,
                             found,
                         });
                         pages.push_back((channel, before, read));
@@ -239,12 +238,13 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 let (channel, before, _) = pages.pop_front().unwrap();
                 // A read the disk failed is a page of nothing more, so the
                 // client may ask again.
-                let (chats, start) = read.ok().and_then(Result::ok).unwrap_or_default();
+                let lines = read.ok().and_then(Result::ok).unwrap_or_default();
                 let page = ServerMsg::Page {
                     channel,
                     before,
-                    chats: chats.into(),
-                    start,
+                    chats: lines.chats.into(),
+                    start: lines.start,
+                    events: lines.events.into(),
                 };
                 if !send(&mut link, &page).await {
                     break Ending::Lost;
@@ -613,6 +613,7 @@ mod tests {
             avatar: None,
             invite: None,
             off: false,
+            channel: None,
         }
     }
 

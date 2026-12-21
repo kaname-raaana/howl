@@ -108,7 +108,8 @@ async fn an_admin_creates_renames_places_and_deletes_channels_and_the_people_ins
         bob.answer().await,
         ServerMsg::History {
             channel: games,
-            chats: Vec::new()
+            chats: Vec::new(),
+            events: Vec::new(),
         }
     );
     let left = [(3, "Play"), (1, "Lobby")];
@@ -264,7 +265,8 @@ async fn an_admins_move_reaches_everyone_and_ends_the_share_of_the_user_moved() 
             bob.answer().await,
             ServerMsg::History {
                 channel: SIDE,
-                chats: Vec::new()
+                chats: Vec::new(),
+                events: Vec::new(),
             }
         );
 
@@ -276,7 +278,7 @@ async fn an_admins_move_reaches_everyone_and_ends_the_share_of_the_user_moved() 
             by: None,
         };
         assert_eq!(bob.answer().await, back);
-        let ServerMsg::History { channel, chats } = bob.answer().await else {
+        let ServerMsg::History { channel, chats, .. } = bob.answer().await else {
             panic!("no History")
         };
         assert_eq!((channel, chats.len()), (LOBBY, 1));

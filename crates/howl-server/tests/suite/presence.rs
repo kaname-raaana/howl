@@ -1,7 +1,8 @@
-//! Users out of voice and availability, seen from real sessions.
+//! Users out of voice and availability, and presence lines, seen from
+//! real sessions.
 
-use crate::common::{Session, held, open, released, start};
-use howl_proto::{Availability, ClientMsg, Keypair, ServerMsg, User, VoiceState};
+use crate::common::{Session, handshake, held, open, released, start, start_with};
+use howl_proto::{Availability, ClientMsg, Keypair, Open, ServerMsg, Spot, User, VoiceState};
 
 const OFF: VoiceState = VoiceState {
     off: true,
@@ -85,6 +86,116 @@ async fn an_older_peer_sees_a_user_out_of_voice_as_muted_and_deafened() {
         assert_eq!(seen.state, shown);
         assert_eq!(seen.availability, Availability::Online);
         assert_eq!(seen.note, None);
+    })
+    .await;
+}
+
+/// A peer of wire revision 5 hears each presence line, and finds the lines
+/// in a channel's history; a peer of revision 4 hears none and keeps its
+/// link.
+#[tokio::test(start_paused = true)]
+async fn presence_lines_reach_only_peers_of_revision_5() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let lobby = ann.server.channels[0].id;
+        let invite = ann.invite(false).await;
+        let open_bob = open("Bob", Some(invite));
+        let bob_key = Keypair::generate();
+        let mut bob = Session::log_in_as(addr, &key, &bob_key, &open_bob, released(4))
+            .await
+            .unwrap();
+        let on = Spot {
+            channel: lobby,
+            voice: true,
+        };
+        let (channel, line) = ann.line().await;
+        assert_eq!(
+            (channel, line.user, line.from, line.to),
+            (lobby, bob.id, None, Some(on))
+        );
+
+        sets(&mut ann, OFF, OFF, &mut [&mut bob]).await;
+        let (_, line) = ann.line().await;
+        let off = Spot { voice: false, ..on };
+        assert_eq!(
+            (line.user, line.from, line.to),
+            (ann.id, Some(on), Some(off))
+        );
+        bob.send(ClientMsg::Ping).await;
+        loop {
+            match bob.link.recv().await.unwrap() {
+                ServerMsg::Pong => break,
+                ServerMsg::Presence { .. } => panic!("a presence line at revision 4"),
+                _ => {}
+            }
+        }
+
+        let invite = ann.invite(false).await;
+        let mut cy = handshake(addr, &key, &Keypair::generate()).await;
+        cy.send(&open("Cy", Some(invite))).await.unwrap();
+        assert!(matches!(
+            cy.recv().await.unwrap(),
+            ServerMsg::Welcome { .. }
+        ));
+        let ServerMsg::History { events, .. } = cy.recv().await.unwrap() else {
+            panic!("no History")
+        };
+        let went: Vec<_> = events.iter().map(|e| (e.user, e.to)).collect();
+        assert_eq!(
+            went,
+            [(ann.id, Some(on)), (bob.id, Some(on)), (ann.id, Some(off))]
+        );
+    })
+    .await;
+}
+
+/// A login that names a channel lands there: one presence line there, none
+/// in the first channel, and its history is that channel's.
+#[tokio::test(start_paused = true)]
+async fn a_login_lands_in_the_channel_it_names() {
+    held(async {
+        let (addr, key, admin) = start_with(&["Lobby", "Side"]).await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let side = ann.server.channels[1].id;
+        let invite = ann.invite(false).await;
+        let mut bob = handshake(addr, &key, &Keypair::generate()).await;
+        let Open::Session {
+            name,
+            avatar,
+            invite,
+            off,
+            ..
+        } = open("Bob", Some(invite))
+        else {
+            unreachable!()
+        };
+        let open = Open::Session {
+            name,
+            avatar,
+            invite,
+            off,
+            channel: Some(side),
+        };
+        bob.send(&open).await.unwrap();
+        let ServerMsg::Welcome { users, .. } = bob.recv().await.unwrap() else {
+            panic!("no Welcome")
+        };
+        let me = users.iter().find(|u| u.name == "Bob").unwrap();
+        assert_eq!(me.channel, side);
+        let ServerMsg::History { channel, .. } = bob.recv().await.unwrap() else {
+            panic!("no History")
+        };
+        assert_eq!(channel, side);
+        let (channel, line) = ann.line().await;
+        let to = Spot {
+            channel: side,
+            voice: true,
+        };
+        assert_eq!(
+            (channel, line.user, line.from, line.to),
+            (side, me.id, None, Some(to))
+        );
     })
     .await;
 }

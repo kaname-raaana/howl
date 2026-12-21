@@ -63,6 +63,7 @@ fn open(token: Token) -> Open {
         avatar: None,
         invite: Some(token),
         off: false,
+        channel: None,
     }
 }
 
@@ -277,6 +278,7 @@ async fn a_backup_of_a_running_server_restores_its_members() {
         avatar: None,
         invite: None,
         off: false,
+        channel: None,
     };
     let welcome = log_in(addr, &key, &ann, &back).await;
     assert!(matches!(welcome, ServerMsg::Welcome { .. }), "{welcome:?}");

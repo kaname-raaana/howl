@@ -60,7 +60,9 @@ async fn moves(who: &mut Session, channel: ChannelId) -> Vec<Chat> {
     })
     .await;
     match who.next().await {
-        ServerMsg::History { channel: c, chats } if c == channel => chats,
+        ServerMsg::History {
+            channel: c, chats, ..
+        } if c == channel => chats,
         other => panic!("no History after the move: {other:?}"),
     }
 }
@@ -107,13 +109,15 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         async move { Session::log_in(addr, key, bob_key, &open).await.unwrap() }
     };
     let bob = log_in(Some(bob_inv)).await;
-    let read = |channel, last, read| ChannelRead {
-        channel,
-        last,
-        read,
+    // Presence lines move each channel's tail, which this test leaves out.
+    let read = |channel, last, read| (channel, last, read);
+    let reads = |reads: &[ChannelRead]| -> Vec<_> {
+        (reads.iter())
+            .map(|r| (r.channel, r.last, r.read))
+            .collect()
     };
     assert_eq!(
-        bob.reads,
+        reads(&bob.reads),
         [read(LOBBY, first.seq, first.seq), read(SIDE, 0, 0)]
     );
     let at_bob = Mention {
@@ -156,7 +160,7 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         chat: chat.clone(),
     };
     assert_eq!(
-        bob.reads,
+        reads(&bob.reads),
         [
             read(LOBBY, first.seq, first.seq),
             read(SIDE, last.seq, mentioned[0].seq)
@@ -181,7 +185,7 @@ async fn a_login_tells_what_its_user_read_and_the_mentions_they_did_not() {
         .await
         .unwrap();
     assert_eq!(
-        bob.reads,
+        reads(&bob.reads),
         [
             read(LOBBY, first.seq, first.seq),
             read(SIDE, last.seq, mentioned[0].seq)
@@ -650,7 +654,7 @@ async fn a_database_of_another_schema_is_refused_by_name() {
     // version is from before the first release, a newer one from a later
     // server.
     file.execute_batch("CREATE TABLE note (text TEXT)").unwrap();
-    for other in [0, -1, 4, 14] {
+    for other in [0, -1, 5, 14] {
         file.pragma_update(None, "user_version", other).unwrap();
         let e = bind().await.err().unwrap();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
@@ -706,6 +710,7 @@ async fn page(who: &mut Session, channel: ChannelId, before: u64) -> (Vec<Chat>,
             before: b,
             chats,
             start,
+            ..
         } if (c, b) == (channel, before) => (chats, start),
         other => panic!("no Page: {other:?}"),
     }

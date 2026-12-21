@@ -43,20 +43,21 @@ impl Reads {
     }
 
     /// What a login of `user` at `rev` hears: `channels`, each with the seq
-    /// of its newest message, as they read them, and `mentions`, oldest
-    /// first, those they have not.
+    /// of its newest message and of its newest line, as they read them,
+    /// and `mentions`, oldest first, those they have not.
     pub fn unread(
         &self,
         user: UserId,
-        channels: &[(ChannelId, u64)],
+        channels: &[(ChannelId, u64, u64)],
         mentions: Vec<Posted>,
         rev: u16,
     ) -> Vec<ServerMsg> {
         let channels = (channels.iter())
-            .map(|&(channel, last)| ChannelRead {
+            .map(|&(channel, last, tail)| ChannelRead {
                 channel,
                 last,
                 read: self.mark_of(user, channel),
+                tail,
             })
             .collect();
         ServerMsg::unread(channels, mentions, rev)
