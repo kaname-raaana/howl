@@ -15,10 +15,13 @@ use howl_ui::live::core;
 use howl_ui::mention::{self, Picker};
 use howl_ui::motion::{self, Feedback};
 use howl_ui::picker::{self, Field};
-use howl_ui::scene::{self, Follow, Head, clock, name_tail, spoken_message};
+use howl_ui::scene::{
+    self, ChatRow, Follow, Head, PresenceLine, RowKey, clock, name_tail, spoken_message,
+};
 use howl_ui::slash;
 use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, field, weight};
+use howl_ui::widgets::presence_spans;
 use nsh_core::LiveRegion;
 use nsh_core::prelude::*;
 
@@ -34,15 +37,8 @@ fn channel(state: State) -> String {
         .unwrap_or_default()
 }
 
-/// A message with what shows above it, by `scene::heads`.
+/// A message with what shows above it, by `scene::chat_rows`.
 type Row = (Head, Message);
-
-fn rows(messages: &[Message]) -> Vec<Row> {
-    scene::heads(messages)
-        .into_iter()
-        .zip(messages.iter().cloned())
-        .collect()
-}
 
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
@@ -96,10 +92,17 @@ fn title(state: State) -> impl IntoElement {
 }
 
 pub fn timeline(state: State) -> impl IntoElement {
-    // Rows change only with the chat, so the room's other changes (a
-    // mute, speech) neither redraw nor scroll the list.
-    let rows = computed(move || state.chat().map(|c| rows(&c.messages)).unwrap_or_default());
-    let ids = computed(move || rows.with(|r| r.iter().map(|(_, m)| m.id).collect::<Vec<_>>()));
+    // Rows change only with the chat and the channels' names, so the
+    // room's other changes (a mute, speech) neither redraw nor scroll the
+    // list.
+    let channels = computed(move || state.live.room().map(|r| r.channels).unwrap_or_default());
+    let rows = computed(move || {
+        let chat = state.chat();
+        channels
+            .with(|c| chat.map(|chat| scene::chat_rows(&chat, c)))
+            .unwrap_or_default()
+    });
+    let ids = computed(move || rows.with(|r| r.iter().map(ChatRow::key).collect::<Vec<_>>()));
     let older = computed(move || state.chat().and_then(|c| scene::older(&c)));
     // Opening the page shows the newest message, and a new one follows by
     // `Follow`'s rule.
@@ -110,7 +113,7 @@ pub fn timeline(state: State) -> impl IntoElement {
     // above the one in view, which stays where it is: the content's
     // growth then moves the offset by as much.
     let at = Rc::new(Cell::new(Seen::default()));
-    let ends = Rc::new(Cell::new(None::<(i64, i64)>));
+    let ends = Rc::new(Cell::new(None::<(RowKey, RowKey)>));
     effect({
         let at = at.clone();
         move || {
@@ -208,11 +211,34 @@ pub fn timeline(state: State) -> impl IntoElement {
                 ))
                 .child(each(
                     move || rows.get(),
-                    |(_, m)| m.id,
+                    ChatRow::key,
                     move |row, _| {
+                        let day = move || row.with(|r| r.day().map(str::to_owned));
+                        // A key names one kind of row, so the slot stays
+                        // of the kind it was made for.
+                        let content = match row.get_untracked() {
+                            ChatRow::Message(head, m) => {
+                                let said = signal((head, m));
+                                effect(move || {
+                                    if let ChatRow::Message(head, m) = row.get() {
+                                        said.set((head, m));
+                                    }
+                                });
+                                message(state, said.read_only()).into_element()
+                            }
+                            ChatRow::Presence(p) => {
+                                let line = signal(p);
+                                effect(move || {
+                                    if let ChatRow::Presence(p) = row.get() {
+                                        line.set(p);
+                                    }
+                                });
+                                presence(line.read_only()).into_element()
+                            }
+                        };
                         view()
-                            .child(dynamic(move || row.with(|(h, _)| h.day.clone()).map(day)))
-                            .child(message(state, row))
+                            .child(dynamic(move || day().map(self::day)))
+                            .child(content)
                     },
                 )),
         )
@@ -271,6 +297,70 @@ fn day(name: String) -> impl IntoElement {
                 .label(name),
         )
         .child(line())
+}
+
+/// Who came and went, as one quiet line: its icon in the avatars'
+/// column, gray whatever it says, then the people and what they did,
+/// then its time. A long press opens the system's menu of each event with
+/// its time.
+fn presence(line: ReadSignal<PresenceLine>) -> impl IntoElement {
+    let l = &PHONE;
+    let runs = move || line.with(|p| p.runs.clone());
+    let faint = || colors().text_tertiary;
+    let events = move || {
+        line.with(|p| {
+            (p.events.iter())
+                .map(|e| nsh_base::MenuButtonItem::new(e.seq.to_string(), e.line()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let row = view()
+        .min_h(px(l.date_header))
+        .flex_row()
+        .items_center()
+        .gap(px(l.message_gutter))
+        .px(px(l.page))
+        .py(px(l.message_y))
+        .role(AccessibilityRole::Text)
+        .label(move || line.with(PresenceLine::label))
+        .test_id("presence")
+        .child(
+            view()
+                .w(px(l.avatar_message))
+                .flex_none()
+                .items_center()
+                .text_color(faint)
+                .child(dynamic(move || {
+                    icon(line.with(|p| p.mark.icon()), l.icon_presence)
+                })),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_baseline()
+                .gap(px(l.message_time_gap))
+                .accessibility_elements_hidden(true)
+                .child(
+                    presence_spans(runs, weight(l.semibold), faint)
+                        .text_size(px(l.footnote))
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    label(move || clock(line.with(|p| p.at_ms)), l.meta)
+                        .font_family(crate::look::MONO)
+                        .tabular_nums()
+                        .text_color(faint)
+                        .flex_none(),
+                ),
+        );
+    // Each item only tells: choosing one closes the menu.
+    nsh_base::context_menu()
+        .items(events)
+        .on_select(|_: &SharedString| {})
+        .trigger(row)
 }
 
 /// What `m`'s menu offers, a failed message. It can go again only as

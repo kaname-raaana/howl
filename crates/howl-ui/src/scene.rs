@@ -1,8 +1,6 @@
 //! What the window shows, derived from the core's blocks: plain functions,
 //! so the rules of the design are tested without a window.
 
-use std::collections::HashSet;
-
 use howl_client::LinkMark;
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Availability, Color, Delivery, Denied, Failure,
@@ -20,9 +18,11 @@ use crate::{strings, theme};
 
 mod runs;
 mod talk;
+mod timeline;
 mod voice;
 pub use runs::*;
 pub use talk::*;
+pub use timeline::*;
 pub use voice::*;
 
 /// A member's one voice mark. The design shows only the strongest.
@@ -1058,8 +1058,21 @@ impl NoticeLine {
 /// The room's notice strip on `server`, in order: its newest notice, then
 /// 已复制邀请链接 while `copied`. Each shows for its own while, so a copy
 /// never hides a refusal or a share that stopped, nor the reverse.
-pub fn notice_lines(server: &Server, copied: bool) -> Vec<NoticeLine> {
-    let room = room_notice(server).cloned().map(NoticeLine::Room);
+/// `chat` is the channel whose chat shows on screen beside the strip. A
+/// server that writes presence lines puts who came into this user's call
+/// or left it there, so the strip leaves it out while that chat shows.
+pub fn notice_lines(server: &Server, copied: bool, chat: Option<ChannelId>) -> Vec<NoticeLine> {
+    let in_chat = |n: &Notice| {
+        let room = server.room.as_ref();
+        let here = room.and_then(me).map(|m| m.channel);
+        matches!(n.kind, NoticeKind::Entered | NoticeKind::Left)
+            && room.is_some_and(|r| r.presence_lines)
+            && chat.is_some()
+            && chat == here
+    };
+    let room = (room_notice(server).filter(|n| !in_chat(n)))
+        .cloned()
+        .map(NoticeLine::Room);
     room.into_iter()
         .chain(copied.then_some(NoticeLine::Copied))
         .collect()
@@ -1539,31 +1552,6 @@ pub struct Head {
     pub author: bool,
 }
 
-/// The head of each message, in order. Each day is named once, though a
-/// clock that was wrong puts an older day after a newer one, as the chat
-/// reads them all on every new message.
-pub fn heads(messages: &[Message]) -> Vec<Head> {
-    let mut named = HashSet::new();
-    let mut last: Option<(&Message, Option<jiff::civil::Date>)> = None;
-    messages
-        .iter()
-        .map(|m| {
-            let date = local(m.at_ms).map(|at| at.date());
-            let author = match last {
-                Some((p, d)) if d == date => {
-                    p.author != m.author || m.at_ms.saturating_sub(p.at_ms) >= GROUP_MS
-                }
-                _ => true,
-            };
-            last = Some((m, date));
-            Head {
-                day: named.insert(date).then(|| day(m.at_ms)),
-                author,
-            }
-        })
-        .collect()
-}
-
 /// Where a chat list stands: the last message it showed, and whether the
 /// user reads at its end. It starts at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2037,11 +2025,12 @@ pub fn spoken_message(m: &Message) -> String {
     }
 }
 
-/// What comes before a chat's oldest message, which the line above it
-/// says: nothing for an empty chat, whose start is in view, also while
-/// its history is on its way.
+/// What comes before a chat's oldest line, which the line above it says:
+/// nothing for an empty chat, whose start is in view, also while its
+/// history is on its way. A chat of presence lines alone has older
+/// messages to ask for too.
 pub fn older(chat: &Chat) -> Option<Older> {
-    (!chat.messages.is_empty()).then_some(chat.older)
+    (!chat.messages.is_empty() || !chat.events.is_empty()).then_some(chat.older)
 }
 
 /// The line above a chat's oldest message.
@@ -2830,6 +2819,37 @@ mod tests {
         assert_eq!(shown(&s), None);
     }
 
+    /// Who came into the call or left it shows in the chat as a presence
+    /// line: the strip leaves it out while that chat shows, and keeps it
+    /// for a chat of another channel, with the chat closed, or on a
+    /// server that writes no presence lines.
+    #[test]
+    fn the_strip_leaves_comings_and_goings_to_the_chat_that_shows_them() {
+        let notice = |kind| Notice {
+            id: 3,
+            kind,
+            user: UserId([2; 32]),
+            name: "阿岚".into(),
+            suffix: None,
+            color: fixture::color(2),
+        };
+        let here = ChannelId(1);
+        for kind in [NoticeKind::Entered, NoticeKind::Left] {
+            let mut r = room(1, vec![member(1, 1), member(2, 1)]);
+            r.notice = Some(notice(kind));
+            let mut s = server(Status::Online, Some(r));
+            assert_eq!(notice_lines(&s, false, Some(here)), []);
+            assert_eq!(notice_lines(&s, false, Some(ChannelId(2))).len(), 1);
+            assert_eq!(notice_lines(&s, false, None).len(), 1);
+            s.room.as_mut().unwrap().presence_lines = false;
+            assert_eq!(notice_lines(&s, false, Some(here)).len(), 1);
+        }
+        let mut r = room(1, vec![member(1, 1), member(2, 1)]);
+        r.notice = Some(notice(NoticeKind::StoppedSharing));
+        let s = server(Status::Online, Some(r));
+        assert_eq!(notice_lines(&s, false, Some(here)).len(), 1);
+    }
+
     /// What a drop left unsent shows in the room as last seen too, where
     /// the user is when the hold of the drop ends.
     #[test]
@@ -2844,12 +2864,12 @@ mod tests {
             color: fixture::color(1),
         });
         let mut s = server(retrying(1, 100), Some(r));
-        let lines = notice_lines(&s, false);
+        let lines = notice_lines(&s, false, None);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].problem());
         assert_eq!(lines[0].label(), strings::NOT_DONE.get());
         s.status = Status::Off;
-        assert_eq!(notice_lines(&s, false), []);
+        assert_eq!(notice_lines(&s, false, None), []);
     }
 
     /// The strip shows the room's newest notice, then the copy: a newer
@@ -2868,7 +2888,7 @@ mod tests {
         let mut r = room(1, vec![member(1, 1), member(2, 1)]);
         r.notice = Some(refused.clone());
         let mut s = server(Status::Online, Some(r));
-        let lines = notice_lines(&s, true);
+        let lines = notice_lines(&s, true, None);
         assert_eq!(lines, [NoticeLine::Room(refused), NoticeLine::Copied]);
         assert!(lines[0].problem() && !lines[1].problem());
         assert_eq!(lines[0].label(), strings::DENIED_LAST_ADMIN);
@@ -2877,25 +2897,25 @@ mod tests {
 
         let stopped = notice(6, NoticeKind::StoppedSharing);
         s.room.as_mut().unwrap().notice = Some(stopped.clone());
-        assert_eq!(notice_lines(&s, false), [NoticeLine::Room(stopped)]);
-        assert_eq!(notice_lines(&s, false)[0].label(), "阿岚 已停止共享");
+        assert_eq!(notice_lines(&s, false, None), [NoticeLine::Room(stopped)]);
+        assert_eq!(notice_lines(&s, false, None)[0].label(), "阿岚 已停止共享");
 
         let moved = notice(7, NoticeKind::Moved(howl_client::ChannelId(2)));
         s.room.as_mut().unwrap().notice = Some(moved.clone());
-        let lines = notice_lines(&s, false);
+        let lines = notice_lines(&s, false, None);
         assert_eq!(lines, [NoticeLine::Room(moved)]);
         assert!(!lines[0].problem());
         assert_eq!(lines[0].label(), "阿岚 将你移至此频道");
 
         let removed = notice(8, NoticeKind::Removed);
         s.room.as_mut().unwrap().notice = Some(removed);
-        let lines = notice_lines(&s, false);
+        let lines = notice_lines(&s, false, None);
         assert!(!lines[0].problem());
         assert_eq!(lines[0].label(), "阿岚 被移出了服务器");
 
         s.room.as_mut().unwrap().notice = None;
-        assert_eq!(notice_lines(&s, true), [NoticeLine::Copied]);
-        assert_eq!(notice_lines(&s, false), []);
+        assert_eq!(notice_lines(&s, true, None), [NoticeLine::Copied]);
+        assert_eq!(notice_lines(&s, false, None), []);
     }
 
     #[test]
@@ -2967,6 +2987,22 @@ mod tests {
         assert!(!needs_user(&s));
         s.status = Status::Off;
         assert!(!needs_user(&s));
+    }
+
+    /// The head of each message of a chat of messages alone.
+    fn heads(messages: &[Message]) -> Vec<Head> {
+        let chat = Chat {
+            channel: ChannelId(1),
+            messages: messages.to_vec(),
+            events: Vec::new(),
+            older: Default::default(),
+        };
+        (chat_rows(&chat, &[]).into_iter())
+            .map(|row| match row {
+                ChatRow::Message(head, _) => head,
+                ChatRow::Presence(p) => panic!("{p:?}"),
+            })
+            .collect()
     }
 
     fn said(author: u8, at_ms: u64) -> Message {
