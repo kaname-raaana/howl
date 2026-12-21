@@ -461,7 +461,8 @@ pub enum NotStarted {
 /// Starts the core on `dir` with the voice `media` and the share and
 /// watch `video`, and keeps `shell`'s `Live` as the core changes: one
 /// batch per change, so no view sees half of it. Each change then plays
-/// its cue, shows its notes and names the call notification's channel.
+/// its cue, shows its notes and keeps the call notification, whose keys
+/// act as the call bar's.
 pub fn start(
     shell: impl Shell,
     dir: &Path,
