@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use howl_proto::{
     Ban, BanTarget, ChannelId, ChannelInfo, Chat, ChatFile, Color, Command, DEFAULT_RELAY_BITRATE,
-    HISTORY, Hash, Invoke, KEPT_MENTIONS, Mention, PAGE, PART, Picture, Posted, Presence,
-    RELAY_BITRATES, SayId, Scopes, ServerInfo, Spot, Token, UserId, VoiceQuality, now_ms,
+    HISTORY, Hash, Invoke, KEPT_MENTIONS, Mention, PAGE, PART, PRESENCE_LINES, Picture, Posted,
+    Presence, RELAY_BITRATES, SayId, Scopes, ServerInfo, Spot, Token, UserId, VoiceQuality, now_ms,
 };
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -89,8 +89,9 @@ pub struct Get {
     pub found: oneshot::Sender<rusqlite::Result<Option<Vec<u8>>>>,
 }
 
-/// A read of the channel's last `PAGE` messages before `before`, with the
-/// presence lines among them when `events`, as `lines` bounds them.
+/// A read of the channel's last `PAGE` messages before `before`, with at
+/// most `PRESENCE_LINES` presence lines among them when `events`, as
+/// `lines` bounds them.
 pub struct PageRead {
     pub channel: ChannelId,
     pub before: u64,
@@ -982,8 +983,8 @@ pub fn book(db: &Connection, now_ms: u64) -> io::Result<Book> {
     read().map_err(io::Error::other)
 }
 
-/// Each channel's last `HISTORY` messages and last `HISTORY` presence
-/// lines, oldest first.
+/// Each channel's last `HISTORY` messages and last `PRESENCE_LINES`
+/// presence lines, oldest first.
 #[allow(clippy::type_complexity)]
 pub fn recent(
     db: &Connection,
@@ -999,7 +1000,7 @@ pub fn recent(
         let mut events = HashMap::new();
         for id in ids {
             chats.insert(id, older(db, id, u64::MAX, HISTORY)?.0);
-            events.insert(id, older_events(db, id, u64::MAX, HISTORY)?.0);
+            events.insert(id, older_events(db, id, u64::MAX, PRESENCE_LINES)?.0);
         }
         Ok((chats, events))
     };
@@ -1123,17 +1124,18 @@ pub fn older_events(
 }
 
 /// The channel's lines before the seq `before`: the newest ones with at
-/// most `limit` of each kind, and no presence line when not `events`.
+/// most `limits` messages and presence lines, and no presence line when
+/// not `events`.
 pub fn page(
     db: &Connection,
     channel: ChannelId,
     before: u64,
-    limit: usize,
+    (chats, presences): (usize, usize),
     events: bool,
 ) -> rusqlite::Result<Lines> {
-    let chats = older(db, channel, before, limit)?;
+    let chats = older(db, channel, before, chats)?;
     let events = match events {
-        true => older_events(db, channel, before, limit)?,
+        true => older_events(db, channel, before, presences)?,
         false => (VecDeque::new(), true),
     };
     Ok(lines(chats, events))
@@ -1142,7 +1144,9 @@ pub fn page(
 /// `chats` and `events`, each the newest of its kind before one bound and
 /// oldest first, with whether each reaches the channel's first: without
 /// the lines of either kind older than the oldest of a kind that does
-/// not, so none between them is left out.
+/// not, so none between them is left out. Read with more presence lines
+/// than messages, it drops a message only when every presence line read
+/// is newer and more lie before them.
 pub fn lines(
     (mut chats, chats_start): (VecDeque<Chat>, bool),
     (mut events, events_start): (VecDeque<Presence>, bool),
@@ -1349,17 +1353,17 @@ pub fn writer(mut db: Connection, lock: DbLock) -> (Writes, thread::JoinHandle<i
 
 /// What a committed transaction left out of its batch.
 pub struct Landed {
-    /// The seqs of the chat messages that failed on their own: dropped, as
-    /// one may fail every time.
+    /// The seqs of the chat messages and presence lines that failed on
+    /// their own: dropped, as one may fail every time.
     pub dropped: Vec<u64>,
     /// Why the book did not land, if it did not: it stays in the batch.
     pub book: rusqlite::Result<()>,
 }
 
 /// Writes what waits in one transaction, as a commit costs far more than a
-/// row. Each chat row fails on its own, and the book lands whole or not at
-/// all. What did not land stays in `batch`, but for the chat messages
-/// dropped: all of it with an error when the transaction failed.
+/// row. Each chat and presence row fails on its own, and the book lands
+/// whole or not at all. What did not land stays in `batch`, but for the
+/// rows dropped: all of it with an error when the transaction failed.
 pub fn write_batch(db: &mut Connection, batch: &mut Batch) -> rusqlite::Result<Landed> {
     let mut write = || -> rusqlite::Result<Landed> {
         let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1461,7 +1465,7 @@ pub fn read_batch(db: &Connection, batch: &mut Batch) {
         found,
     } in batch.pages.drain(..)
     {
-        let page = page(db, channel, before, PAGE, events);
+        let page = page(db, channel, before, (PAGE, PRESENCE_LINES), events);
         if let Err(e) = &page {
             eprintln!("a page of chat was not read: {e}");
         }
@@ -2081,10 +2085,11 @@ mod tests {
     }
 
     /// A page holds a channel's messages and presence lines in one order,
-    /// at most `limit` of each kind and none between them left out, and
-    /// reaches the start once both kinds do. Without presence lines, as a
-    /// peer before revision 5 reads, it holds `limit` messages whatever
-    /// lines lie between them.
+    /// at most its limit of each kind and none between them left out, and
+    /// reaches the start once both kinds do. Presence lines past their
+    /// limit crowd older messages out; a looser limit keeps them. Without
+    /// presence lines, as a peer before revision 5 reads, it holds its
+    /// messages whatever lines lie between them.
     #[test]
     fn a_page_holds_messages_and_presence_lines_in_one_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -2103,18 +2108,24 @@ mod tests {
             ..Batch::default()
         };
         write_batch(&mut db, &mut batch).unwrap();
-        let seqs = |before, events| {
-            let lines = page(&db, LOBBY, before, 3, events).unwrap();
+        let seqs = |before, limits, events| {
+            let lines = page(&db, LOBBY, before, limits, events).unwrap();
             let mut seqs: Vec<u64> = lines.chats.iter().map(|c| c.seq).collect();
             seqs.extend(lines.events.iter().map(|e| e.seq));
             seqs.sort();
             (seqs, lines.start)
         };
         // The newest three presence lines reach back to 14 only.
-        assert_eq!(seqs(u64::MAX, true), (vec![14, 15, 20, 30, 31], false));
-        assert_eq!(seqs(14, true), (vec![10, 11, 12, 13], true));
-        assert_eq!(seqs(u64::MAX, false), (vec![10, 20, 30], true));
-        let side = page(&db, SIDE, u64::MAX, 3, true).unwrap();
+        let tight = (3, 3);
+        assert_eq!(
+            seqs(u64::MAX, tight, true),
+            (vec![14, 15, 20, 30, 31], false)
+        );
+        assert_eq!(seqs(14, tight, true), (vec![10, 11, 12, 13], true));
+        assert_eq!(seqs(u64::MAX, tight, false), (vec![10, 20, 30], true));
+        let all: Vec<u64> = [10, 11, 12, 13, 14, 15, 20, 30, 31].into();
+        assert_eq!(seqs(u64::MAX, (3, 6), true), (all, true));
+        let side = page(&db, SIDE, u64::MAX, tight, true).unwrap();
         assert_eq!(side.events, [line(16, None, Some((2, false)))]);
         assert!(side.chats.is_empty() && side.start);
         assert_eq!(

@@ -166,9 +166,8 @@ fn a_name_sent_as_the_link_drops_stays_typed_until_the_server_shows_it() {
 }
 
 /// The app's share picker, opened in a channel other than the first,
-/// stays through a drop the window hides: the link back lands in the
-/// first channel and then goes back. A move to another channel closes
-/// it.
+/// stays through a drop the window hides, as the link comes back to that
+/// channel. A move to another channel closes it.
 #[test]
 fn a_link_back_within_the_grace_keeps_the_share_picker_in_any_channel() {
     let (addr, key) = server();

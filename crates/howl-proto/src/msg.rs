@@ -64,6 +64,11 @@ pub const HISTORY: usize = 24;
 /// The most chat messages one `Page` holds, so it fits one message as a
 /// `History` does.
 pub const PAGE: usize = HISTORY;
+/// The most presence lines one `History` or `Page` holds among its
+/// messages. A voice channel makes many more of them than messages, and
+/// each is small: with as few as the messages, they would crowd the
+/// messages out.
+pub const PRESENCE_LINES: usize = 4 * HISTORY;
 /// A server answers at most `PAGE_BURST` pages of one link in any
 /// `PAGE_WINDOW`, as each one costs a read of the disk and up to about
 /// 64 KB. A client that scrolls back fast asks for about 4 pages a second,
@@ -975,9 +980,12 @@ pub struct Spot {
 /// A member came online, went offline, joined or left voice, or changed
 /// channel, as the server saw it. It is a line of the history of each
 /// channel it touches: a change of channel is one in each, with a seq of
-/// its own. A link the server drops for a new login of the same member
-/// makes none: the login makes one only when it lands elsewhere. Never
-/// unread, never a mention, never a notification.
+/// its own. A new login of a member online, or of one whose link ended
+/// without a `Bye` within the server's grace of 30 s, makes one only when
+/// its whole `Spot` differs from the one before: another channel, or the
+/// same one in or out of voice. A member whose link ended so and who is
+/// not back within the grace goes offline once it passes, `at` the time
+/// the link ended. Never unread, never a mention, never a notification.
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct Presence {
     /// From the numbers of chat messages, so a channel's messages and
@@ -1328,8 +1336,9 @@ pub enum ServerMsg {
     NotSaid(SayId),
     /// The channel's last chat messages, oldest first, to a user who enters
     /// it: after the `Welcome` or the user's own `Moved`. From revision 5,
-    /// with the presence lines among them: the newest lines, at most
-    /// `HISTORY` of each kind, with no line between them left out.
+    /// with the presence lines among them, at most `PRESENCE_LINES`, and
+    /// no line between them left out: fewer messages only when more
+    /// presence lines than that came after them.
     History {
         channel: ChannelId,
         chats: Vec<Chat>,
@@ -1424,7 +1433,9 @@ pub enum ServerMsg {
     /// the channel's first message. It comes in its own time, between the
     /// other messages, as the disk answers. From revision 5, with the
     /// presence lines among them, as `History` holds them, and `start`
-    /// says they reach the channel's first line.
+    /// says they reach the channel's first line. A page may hold no
+    /// message and not reach the start: the next page goes on from its
+    /// oldest line.
     Page {
         channel: ChannelId,
         before: u64,
@@ -2215,7 +2226,7 @@ mod tests {
         assert!(fits(&ServerMsg::History {
             channel: ChannelId(u32::MAX),
             chats: Vec::new(),
-            events: vec![worst_presence(1); HISTORY],
+            events: vec![worst_presence(1); PRESENCE_LINES],
         }));
         let news = ServerMsg::Presence {
             channel: ChannelId(u32::MAX),

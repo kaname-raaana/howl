@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use howl_proto::probe;
 use howl_proto::{
-    ChannelId, Chat, ClientMsg, CloseReason, HISTORY, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL,
-    Keypair, Link, LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES,
-    MAX_MEMBERS, MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, Presence, PublicKey,
+    ChannelId, Chat, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair, Link,
+    LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES, MAX_MEMBERS,
+    MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PRESENCE_LINES, Presence, PublicKey,
     Purpose, Sealer, ServerInfo, ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId,
     VoiceId, VoiceSetup, benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink,
     valid_mentions, valid_name, valid_say,
@@ -378,8 +378,8 @@ impl Rules {
     }
 
     /// At most `max` presence lines, in seq order, each before `before`.
-    fn allow_events(events: &[Presence], before: u64, max: usize) -> bool {
-        events.len() <= max
+    fn allow_events(events: &[Presence], before: u64) -> bool {
+        events.len() <= PRESENCE_LINES
             && events.is_sorted_by_key(|e| e.seq)
             && (events.iter()).all(|e| e.seq < before && valid_name(&e.name))
     }
@@ -407,7 +407,7 @@ impl Rules {
             } => {
                 self.allow_channel(*channel)
                     && chats.iter().all(|c| self.allow_chat(*channel, c))
-                    && Self::allow_events(events, u64::MAX, HISTORY)
+                    && Self::allow_events(events, u64::MAX)
             }
             // The channel is the one asked for, which an admin may have
             // deleted since.
@@ -420,7 +420,7 @@ impl Rules {
                 chats.len() <= PAGE
                     && chats.is_sorted_by_key(|c| c.seq)
                     && chats.iter().all(|c| c.seq < *before && Self::allow_said(c))
-                    && Self::allow_events(events, *before, PAGE)
+                    && Self::allow_events(events, *before)
             }
             // A spot may name a channel deleted since.
             ServerMsg::Presence { channel, presence } => {

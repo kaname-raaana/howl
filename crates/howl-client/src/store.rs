@@ -102,7 +102,12 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
     ],
     &["ALTER TABLE message ADD COLUMN command_bot BLOB;
        ALTER TABLE message ADD COLUMN command_name TEXT;"],
-    &[PRESENCE],
+    // A build before schema 5 kept no presence line, also from a server
+    // that had them, so its messages may hold presence lines between them
+    // that no tail or page would find. The server's lines go, to come
+    // back with the presence lines among them; this user's lines it has
+    // not taken, and the read marks, stay.
+    &[PRESENCE, "DELETE FROM message WHERE seq IS NOT NULL;"],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -1209,7 +1214,8 @@ mod tests {
 
     /// A schema 1 store, from before echo cancellation, availability,
     /// leaving voice, the mute and deafen keys, read marks by identity and
-    /// the bot mark, keeps its servers, settings and lines, turns echo
+    /// the bot mark, keeps its servers, settings and the lines the server
+    /// has not taken, turns echo
     /// cancellation on, shows this user online with no note and in each
     /// server's voice, marks no line a bot's, and ends with a new store's
     /// columns.
@@ -1225,19 +1231,20 @@ mod tests {
             note: Some("忙".into()),
             ..Prefs::default()
         };
+        // A line the server has not taken: schema 5 drops the server's.
         let line = Line {
             id: 1,
-            seq: Some(7),
+            seq: None,
             say_id: SayId([7; 6]),
-            author: UserId([2; 32]),
-            name: "Bob".into(),
+            author: ME,
+            name: "Ann".into(),
             color: Color::new(4).unwrap(),
             at: 1,
             text: "hi".into(),
             mentions: Vec::new(),
             image: None,
             file: None,
-            delivery: Delivery::Sent,
+            delivery: Delivery::Failed,
             bot: false,
             live: false,
             command: None,
@@ -1435,7 +1442,7 @@ mod tests {
              VALUES (0, 'Ann', 0, 1, 0, 260, 1, 1);
          INSERT INTO volume VALUES (zeroblob(32), -6, 0);
          INSERT INTO message (seq, server, channel, author, name, at, text, delivery, say_id)
-             VALUES (7, zeroblob(32), 1, zeroblob(32), 'Bob', 1, 'hi', 0, zeroblob(6));
+             VALUES (NULL, zeroblob(32), 1, zeroblob(32), 'Ann', 1, 'hi', 2, zeroblob(6));
          INSERT INTO read VALUES (zeroblob(32), 1, 7);
          PRAGMA user_version = 2;
          COMMIT;";
@@ -1501,26 +1508,26 @@ mod tests {
         assert_eq!(copies, [format!("{STORE_FILE}.schema-2.bak")]);
     }
 
-    /// A schema 3 store, as Howl 0.1.5 left it, keeps its lines, each of
-    /// no command, and a copy of itself; it ends with a new store's
-    /// columns.
+    /// A schema 3 store, as Howl 0.1.5 left it, keeps this user's lines
+    /// the server has not taken, each of no command, and a copy of itself;
+    /// it ends with a new store's columns.
     #[test]
     fn a_schema_3_store_keeps_its_lines_of_no_command() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STORE_FILE);
         let line = Line {
             id: 1,
-            seq: Some(7),
+            seq: None,
             say_id: SayId([7; 6]),
-            author: UserId([2; 32]),
-            name: "Bob".into(),
+            author: ME,
+            name: "Ann".into(),
             color: Color::new(4).unwrap(),
             at: 1,
             text: "/roll".into(),
             mentions: Vec::new(),
             image: None,
             file: None,
-            delivery: Delivery::Sent,
+            delivery: Delivery::Failed,
             bot: false,
             command: None,
             live: false,
@@ -1612,10 +1619,13 @@ mod tests {
         assert_eq!(kept(&store), [(1, 1, line(5, None)), (1, 2, line(6, side))]);
     }
 
-    /// A schema 4 store, as Howl 0.1.6 left it, keeps its lines and a
-    /// copy of itself, and ends as a new store with no presence line.
+    /// A schema 4 store, as Howl 0.1.6 left it, keeps a copy of itself and
+    /// ends as a new store with no presence line. It drops the server's
+    /// lines, which may miss presence lines between them, and keeps this
+    /// user's lines the server has not taken and the read marks: a server
+    /// upgraded before this client brings the lines back whole.
     #[test]
-    fn a_schema_4_store_keeps_its_lines_and_gets_presence_lines() {
+    fn a_schema_4_store_drops_the_servers_lines_and_gets_presence_lines() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(STORE_FILE);
         let line = Line {
@@ -1635,15 +1645,27 @@ mod tests {
             command: None,
             live: false,
         };
-        let write = Write::Line {
+        let failed = Line {
+            id: 2,
+            seq: None,
+            say_id: SayId([8; 6]),
+            author: ME,
+            delivery: Delivery::Failed,
+            ..line.clone()
+        };
+        let write = |line: &Line| Write::Line {
             server: saved(1).key,
             channel: ChannelId(1),
             line: line.clone(),
         };
-        Store::open(&path, ME)
-            .unwrap()
-            .write(&[Write::Server(saved(1)), write])
-            .unwrap();
+        let read = Write::Read {
+            user: ME,
+            server: saved(1).key,
+            channel: ChannelId(1),
+            seq: 7,
+        };
+        let writes = [Write::Server(saved(1)), write(&line), write(&failed), read];
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
         let new = columns(&Connection::open(&path).unwrap(), "presence");
         Connection::open(&path)
             .unwrap()
@@ -1652,7 +1674,8 @@ mod tests {
 
         let store = Store::open(&path, ME).unwrap();
         let kept = store.load(ME).unwrap();
-        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), line)]);
+        assert_eq!(kept.lines, [(saved(1).key, ChannelId(1), failed)]);
+        assert_eq!(kept.reads, [(saved(1).key, ChannelId(1), 7)]);
         assert!(kept.events.is_empty());
         assert_eq!(columns(&store.db, "presence"), new);
         drop(store);

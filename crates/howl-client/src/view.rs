@@ -1434,19 +1434,20 @@ pub struct Chat {
     /// channel here, oldest first. Between the oldest line held of either
     /// kind and the newest, none is left out.
     pub events: Vec<Presence>,
-    /// What comes before the oldest message.
+    /// What comes before the oldest line of either kind.
     pub older: Older,
 }
 
-/// What comes before the oldest message of a chat.
+/// What comes before the oldest line of a chat, message or presence
+/// line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Older {
-    /// Older messages may exist: `Action::Older` asks for them.
+    /// Older lines may exist: `Action::Older` asks for them.
     #[default]
     More,
     /// The page asked for is on its way.
     Loading,
-    /// The chat starts at the oldest message.
+    /// The chat starts at the oldest line.
     Start,
 }
 
