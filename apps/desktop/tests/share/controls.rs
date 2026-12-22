@@ -297,77 +297,171 @@ fn space_holds_the_picture_and_plays_on() {
     });
 }
 
+/// Every control the bar can have.
+const BAR: [&str; 16] = [
+    "play-pause",
+    "back-10",
+    "forward-10",
+    "share-mute",
+    "volume",
+    "at-live",
+    "to-live",
+    "mic",
+    "headphones",
+    "more",
+    "chat-toggle",
+    "pop-out",
+    "on-top",
+    "pop-in-window",
+    "fullscreen-key",
+    "stop-watching",
+];
+
+/// No control of the bar covers another or leaves the picture. Returns
+/// those it has.
+fn stand_apart(app: &Headless, what: &str) -> Vec<&'static str> {
+    let (left, _, picture, _) = place(app, "id:player");
+    let mut last = ("the picture's edge", left);
+    let mut has = Vec::new();
+    for id in BAR {
+        let selector = format!("id:watch-bar >> id:{id}");
+        if app.screen().count(&selector) != Ok(1) {
+            continue;
+        }
+        let (x, _, w, _) = place(app, &selector);
+        let (before, end) = last;
+        assert!(
+            x >= end,
+            "{what}, {picture}: {id} at {x} on {before} to {end}"
+        );
+        last = (id, x + w);
+        has.push(id);
+    }
+    let (id, end) = last;
+    assert!(
+        end <= left + picture,
+        "{what}, {picture}: {id} ends at {end}"
+    );
+    has
+}
+
+/// The app in `language` watching 老许's window, with two seconds kept.
+fn watching_in(language: &str, dir: &Path) -> (Driver, Peer) {
+    let (addr, key) = server();
+    let xu = Peer::sharing(
+        &dir.join("xu"),
+        addr,
+        key,
+        "老许",
+        0,
+        FakeVideo::default(),
+        ShareSource::Window(7),
+    );
+    let me = config(dir, addr, key, &FakeVideo::default());
+    let mut app = start_speaking(language, me);
+    until(&mut app, "老许's tile", |a| count(a, "watch") == 1);
+    app.press("id:watch").unwrap();
+    until(&mut app, "two seconds kept", |a| kept(a).0 >= 1.9);
+    (app, xu)
+}
+
+/// The main window's least width.
+const LEAST: f32 = {
+    use howl_ui::theme;
+    theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET
+};
+
+/// The bar at every width from `from` down to the least the main window
+/// allows.
+fn at_every_width(app: &mut Headless, from: f32, mut look: impl FnMut(&Headless)) {
+    let mut width = from;
+    while width >= LEAST {
+        app.set_viewport(size(px(width), px(800.0))).unwrap();
+        app.settle();
+        look(app);
+        width -= 8.0;
+    }
+}
+
 /// Whatever the picture's width and the language, the bar's keys stand
 /// apart and end within it, on the stage and in the share's own window;
-/// the level and the 10 s keys go first. In a low picture 停止观看 is on
-/// the bar.
+/// the level goes first, then the 10 s keys. In a low picture 停止观看 is
+/// on the bar.
 #[test]
 fn the_bar_gives_way_to_the_pictures_width() {
     use howl_ui::theme;
-    let fits = |app: &Headless, what: &str| {
-        let of = |id: &str| place(app, &format!("id:watch-bar >> id:{id}"));
-        let (_, _, picture, _) = place(app, "id:player");
-        let (x, _, w, _) = of("to-live");
-        let (more, ..) = of("more");
-        assert!(x + w <= more, "{what}, {picture}: {} into {more}", x + w);
-        let (left, ..) = place(app, "id:player");
-        let low = app.screen().count("id:watch-bar >> id:stop-watching") == Ok(1);
-        let (x, _, w, _) = of(if low {
-            "stop-watching"
-        } else {
-            "fullscreen-key"
-        });
-        assert!(x + w <= left + picture, "{what}, {picture}: off its end");
-        (["volume", "back-10"].map(|id| count(app, id) == 1), low)
-    };
     for language in [CHINESE, "en"] {
         let dirs = tempfile::tempdir().unwrap();
-        let (addr, key) = server();
-        let _xu = Peer::sharing(
-            &dirs.path().join("xu"),
-            addr,
-            key,
-            "老许",
-            0,
-            FakeVideo::default(),
-            ShareSource::Window(7),
-        );
-        let me = config(dirs.path(), addr, key, &FakeVideo::default());
-        let mut app = start_speaking(language, me);
-        until(&mut app, "老许's tile", |a| count(a, "watch") == 1);
-        app.press("id:watch").unwrap();
-        until(&mut app, "two seconds kept", |a| kept(a).0 >= 1.9);
+        let (mut app, _xu) = watching_in(language, dirs.path());
         app.press_key("space").unwrap();
         until(&mut app, "behind", |a| count(a, "to-live") == 1);
-        assert_eq!(
-            fits(&app, language),
-            ([true, true], false),
-            "the first window"
-        );
+        let fits = |app: &Headless| {
+            let has = stand_apart(app, language);
+            ["volume", "back-10", "share-mute", "stop-watching"].map(|id| has.contains(&id))
+        };
+        let whole = [true, true, true, false];
+        assert_eq!(fits(&app), whole, "the first window");
         open_chat(&mut app);
         app.settle();
-        assert_eq!(fits(&app, language), ([true, true], false), "with the chat");
-        let least = theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET;
-        let mut width = 1280.0;
-        while width >= least {
-            app.set_viewport(size(px(width), px(800.0))).unwrap();
-            app.settle();
-            fits(&app, language);
-            width -= 20.0;
-        }
-        app.set_viewport(size(px(least), px(theme::WINDOW_MIN_HEIGHT)))
+        assert_eq!(fits(&app), whole, "with the chat");
+        at_every_width(&mut app, 1280.0, |app| {
+            let [level, steps, mute, _] = fits(app);
+            assert!(mute && (steps || !level), "{level} {steps}");
+        });
+        app.set_viewport(size(px(LEAST), px(theme::WINDOW_MIN_HEIGHT)))
             .unwrap();
         app.settle();
-        assert!(!fits(&app, language).1);
+        assert_eq!(fits(&app), [false, false, true, false]);
         // As low as other shares' tiles make it.
-        app.set_viewport(size(px(least), px(380.0))).unwrap();
+        app.set_viewport(size(px(LEAST), px(380.0))).unwrap();
         app.settle();
-        assert_eq!(fits(&app, language), ([false, false], true));
+        assert_eq!(fits(&app), [false, false, false, true]);
         app.set_viewport(size(px(1280.0), px(800.0))).unwrap();
         point_at_picture(&mut app);
         app.press("id:pop-out").unwrap();
         until(&mut app, "its own window", |a| count(a, "popped") == 1);
         app.settle();
-        fits(&app, language);
+        fits(&app);
+    }
+}
+
+/// In 全屏 the call's keys are in the middle of the bar, where nothing
+/// covers them, and they stay there as the watch leaves live.
+#[test]
+fn the_calls_keys_stand_clear_in_full_screen() {
+    for language in [CHINESE, "en"] {
+        let dirs = tempfile::tempdir().unwrap();
+        let (mut app, _xu) = watching_in(language, dirs.path());
+        app.press_key("f").unwrap();
+        app.settle();
+        let looks = |app: &mut Headless, place_of: &str, what: &str| {
+            let mut seen = Vec::new();
+            for chat in ["closed", "open"] {
+                at_every_width(app, 1400.0, |app| {
+                    let has = stand_apart(app, &format!("{language}, {what}, chat {chat}"));
+                    assert!(has.contains(&"mic") && has.contains(&"headphones"));
+                    assert!(has.contains(&place_of), "{what}");
+                    let (left, _, picture, _) = place(app, "id:player");
+                    let (mic, ..) = place(app, "id:watch-bar >> id:mic");
+                    let (x, _, w, _) = place(app, "id:watch-bar >> id:headphones");
+                    let middle = (mic + x + w) / 2.0;
+                    assert!((middle - (left + picture / 2.0)).abs() <= 1.0, "{picture}");
+                    seen.push((picture, has.contains(&"volume"), has.contains(&"back-10")));
+                });
+                app.set_viewport(size(px(1280.0), px(800.0))).unwrap();
+                point_at_picture(app);
+                app.press("id:watch-bar >> id:chat-toggle").unwrap();
+                app.settle();
+            }
+            seen
+        };
+        let live = looks(&mut app, "at-live", "live");
+        app.press("id:share-view").unwrap();
+        app.press_key("space").unwrap();
+        until(&mut app, "behind", |a| count(a, "to-live") == 1);
+        let behind = looks(&mut app, "to-live", "behind");
+        assert_eq!(live, behind, "no key comes or goes as it leaves live");
+        assert!(live.iter().any(|(_, level, _)| *level));
+        assert!(live.iter().any(|(_, level, _)| !*level));
     }
 }

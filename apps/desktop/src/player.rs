@@ -25,7 +25,7 @@ use nsh_core::prelude::*;
 use nsh_core::{Checked, TouchEvent, TouchPhase};
 
 use crate::controls::{self, Rail};
-use crate::parts::{Typeset, avatar, blank, face_of, live_tag, screen, tip, tip_of};
+use crate::parts::{Typeset, avatar, blank, face_of, live_tag, screen, tip, tip_of, width_of};
 use crate::picture::{chip, picture_key, picture_menu, plate};
 use crate::state::State;
 use crate::{call, chat, volume};
@@ -39,6 +39,19 @@ pub enum Place {
     Full,
     /// The share's own window, in 全屏 or not.
     Window,
+}
+
+/// What the bar's left end has beside 播放 and where the share plays. Each
+/// has what the one before it has.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Room {
+    Least,
+    /// The share's mute key. M mutes without it.
+    Mute,
+    /// The 10 s keys and the words 回到直播. The line above goes back too.
+    Steps,
+    /// The share's level.
+    Level,
 }
 
 /// The controls of one picture, and what keeps them in view.
@@ -171,17 +184,51 @@ impl Controls {
         });
     }
 
-    /// The bar takes what needs a picture `least` wide on the stage. The
-    /// other places have more keys.
-    fn fits(self, least: f32) -> bool {
-        let more = match self.place {
-            Place::Stage => 0.0,
-            Place::Window => 1.0,
-            Place::Full if self.state.call_here() => 2.0,
-            Place::Full => 0.0,
+    /// What the bar has room for, by the parts `playing` and `going` have
+    /// where it is. Live it is as while behind, so no key moves as the
+    /// watch goes back.
+    fn room(self) -> Room {
+        let keys = |n: u8| f32::from(n) * (theme::WATCH_KEY + theme::SPACE_2) - theme::SPACE_2;
+        let row = self.size.with(|s| s.width.0) - 2.0 * theme::SPACE_7;
+        let room = if self.has_call() {
+            // The call's keys stay in the middle.
+            let call = 2.0 * theme::WATCH_KEY + theme::SPACE_4;
+            theme::half(row - call) - theme::SPACE_4
+        } else {
+            let going = match self.place {
+                Place::Stage | Place::Full => keys(3),
+                Place::Window => keys(4),
+            };
+            let stop = if self.stop_on_bar() {
+                theme::SPACE_2 + theme::HEADER_KEY
+            } else {
+                0.0
+            };
+            row - theme::SPACE_4 - going - stop
         };
-        let width = self.size.with(|s| s.width.0);
-        width - more * (theme::WATCH_KEY + theme::SPACE_4) >= least
+        let time = 2.0 * theme::SPACE_6 + width_of(theme::FONT_CONTROL, &scrub::label(0));
+        let words = theme::SPACE_4 + width_of(theme::FONT_CONTROL, strings::BACK_TO_LIVE.get());
+        let steps = keys(4) + theme::SPACE_2 + time + words;
+        let level = theme::WATCH_LEVEL + 2.0 * theme::SPACE_4 + theme::SPACE_5 + theme::SPACE_2;
+        [
+            (steps + level, Room::Level),
+            (steps, Room::Steps),
+            (keys(2) + theme::SPACE_2 + time, Room::Mute),
+        ]
+        .into_iter()
+        .find_map(|(least, has)| (least <= room).then_some(has))
+        .unwrap_or(Room::Least)
+    }
+
+    /// The call's keys are on the bar.
+    fn has_call(self) -> bool {
+        self.place == Place::Full && self.state.call_here()
+    }
+
+    /// 停止观看 is on the bar: the picture is too low for a key of its own
+    /// at the top.
+    fn stop_on_bar(self) -> bool {
+        self.place != Place::Full && self.low()
     }
 
     /// The picture is too low for a line of controls over the bar's.
@@ -440,7 +487,7 @@ fn foot(c: Controls) -> impl IntoElement {
                         .gap(px(theme::SPACE_4))
                         .child(playing(c))
                         .child(when(
-                            move || c.place == Place::Full && c.state.call_here(),
+                            move || c.has_call(),
                             move || {
                                 view()
                                     .flex_none()
@@ -542,8 +589,9 @@ fn playing(c: Controls) -> impl IntoElement {
         bar_key(move || glyph, move || label, None, id).on_press(move || c.send(transport))
     };
     view()
-        // As wide as `going`, so what is between them is in the middle,
-        // and never less than its keys.
+        // As wide as `going`, so what is between them is in the middle.
+        // Too many keys would run past its end, over those: `room` says
+        // which it has.
         .flex_1()
         .flex_row()
         .items_center()
@@ -563,9 +611,8 @@ fn playing(c: Controls) -> impl IntoElement {
             )
             .on_press(move || c.play_or_pause()),
         )
-        // The line above goes back too, so these give way first.
         .child(when(
-            move || c.fits(theme::WATCH_NARROW),
+            move || c.room() >= Room::Steps,
             move || {
                 view()
                     .flex_none()
@@ -589,11 +636,7 @@ fn playing(c: Controls) -> impl IntoElement {
                     )
             },
         ))
-        // 停止观看 takes its place on the shortest bar; M still mutes.
-        .child(when(
-            move || !c.low() || c.fits(theme::WATCH_NARROW),
-            move || sound(c),
-        ))
+        .child(when(move || c.room() >= Room::Mute, move || sound(c)))
         .child(
             when(
                 move || c.seconds() == 0,
@@ -631,7 +674,7 @@ fn sound(c: Controls) -> impl IntoElement {
             .on_press(move || c.mute()),
         )
         .child(when(
-            move || c.fits(theme::WATCH_WIDE),
+            move || c.room() >= Room::Level,
             move || {
                 view()
                     .mr(px(theme::SPACE_5))
@@ -682,7 +725,7 @@ fn to_live(c: Controls) -> impl IntoElement {
                 .accessibility_elements_hidden(true),
         )
         .child(when(
-            move || c.fits(theme::WATCH_NARROW),
+            move || c.room() >= Room::Steps,
             || {
                 text(strings::BACK_TO_LIVE)
                     .font(theme::FONT_CONTROL)
@@ -780,11 +823,7 @@ fn going(c: Controls) -> impl IntoElement {
         )
         .on_press(move || state.full_screen.toggle(&window)),
     )
-    // A picture too low for a key of its own at the top has it here.
-    .child(when(
-        move || c.place != Place::Full && c.low(),
-        move || stop(c),
-    ))
+    .child(when(move || c.stop_on_bar(), move || stop(c)))
 }
 
 /// The level's colors on the picture's shade, in every theme.
