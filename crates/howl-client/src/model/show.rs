@@ -108,6 +108,7 @@ impl Model {
             notify: self.prefs.notify,
             availability: self.prefs.availability,
             note: self.prefs.note.clone(),
+            share_game: self.prefs.share_game,
             share_quality: self.prefs.share_quality,
             share_fps: self.prefs.share_fps,
             share_bitrate: self.prefs.share_bitrate,
@@ -173,6 +174,7 @@ impl Model {
                     },
                     availability: m.user.availability,
                     note: m.user.note.clone(),
+                    playing: m.user.playing.clone(),
                 })
                 .collect(),
             notice: r.notice.as_ref().map(|(n, _)| n.clone()),

@@ -2,8 +2,8 @@
 //! the server's channels and settings, and the notices of their changes.
 
 use howl_proto::{
-    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PRESENCE_REV, ServerInfo, ServerMsg,
-    User, VoiceState,
+    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, ServerInfo,
+    ServerMsg, User, VoiceState,
 };
 use tokio::time::Instant;
 
@@ -102,6 +102,11 @@ impl RoomState {
     /// availability: a session of wire revision 3 on.
     pub(super) fn presence(&self) -> bool {
         self.rev >= 3
+    }
+
+    /// The server knows of the game a user plays.
+    pub(super) fn games(&self) -> bool {
+        self.rev >= PLAYING_REV
     }
 
     /// Drops the notice once it expired; whether it did.

@@ -1,8 +1,8 @@
 //! Where this user is on each server: the channel they chose, and the
-//! state, moves, name and availability a session sent, which the server
-//! echoes.
+//! state, moves, name, availability and game a session sent, which the
+//! server echoes.
 
-use howl_proto::{Availability, ChannelInfo, ClientMsg, VoiceState, valid_name};
+use howl_proto::{Availability, ChannelInfo, ClientMsg, Game, VoiceState, valid_name};
 
 use super::RoomState;
 use super::fx::Fx;
@@ -86,6 +86,8 @@ pub(super) struct Sent {
     /// The availability and note the server has for this user once it
     /// reads what was sent.
     reach: (Availability, Option<String>),
+    /// The game the server has for this user, likewise.
+    playing: Option<Game>,
 }
 
 impl Sent {
@@ -99,6 +101,7 @@ impl Sent {
             channel,
             name,
             reach: (Availability::Online, None),
+            playing: None,
         }
     }
 
@@ -196,6 +199,15 @@ impl Sent {
             self.reach = (availability, note.clone());
             let note = note.clone();
             fx.send(key, ClientMsg::SetAvailability { availability, note });
+        }
+    }
+
+    /// Sends the server the game it must show, where it differs from what
+    /// was sent. Only where `RoomState::games` holds.
+    pub(super) fn play(&mut self, key: ServerKey, playing: &Option<Game>, fx: &mut Fx) {
+        if *playing != self.playing {
+            self.playing.clone_from(playing);
+            fx.send(key, ClientMsg::SetPlaying(playing.clone()));
         }
     }
 }

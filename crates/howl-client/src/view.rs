@@ -13,9 +13,9 @@ pub use howl_audio::{
 };
 pub use howl_proto::{
     Availability, Ban, BanTarget, ChannelId, Color, Command, DEFAULT_RELAY_BITRATE, Denied,
-    ExtensionInfo, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL, Presence,
-    RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Spot, Token, UserId, Version,
-    Via, VoiceQuality, command_char, invoked, relay_bitrates,
+    ExtensionInfo, Game, Hash, Invite, InviteInfo, Invoke, MemberInfo, Mention, PING_INTERVAL,
+    Presence, RELAY_BITRATES, Reach, Scopes, ServerKey, ShareId, ShareKind, Spot, Token, UserId,
+    Version, Via, VoiceQuality, command_char, invoked, relay_bitrates,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -99,6 +99,13 @@ pub enum Action {
     /// No input reached the device for a while, or input came back: while
     /// idle, an availability of `Online` goes out as `Away`. Not kept.
     SetIdle(bool),
+    /// Whether everyone sees which game this user plays, on every server
+    /// that knows of games (wire revision 6). Off, each server hears at
+    /// once that they play nothing. Saved in the store.
+    SetShareGame(bool),
+    /// The game this device runs now, or `None` for none. It changes
+    /// nothing while `Settings::share_game` is off. Not kept.
+    SetPlaying(Option<Game>),
     SetMuted(bool),
     /// Sound off also mutes; sound on brings the microphone back as it was.
     SetSoundOff(bool),
@@ -915,6 +922,8 @@ pub struct Settings {
     pub availability: Availability,
     /// The line this user shows with it.
     pub note: Option<String>,
+    /// Whether everyone sees which game this user plays. Off by default.
+    pub share_game: bool,
     /// The avatar for every server without one of its own.
     pub avatar: Option<Img>,
     pub transmit: Transmit,
@@ -1372,6 +1381,9 @@ pub struct Member {
     pub availability: Availability,
     /// The line they show with it.
     pub note: Option<String>,
+    /// The Steam game they play now, as their device found it, while they
+    /// share it.
+    pub playing: Option<Game>,
 }
 
 /// How loud one person plays for this user, the same on every server.

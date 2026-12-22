@@ -18,8 +18,8 @@ use howl_client::{
 pub use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, AudioEvent, AudioPlayback, Availability, Ban,
     BanTarget, CanShare, Channel, ChannelId, Chat, Color, Cue, DEFAULT_RELAY_BITRATE, Delivery,
-    Denied, DeviceKind, DeviceName, Failure, FileState, Hash, ImageError, Img, ImgState, Invite,
-    LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
+    Denied, DeviceKind, DeviceName, Failure, FileState, Game, Hash, ImageError, Img, ImgState,
+    Invite, LEVEL_FLOOR, Lens, MAX_CHAT_CHARS, MAX_DB, MAX_FILE, MAX_IMAGE_BYTES, MAX_NAME_CHARS,
     MAX_PIXELS, MIN_DB, Media, Member, MemberInfo, Message, MessageFile, MessageImage, MicLevel,
     NotSent, Notice, NoticeKind, Older, Pick, Playback, RELAY_BITRATES, Refusal, Room,
     STATS_HISTORY, Sample, SendStats, Sent, Server, ServerKey, Settings, ShareBitrate, ShareFps,
@@ -292,6 +292,12 @@ impl Core {
         /// No input reached the device for a while (`true`), or it came
         /// back: meanwhile 在线 shows as 暂离.
         pub fn set_idle(idle: bool) => Action::SetIdle(idle);
+        /// Whether everyone sees which game this user plays. Off, every
+        /// server hears at once that they play none.
+        pub fn set_share_game(on: bool) => Action::SetShareGame(on);
+        /// The game this device runs now, or none: `Game::new` makes it of
+        /// the names Steam gives it. Nothing while the user shares none.
+        pub fn set_playing(playing: Option<Game>) => Action::SetPlaying(playing);
         pub fn set_muted(muted: bool) => Action::SetMuted(muted);
         /// Sound off also mutes; sound on brings the microphone back as it was.
         pub fn set_sound_off(off: bool) => Action::SetSoundOff(off);

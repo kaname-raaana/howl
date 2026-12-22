@@ -70,6 +70,7 @@ pub fn member(n: u8, channel: u32) -> Member {
         in_voice: true,
         availability: Availability::Online,
         note: None,
+        playing: None,
     }
 }
 
@@ -195,6 +196,7 @@ pub fn settings() -> Settings {
         notify: true,
         availability: Availability::Online,
         note: None,
+        share_game: false,
         share_quality: ShareQuality::default(),
         share_fps: Default::default(),
         share_bitrate: Default::default(),
