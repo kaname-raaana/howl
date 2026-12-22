@@ -650,8 +650,9 @@ impl Plane {
                     self.stop_encoder();
                     self.ran = None;
                 }
+                let mut stale = None;
                 if self.source.as_ref() != Some(&source) || self.stills.share() != Some(id) {
-                    self.stills.restart(Some(id), Instant::now());
+                    stale = self.stills.restart(Some(id), Instant::now());
                 }
                 self.shape = shape;
                 let kind = source.kind();
@@ -665,6 +666,7 @@ impl Plane {
                     encodes: self.video.encodes(),
                     paused,
                 });
+                self.msgs.extend(stale);
             }
             ToPlane::Share {
                 share: None,

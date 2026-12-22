@@ -2190,7 +2190,10 @@ async fn shown(p: &mut Bound, now: Instant) -> Vec<ShareId> {
 fn stills(p: &mut Bound) -> Vec<ShareId> {
     (p.msgs.drain(..))
         .filter_map(|m| match m {
-            ClientMsg::Still { share, jpeg } => {
+            ClientMsg::Still {
+                share,
+                jpeg: Some(jpeg),
+            } => {
                 assert!(howl_proto::valid_still(&jpeg));
                 Some(share)
             }
@@ -2383,6 +2386,34 @@ async fn a_picture_made_as_the_share_ends_or_changes_is_dropped() {
         p.tick(Instant::now());
         assert_eq!(p.encoder.is_some(), next.is_some());
     }
+}
+
+/// The server drops the picture of the source before as it hears of the
+/// new one, which may give no picture for long.
+#[tokio::test]
+async fn a_new_source_takes_the_picture_of_the_one_before_back() {
+    let (mut p, _) = filmed().await;
+    let taken_back = |p: &mut Bound| {
+        (p.msgs.drain(..))
+            .filter(|m| matches!(m, ClientMsg::Still { jpeg: None, .. }))
+            .count()
+    };
+    film(&mut p, Some(WINDOW), false);
+    viewers(&mut p, &[OTHER]);
+    let t = Instant::now();
+    p.tick(t);
+    key_of(&mut p, 2, t);
+    assert_eq!(shown(&mut p, t).await, [MY_SHARE]);
+    film(&mut p, Some(WINDOW), true);
+    assert_eq!(taken_back(&mut p), 0, "a pause");
+    film(&mut p, Some(ShareSource::Window(8)), true);
+    assert!(matches!(
+        p.msgs[..],
+        [ClientMsg::Share { .. }, ClientMsg::Still { jpeg: None, .. }]
+    ));
+    p.msgs.clear();
+    film(&mut p, Some(WINDOW), true);
+    assert_eq!(taken_back(&mut p), 0, "the server has none");
 }
 
 /// A preview keeps the encoder running for this user alone, so a picture

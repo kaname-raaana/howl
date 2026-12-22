@@ -1369,11 +1369,12 @@ pub enum ClientMsg {
     /// of its channel who do not watch it; `valid_still` must hold. The
     /// server keeps the newest one while the share lasts, in memory only.
     /// One of a share that is not this user's own, as one that ended while
-    /// the picture was on its way, does nothing.
+    /// the picture was on its way, does nothing. `None` once the share
+    /// shows another source: the newest one is of the source before.
     #[wire(since = 7)]
     Still {
         share: ShareId,
-        jpeg: Vec<u8>,
+        jpeg: Option<Vec<u8>>,
     },
 }
 
@@ -1599,11 +1600,11 @@ pub enum ServerMsg {
     /// the one before: as it came, and the newest one of each share as this
     /// user enters the channel or logs in there. Not to the sharer. The
     /// share's `ShareStarted` or `Shares` came before it. A server may
-    /// leave one out for a newer one.
+    /// leave one out for a newer one. `None` takes the one before away.
     #[wire(since = 7)]
     Still {
         share: ShareId,
-        jpeg: Vec<u8>,
+        jpeg: Option<Vec<u8>>,
     },
 }
 

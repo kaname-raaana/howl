@@ -270,7 +270,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             }
             () = stills.ready(), if unsaved.is_none() => {
                 if let Some((share, jpeg)) = stills.take(|| rx.is_empty()) {
-                    let jpeg = jpeg.to_vec();
+                    let jpeg = jpeg.map(|j| j.to_vec());
                     if !send(&mut link, &ServerMsg::Still { share, jpeg }).await {
                         break Ending::Lost;
                     }
@@ -354,7 +354,9 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
             note: Some(name), ..
         } if !valid_name(name) => Err(CloseReason::BadMessage),
         ClientMsg::SetPlaying(Some(game)) if !game.valid() => Err(CloseReason::BadMessage),
-        ClientMsg::Still { jpeg, .. } if !valid_still(jpeg) => Err(CloseReason::BadMessage),
+        ClientMsg::Still {
+            jpeg: Some(jpeg), ..
+        } if !valid_still(jpeg) => Err(CloseReason::BadMessage),
         ClientMsg::SetRelayBitrate(bitrate) if !bounds.relay_bitrates.contains(bitrate) => {
             Err(CloseReason::BadMessage)
         }
@@ -544,9 +546,11 @@ impl Budgets {
     }
 
     /// Whether `msg`, just read, goes on: anything but a still beyond the
-    /// budget, which it spends.
+    /// budget, which it spends. One that takes a still away always does, or
+    /// members would keep a picture of what the share no longer shows.
     fn shows(&mut self, msg: &ClientMsg, now: Instant) -> bool {
-        !matches!(msg, ClientMsg::Still { .. }) || self.stills.try_take(STILL_REFILL, now)
+        !matches!(msg, ClientMsg::Still { jpeg: Some(_), .. })
+            || self.stills.try_take(STILL_REFILL, now)
     }
 
     /// Takes from `waiting` the oldest request that may go now, and spends
@@ -1060,6 +1064,7 @@ mod tests {
         jpeg.extend(width.to_be_bytes());
         jpeg.extend([1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0]);
         let share = ShareId(1);
+        let jpeg = Some(jpeg);
         ClientMsg::Still { share, jpeg }
     }
 
@@ -1068,6 +1073,8 @@ mod tests {
     async fn a_still_beyond_the_budget_is_dropped() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         let mut sent: Vec<_> = (0..STILL_BURST as u8 + 5).map(|n| still(n, 480)).collect();
+        let share = ShareId(1);
+        sent.push(ClientMsg::Still { share, jpeg: None });
         sent.push(ClientMsg::Ping);
         for msg in &sent {
             link.send(msg).await.unwrap();
@@ -1096,7 +1103,7 @@ mod tests {
     async fn a_still_out_of_bounds_closes_the_link() {
         let too_large = ClientMsg::Still {
             share: ShareId(1),
-            jpeg: vec![0; howl_proto::MAX_STILL + 1],
+            jpeg: Some(vec![0; howl_proto::MAX_STILL + 1]),
         };
         for bad in [still(0, 481), too_large] {
             let (mut link, _out, _hub) = logged_in(1 << 20).await;
@@ -1118,7 +1125,7 @@ mod tests {
             panic!("no Join")
         };
         let share = ShareId(1);
-        login.stills.put(share, [1].into());
+        login.stills.put(share, Some([1].into()));
         for _ in 0..OUTBOX {
             login.out.tx.try_send(NEWS).unwrap();
         }
@@ -1126,7 +1133,7 @@ mod tests {
         for _ in 0..OUTBOX {
             assert_eq!(link.recv::<ServerMsg>().await.unwrap(), NEWS);
         }
-        let jpeg = vec![1];
+        let jpeg = Some(vec![1]);
         let still = ServerMsg::Still { share, jpeg };
         assert_eq!(link.recv::<ServerMsg>().await.unwrap(), still);
         assert!(login.stills.take(|| true).is_none(), "once");

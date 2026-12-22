@@ -401,7 +401,7 @@ impl Rules {
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
             ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
             ServerMsg::Playing { playing, .. } => playing.as_ref().is_none_or(Game::valid),
-            ServerMsg::Still { jpeg, .. } => valid_still(jpeg),
+            ServerMsg::Still { jpeg, .. } => jpeg.as_deref().is_none_or(valid_still),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
             ServerMsg::History {
                 channel,

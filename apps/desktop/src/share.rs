@@ -154,7 +154,7 @@ fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
             view()
                 .flex_none()
                 .h_full()
-                .w(px(theme::LIVE_TILE_SMALL_HEIGHT * 16.0 / 9.0))
+                .w(px(theme::widescreen(theme::LIVE_TILE_SMALL_HEIGHT)))
                 .bg(move || colors().surface_media)
                 .accessibility_elements_hidden(true)
                 .child(

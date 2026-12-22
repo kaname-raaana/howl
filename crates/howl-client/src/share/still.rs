@@ -63,13 +63,16 @@ impl Stills {
     }
 
     /// `share` starts, shows another source, or ends: no picture of what
-    /// it showed before goes out.
-    pub fn restart(&mut self, share: Option<ShareId>, now: Instant) {
+    /// it showed before goes out. The message that takes back the one the
+    /// server may have, for after the news of the share.
+    pub fn restart(&mut self, share: Option<ShareId>, now: Instant) -> Option<ClientMsg> {
+        let stale = share.filter(|s| self.share == Some(*s) && self.taken.is_some());
         self.share = share;
         (self.taken, self.next, self.best) = (None, now, None);
         if let Some(making) = &mut self.making {
             making.of = None;
         }
+        stale.map(|share| ClientMsg::Still { share, jpeg: None })
     }
 
     pub fn share(&self) -> Option<ShareId> {
@@ -166,6 +169,9 @@ impl Stills {
             Err(oneshot::error::TryRecvError::Empty) => return None,
         };
         let share = self.making.take()?.of?;
-        Some(ClientMsg::Still { share, jpeg: jpeg? })
+        Some(ClientMsg::Still {
+            share,
+            jpeg: Some(jpeg?),
+        })
     }
 }

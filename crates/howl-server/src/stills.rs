@@ -20,17 +20,18 @@ pub struct Stills(Arc<Waiting>);
 #[derive(Default)]
 struct Waiting {
     /// Oldest share first.
-    stills: Mutex<VecDeque<(ShareId, Jpeg)>>,
+    stills: Mutex<VecDeque<(ShareId, Option<Jpeg>)>>,
     came: Notify,
 }
 
 impl Stills {
-    fn waiting(&self) -> MutexGuard<'_, VecDeque<(ShareId, Jpeg)>> {
+    fn waiting(&self) -> MutexGuard<'_, VecDeque<(ShareId, Option<Jpeg>)>> {
         self.0.stills.lock().unwrap()
     }
 
-    /// `jpeg` waits in place of an older one of `share`.
-    pub fn put(&self, share: ShareId, jpeg: Jpeg) {
+    /// `jpeg` waits in place of an older one of `share`; `None` takes away
+    /// what the link has.
+    pub fn put(&self, share: ShareId, jpeg: Option<Jpeg>) {
         let mut stills = self.waiting();
         match stills.iter_mut().find(|(s, _)| *s == share) {
             Some((_, old)) => *old = jpeg,
@@ -60,7 +61,7 @@ impl Stills {
     /// the hub queued before a still, such as the share's start, goes
     /// before it. The lock holds the hub's next still back meanwhile, so
     /// `idle` counts all that came before those here.
-    pub fn take(&self, idle: impl FnOnce() -> bool) -> Option<(ShareId, Jpeg)> {
+    pub fn take(&self, idle: impl FnOnce() -> bool) -> Option<(ShareId, Option<Jpeg>)> {
         let mut stills = self.waiting();
         idle().then(|| stills.pop_front())?
     }

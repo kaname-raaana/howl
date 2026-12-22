@@ -108,7 +108,11 @@ fn a_share_ends_with_its_channel_and_outlives_a_dropped_link() {
     assert_eq!(t.act(share_test), [share_as(3, Some(TEST), 1)]);
 
     let refused = ServerMsg::ShareRefused(ShareRefusal::TooManyShares);
-    assert_eq!(t.msg(A, link, refused), [], "a refusal ends the goal");
+    assert_eq!(
+        t.msg(A, link, refused),
+        [share_as(3, None, 2)],
+        "a refusal ends the goal, and the plane lets go of the source"
+    );
     assert_eq!(t.room(A).share_problem, Some(ShareProblem::TooManyShares));
     t.event(A, link, LinkEvent::Lost(Failure::Dropped));
     let out = t.pass(Duration::from_secs(1));
@@ -1709,7 +1713,7 @@ fn still(sharer: UserId, side: u32) -> ServerMsg {
     };
     ServerMsg::Still {
         share: lobby_share(sharer).id,
-        jpeg: crate::prepare::still(&picture).unwrap(),
+        jpeg: Some(crate::prepare::still(&picture).unwrap()),
     }
 }
 
@@ -1733,7 +1737,7 @@ fn a_share_shows_its_newest_still_until_it_ends_or_this_user_leaves() {
     assert_eq!(shown(&mut t, other), Some(6), "the newest");
     let no_picture = ServerMsg::Still {
         share: lobby_share(other).id,
-        jpeg: vec![0xFF, 0xD8],
+        jpeg: Some(vec![0xFF, 0xD8]),
     };
     t.msg(A, link, no_picture);
     assert_eq!(shown(&mut t, other), Some(6), "one that shows nothing");
@@ -1742,6 +1746,10 @@ fn a_share_shows_its_newest_still_until_it_ends_or_this_user_leaves() {
     t.msg(A, link, lost(other));
     t.msg(A, link, started(other));
     assert_eq!(shown(&mut t, other), None, "the server sends it again");
+    t.msg(A, link, still(other, 4));
+    let share = lobby_share(other).id;
+    t.msg(A, link, ServerMsg::Still { share, jpeg: None });
+    assert_eq!(shown(&mut t, other), None, "taken back");
 
     t.msg(A, link, still(other, 4));
     t.msg(A, link, moved_by(SIDE, None));
@@ -1754,6 +1762,11 @@ fn a_share_shows_its_newest_still_until_it_ends_or_this_user_leaves() {
     t.msg(A, link, started(ME));
     t.msg(A, link, still(ME, 4));
     assert_eq!(shown(&mut t, ME), None, "this user sees it already");
+
+    t.msg(A, link, still(other, 4));
+    assert_eq!(shown(&mut t, other), Some(4));
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    assert_eq!(shown(&mut t, other), None, "no one tells when it ends");
 }
 
 fn changed_pause(sharer: UserId) -> ServerMsg {

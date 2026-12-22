@@ -8,9 +8,9 @@ use howl_proto::{
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, Game, HISTORY, Hash, Invoke, KEPT_MENTIONS,
     KEPT_SAYS, LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
     PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose,
-    RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot,
-    Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV,
-    Wants, invoked, now_ms,
+    RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState,
+    WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -23,7 +23,7 @@ use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
-use crate::stills::Stills;
+use crate::stills::{Jpeg, Stills};
 use crate::store::{self, MentionRead, Put, Saved, Writes};
 use crate::voice::{Place, ToVoice};
 
@@ -686,7 +686,7 @@ impl Hub {
             self.admins = admins;
             self.send(To::AllBut(id), ServerMsg::Admins(admins));
         }
-        self.show(|_, viewer| viewer == id);
+        self.show_all(id);
     }
 
     /// Tells everyone online how many admins there are, once it changed.
@@ -875,17 +875,14 @@ impl Hub {
                     rev,
                 };
                 let news = self.shares.share(id, share, now_ms());
-                let started = |(_, m): &(To, _)| matches!(m, ServerMsg::ShareStarted(_));
-                let started = news.iter().any(started);
                 self.deliver(news);
-                // One lost and back has its picture still.
-                if started {
-                    self.show(|sharer, _| sharer == id);
-                }
             }
             ClientMsg::Still { share, jpeg } => {
-                if self.shares.show(id, share, jpeg.into()) {
-                    self.show(|sharer, _| sharer == id);
+                let jpeg = jpeg.map(Jpeg::from);
+                if let Some(channel) = self.shares.show(id, share, jpeg.clone()) {
+                    for &viewer in self.online.keys().filter(|v| **v != id) {
+                        self.show(viewer, channel, share, jpeg.clone());
+                    }
                 }
             }
             ClientMsg::StopShare => {
@@ -980,24 +977,27 @@ impl Hub {
         }
         self.send(To::All, ServerMsg::Moved { id, channel, by });
         self.send(To::User(id), self.history(channel, rev));
-        self.show(|_, viewer| viewer == id);
+        self.show_all(id);
     }
 
-    /// Gives the newest still of each share to the members in its channel,
-    /// for each sharer and viewer that `which` picks. A viewer's queue
-    /// already holds the news of the share and of the viewer's place.
-    fn show(&self, which: impl Fn(UserId, UserId) -> bool) {
-        for (sharer, channel, share, jpeg) in self.shares.stills() {
-            for (&id, s) in &self.online {
-                if let Out::Session(_, stills) = &s.out
-                    && s.rev >= STILL_REV
-                    && s.place.channel == channel
-                    && id != sharer
-                    && which(sharer, id)
-                {
-                    stills.put(share, jpeg.clone());
-                }
-            }
+    /// Gives `viewer`, who enters a channel, the newest still of each share
+    /// there.
+    fn show_all(&self, viewer: UserId) {
+        for (_, channel, share, jpeg) in (self.shares.stills()).filter(|(id, ..)| *id != viewer) {
+            self.show(viewer, channel, share, Some(jpeg.clone()));
+        }
+    }
+
+    /// Gives `viewer`, if a member in `channel`, the newest still of the
+    /// `share` there, or takes it away. Their queue already holds the news
+    /// of the share and of their place.
+    fn show(&self, viewer: UserId, channel: ChannelId, share: ShareId, jpeg: Option<Jpeg>) {
+        if let Some(s) = self.online.get(&viewer)
+            && let Out::Session(_, stills) = &s.out
+            && s.rev >= STILL_REV
+            && s.place.channel == channel
+        {
+            stills.put(share, jpeg);
         }
     }
 
@@ -2352,7 +2352,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality};
+    use howl_proto::{Mention, ShareKind, VoiceQuality};
 
     use super::*;
     use crate::index::Meta;
@@ -2373,7 +2373,7 @@ mod tests {
         /// share and the first byte of its picture.
         fn shown(&mut self) -> Vec<(ShareId, u8)> {
             std::iter::from_fn(|| self.stills.take(|| true))
-                .map(|(share, jpeg)| (share, jpeg[0]))
+                .map(|(share, jpeg)| (share, jpeg.map_or(0, |j| j[0])))
                 .collect()
         }
 
@@ -3306,7 +3306,7 @@ mod tests {
         let share = ShareId(u64::from(link.id.0[0]));
         let act = Act::Msg(ClientMsg::Still {
             share,
-            jpeg: vec![n],
+            jpeg: (n > 0).then(|| vec![n]),
         });
         hub.act(link.id, conn, act);
     }
@@ -3610,7 +3610,7 @@ mod tests {
         // One of another user's share, and one of a share that is over.
         let others = ClientMsg::Still {
             share: ShareId(1),
-            jpeg: vec![13],
+            jpeg: Some(vec![13]),
         };
         hub.act(bob.id, 2, Act::Msg(others));
         hub.act(ann.id, 1, Act::Msg(ClientMsg::StopShare));
@@ -3641,10 +3641,27 @@ mod tests {
         assert_eq!(bob.shown(), []);
     }
 
-    /// A share lost with its sharer's link keeps its picture until it ends
-    /// for good; each viewer dropped it at the loss.
-    #[tokio::test(start_paused = true)]
-    async fn a_share_lost_and_back_shows_its_still_and_one_that_ended_has_none() {
+    /// A share whose source changed keeps no picture of the source before,
+    /// for those who saw it nor for one who enters.
+    #[test]
+    fn a_still_taken_back_goes_from_every_viewer() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        share(&mut hub, &ann, 1);
+        show(&mut hub, &ann, 1, 0);
+        assert_eq!(bob.shown(), [], "there was none");
+        show(&mut hub, &ann, 1, 10);
+        assert_eq!(bob.shown(), [(ShareId(1), 10)]);
+        show(&mut hub, &ann, 1, 0);
+        assert_eq!(bob.shown(), [(ShareId(1), 0)]);
+        assert_eq!(join(&mut hub, [3; 32], 3, 64).shown(), []);
+    }
+
+    /// A share lost with its sharer's link has no picture once it is back:
+    /// it may be in another channel by then, and show something else.
+    #[test]
+    fn a_share_lost_and_back_has_no_still() {
         let (mut hub, _voice) = hub();
         let ann = join(&mut hub, [1; 32], 1, 64);
         let mut bob = join(&mut hub, [2; 32], 2, 64);
@@ -3657,17 +3674,6 @@ mod tests {
 
         let ann = join(&mut hub, [1; 32], 4, 64);
         share(&mut hub, &ann, 4);
-        assert_eq!(bob.shown(), [(ShareId(1), 10)]);
-        // A change of it is no start.
-        share(&mut hub, &ann, 4);
-        assert_eq!(bob.shown(), []);
-
-        hub.leave(4, Ending::Lost);
-        tokio::time::advance(howl_proto::SHARE_GRACE).await;
-        let news = hub.shares.expire(Instant::now());
-        hub.deliver(news);
-        let ann = join(&mut hub, [1; 32], 5, 64);
-        share(&mut hub, &ann, 5);
         assert_eq!(bob.shown(), []);
     }
 

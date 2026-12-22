@@ -61,6 +61,7 @@ const PLATFORM: &[&str] = &[
     "crates/howl-video/src/loopback.rs",
     "crates/howl-video/src/mediacodec.rs",
     "crates/howl-video/src/mediacodec/encoder.rs",
+    "crates/howl-video/src/mediacodec/still.rs",
     "crates/howl-video/src/mediacodec/tests.rs",
     "crates/howl-video/src/meter.rs",
     "crates/howl-video/src/mf.rs",
@@ -133,6 +134,7 @@ const UNSAFE: &[&str] = &[
     "crates/howl-video/src/lib.rs mod synthetic_win",
     "crates/howl-video/src/lib.rs mod wgc",
     "crates/howl-video/src/mediacodec.rs mod encoder",
+    "crates/howl-video/src/mediacodec.rs mod still",
     "crates/howl-video/src/mediacodec.rs mod tests",
 ];
 

@@ -5,15 +5,21 @@ use std::sync::mpsc::sync_channel;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "android")]
+use crate::mediacodec::still as decode;
 use crate::{Frame, Still};
+#[cfg(not(target_os = "android"))]
+use decoder::decode;
+
+#[cfg(not(target_os = "android"))]
+mod decoder;
 
 /// How long a decoder may take to start, decode one frame and end.
 const DEADLINE: Duration = Duration::from_secs(2);
 
 /// The picture of `frame`, a keyframe, at its own size. A decoder of its
-/// own decodes it, apart from those of the watch and the preview, and is
-/// gone when this returns. It blocks for as long as that takes, 2 s at
-/// most. `None` for a frame that is no keyframe or does not decode.
+/// own decodes it, apart from those of the watch and the preview, and ends
+/// with it. It blocks for as long as that takes, 2 s at most. `None` for a frame that is no keyframe or does not decode.
 pub fn still_of(frame: &Frame) -> Option<Still> {
     if !frame.keyframe {
         return None;
@@ -29,19 +35,4 @@ pub fn still_of(frame: &Frame) -> Option<Still> {
         .spawn(work)
         .ok()?;
     picture.recv_timeout(DEADLINE).ok()?
-}
-
-#[cfg(target_os = "android")]
-use crate::mediacodec::still as decode;
-
-#[cfg(not(target_os = "android"))]
-fn decode(frame: &Frame, _: Instant) -> Option<Still> {
-    let (tx, pictures) = sync_channel(1);
-    let mut decoder = crate::Decoder::for_still(move |decoded| {
-        let _ = tx.try_send(decoded.ok());
-    });
-    decoder.decode(frame);
-    // The decoder ends once its frame is out.
-    drop(decoder);
-    pictures.try_recv().ok()??.read()
 }

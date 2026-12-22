@@ -1233,7 +1233,7 @@ impl Model {
             | ServerMsg::Shares(_)
             | ServerMsg::Still { .. }
             | ServerMsg::ShareRefused(_)) => {
-                noticed = (self.shares).on_msg(key, msg, room, started, &mut s.shares, id, now);
+                noticed = (self.shares).on_msg(key, msg, room, started, id, now);
             }
             // Kept by the link, whose lanes they are.
             ServerMsg::Lane { .. }

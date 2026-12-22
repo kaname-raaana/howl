@@ -3092,7 +3092,7 @@ ClientMsg = enum
     0: Option<Game>
   45 Still
     share: ShareId
-    jpeg: Vec<u8>
+    jpeg: Option<Vec<u8>>
 CloseReason = enum
   0 Replaced
   1 BadName
@@ -3407,7 +3407,7 @@ ServerMsg = enum
     playing: Option<Game>
   42 Still
     share: ShareId
-    jpeg: Vec<u8>
+    jpeg: Option<Vec<u8>>
 ShareEnd = enum
   0 Stopped
   1 Lost

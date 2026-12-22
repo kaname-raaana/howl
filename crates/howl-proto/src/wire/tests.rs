@@ -817,11 +817,19 @@ fn samples() -> Vec<(String, Sample, u16)> {
     out.extend([
         Client(C::Still {
             share: ShareId(7),
-            jpeg: jpeg.clone(),
+            jpeg: Some(jpeg.clone()),
+        }),
+        Client(C::Still {
+            share: ShareId(7),
+            jpeg: None,
         }),
         Server(S::Still {
             share: ShareId(7),
-            jpeg,
+            jpeg: Some(jpeg),
+        }),
+        Server(S::Still {
+            share: ShareId(7),
+            jpeg: None,
         }),
     ]);
     let mut named = Vec::new();

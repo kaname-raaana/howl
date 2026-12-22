@@ -1379,8 +1379,8 @@ pub struct Member {
     pub speaking: bool,
     /// The share they run, in any channel, as the server states it.
     pub sharing: Option<Sharing>,
-    /// What their share showed at most some minutes ago, for its card until
-    /// this user watches: only of a share in this user's channel, once the
+    /// What their share showed when it last took a picture, for its card
+    /// until this user watches; a paused share takes none. Only of a share in this user's channel, once the
     /// server has one. In memory only.
     pub still: Option<Still>,
     pub volume: Volume,

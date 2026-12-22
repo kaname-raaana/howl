@@ -59,7 +59,6 @@ struct Lost {
     share: ShareId,
     /// Until when it waits for them to share it again.
     until: Instant,
-    still: Option<Jpeg>,
 }
 
 struct Lane {
@@ -107,12 +106,10 @@ impl Shares {
             return refused(id, ShareRefusal::TooManyShares);
         }
         let mut news = Vec::new();
-        let mut still = None;
-        if let Some(lost) = self.lost.remove(&id) {
-            match lost.share == share.id {
-                true => still = lost.still,
-                false => news.push(ended(lost.share)),
-            }
+        if let Some(lost) = self.lost.remove(&id)
+            && lost.share != share.id
+        {
+            news.push(ended(lost.share));
         }
         match self.shares.get_mut(&id) {
             Some(old) if old.ask.id == share.id && old.ask.kind == share.kind => {
@@ -129,7 +126,7 @@ impl Shares {
         let running = Running {
             started: now,
             ask: share,
-            still,
+            still: None,
         };
         self.shares.insert(id, running);
         let info = self.info(id).expect("inserted above");
@@ -270,11 +267,10 @@ impl Shares {
     /// `id` leaves its channel, or the server, at `now`; its share ends as
     /// `end`.
     pub fn leave(&mut self, id: UserId, end: ShareEnd, now: Instant) -> News {
-        if let (ShareEnd::Lost, Some(s)) = (end, self.shares.get_mut(&id)) {
+        if let (ShareEnd::Lost, Some(s)) = (end, self.shares.get(&id)) {
             let lost = Lost {
                 share: s.ask.id,
                 until: now + SHARE_GRACE,
-                still: s.still.take(),
             };
             self.lost.insert(id, lost);
         }
@@ -303,14 +299,13 @@ impl Shares {
     }
 
     /// Keeps `jpeg` as the newest picture of `share`, which must be the one
-    /// `id` runs. False when it is not.
-    pub fn show(&mut self, id: UserId, share: ShareId, jpeg: Jpeg) -> bool {
-        let running = self.shares.get_mut(&id).filter(|s| s.ask.id == share);
-        let shown = running.is_some();
-        if let Some(s) = running {
-            s.still = Some(jpeg);
-        }
-        shown
+    /// `id` runs, or drops the one kept. The channel whose members this is
+    /// news to, if any.
+    pub fn show(&mut self, id: UserId, share: ShareId, jpeg: Option<Jpeg>) -> Option<ChannelId> {
+        let s = self.shares.get_mut(&id).filter(|s| s.ask.id == share)?;
+        let news = s.still.is_some() || jpeg.is_some();
+        s.still = jpeg;
+        news.then_some(s.ask.channel)
     }
 
     /// The newest picture of each share that has one, with its sharer and

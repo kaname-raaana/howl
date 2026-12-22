@@ -332,7 +332,6 @@ impl Shares {
         msg: ServerMsg,
         room: &mut RoomState,
         started: &mut Starts,
-        sent: &mut Sent,
         id: u64,
         now: Instant,
     ) -> bool {
@@ -389,19 +388,22 @@ impl Shares {
             }
             ServerMsg::Still { share, jpeg } => {
                 let shows = |s: &ShareInfo| s.id == share && watchable(room, s);
-                if room.shares.list.iter().any(shows)
-                    && let Some(still) = prepare::shown(&jpeg)
-                {
+                if room.shares.list.iter().any(shows) {
+                    let still = jpeg.map(|j| prepare::shown(&j));
                     let stills = &mut room.shares.stills;
-                    stills.retain(|(s, _)| *s != share);
-                    stills.push((share, still));
+                    // One that does not decode leaves the one before.
+                    if !matches!(still, Some(None)) {
+                        stills.retain(|(s, _)| *s != share);
+                    }
+                    stills.extend(still.flatten().map(|still| (share, still)));
                 }
                 return false;
             }
             // The link gives the plane the refusals of a watch.
             ServerMsg::ShareRefused(ShareRefusal::TooManyShares) => {
+                // `reconcile` stops the plane, which would go on to take
+                // pictures of the source.
                 self.mine.take_if(|(k, _)| *k == key);
-                sent.share = None;
                 room.shares.problem(ShareProblem::TooManyShares, now);
                 return false;
             }
@@ -745,8 +747,11 @@ impl Lanes {
         self.stills.clear();
     }
 
-    /// The link ended: its lanes and the sound of the watch went with it.
+    /// The link ended: its lanes and the sound of the watch went with it,
+    /// and no one tells of a share that ends or shows something else, so
+    /// the stills go too. The server sends them again.
     pub(super) fn drop_lanes(&mut self, fx: &mut Fx) {
+        self.stills.clear();
         self.watching = None;
         self.playback = Playback::Live;
         self.reach = 0;

@@ -439,7 +439,7 @@ fn unwatched(state: State, user: UserId, tile: View) -> impl IntoElement {
             .left(px(l.tile_inset))
             .right(px(l.tile_inset))
             .top(px(l.tile_inset))
-            .bottom(px(2.0 * l.tile_inset + l.watch_button))
+            .bottom(px(l.tile_inset + l.watch_button + l.tile_inset))
             .items_center()
             .justify_center()
             .gap(px(l.card_gap))
