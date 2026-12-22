@@ -9,7 +9,7 @@ use howl_ui::core::{MAX_REACH, Playback, Transport};
 use howl_ui::share::scrub;
 use howl_ui::strings;
 use howl_ui::task::owned;
-use howl_ui::theme::{PHONE, colors};
+use howl_ui::theme::{PHONE, colors, half};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityActionDef, AccessibilityValue, PointerEvents};
 
@@ -213,7 +213,7 @@ pub fn line(
     let rail = move || {
         view()
             .absolute()
-            .top(px((l.seek_thumb - l.seek_track) / 2.0))
+            .top(px(half(l.seek_thumb - l.seek_track)))
             .h(px(l.seek_track))
             .rounded_full()
     };
@@ -299,7 +299,7 @@ pub fn line(
                         .top(px(0.0))
                         .w(px(l.seek_thumb))
                         .h(px(l.seek_thumb))
-                        .ml(px(-l.seek_thumb / 2.0))
+                        .ml(px(-half(l.seek_thumb)))
                         .style_with(move |s| s.left(relative(seek.at() as f32)))
                         .rounded_full()
                         .bg(ink)
