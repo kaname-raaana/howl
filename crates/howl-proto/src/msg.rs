@@ -78,36 +78,35 @@ pub const PAGE_WINDOW: Duration = Duration::from_secs(2);
 /// A server reads at most `RATE_BURST` messages from one link in any
 /// `RATE_WINDOW` and leaves the rest waiting, so that no client can make it
 /// flood the others with broadcasts.
-pub const RATE_BURST: usize = 10;
+pub const RATE_BURST: usize = 20;
 pub const RATE_WINDOW: Duration = Duration::from_secs(1);
-/// A server also passes on at most `MOVE_BURST` moves of one link in any
-/// `MOVE_WINDOW`, as each move costs a `History` of up to about 64 KB. A move
-/// to the user's own channel does not count. A move beyond that waits, and so
-/// does a later request that acts in the user's channel: a `Say` that names
-/// none, a `Share`, a `Watch`, or a `SetState` back into voice. A newer move
-/// replaces the one that waits, unless such a request waits behind it. Every
-/// other request goes at once.
-pub const MOVE_BURST: usize = 4;
-pub const MOVE_WINDOW: Duration = Duration::from_secs(10);
-/// A server also passes on at most `RENAME_BURST` renames of one link in any
-/// `RENAME_WINDOW`, as each one goes to every user online. A rename beyond
-/// that waits, and holds back only later renames and avatars. A rename to the
-/// user's own name does not count.
-pub const RENAME_BURST: usize = 2;
-pub const RENAME_WINDOW: Duration = Duration::from_secs(10);
-/// A server also passes on at most `STATUS_BURST` availability changes of
-/// one link in any `STATUS_WINDOW`, as each one goes to every user online.
-/// One beyond that waits, and only the newest one, and holds back no other
-/// request.
-pub const STATUS_BURST: usize = 2;
-pub const STATUS_WINDOW: Duration = Duration::from_secs(10);
-/// A server passes on at most `MANAGE_BURST` requests about the server
-/// itself (`Members`, `Invite`, and the admin requests) per connection in
-/// any `MANAGE_WINDOW`: each one costs a write, a broadcast, or a member
-/// list of up to about 45 KB. Requests beyond `MANAGE_BURST` wait for the
-/// window to pass, and hold back only later ones about the server.
-pub const MANAGE_BURST: usize = 8;
-pub const MANAGE_WINDOW: Duration = Duration::from_secs(10);
+/// A server also takes one link's moves from a budget that holds
+/// `MOVE_BURST` and refills one in each `MOVE_REFILL`, as each move costs a
+/// `History` of up to about 64 KB. A move to the user's own channel does not
+/// count. A move beyond that waits until the budget has refilled one, and so
+/// does a later request that moves the user, as an admin's `MoveUser` of
+/// themselves, or acts in the user's channel: a `Say` that names none, a
+/// `Share`, a `Watch`, or a `SetState` back into voice. A newer move replaces
+/// the one that waits, unless such a request waits behind it. No other
+/// request waits for a move. The budgets below refill the same way.
+pub const MOVE_BURST: usize = 20;
+pub const MOVE_REFILL: Duration = Duration::from_millis(500);
+/// The budget of one link's renames and avatars, as each one goes to every
+/// user online. One beyond it waits, and holds back only later renames and
+/// avatars. A rename to the user's own name does not count.
+pub const RENAME_BURST: usize = 10;
+pub const RENAME_REFILL: Duration = Duration::from_secs(1);
+/// The budget of one link's availability changes, as each one goes to every
+/// user online. One beyond it waits, and only the newest one, and holds back
+/// no other request.
+pub const STATUS_BURST: usize = 10;
+pub const STATUS_REFILL: Duration = Duration::from_secs(1);
+/// The budget of one link's requests about the server itself (`Members`,
+/// `Invite`, and the admin requests): each one costs a write, a broadcast,
+/// or a member list of up to about 45 KB. One beyond it waits, and holds
+/// back only later ones about the server.
+pub const MANAGE_BURST: usize = 40;
+pub const MANAGE_REFILL: Duration = Duration::from_millis(250);
 /// The members a server keeps. A new identity beyond it is refused with
 /// `Full`. The whole list fits in one `Members`; a test checks it does.
 pub const MAX_MEMBERS: usize = 256;
@@ -120,14 +119,14 @@ pub const MAX_ADMIN_INVITES: usize = 64;
 pub const MAX_INVITES: usize = MAX_MEMBERS + MAX_ADMIN_INVITES;
 /// The days an invite stays open.
 pub const INVITE_DAYS: RangeInclusive<u8> = 1..=30;
-/// A server also passes on at most `WATCH_BURST` watches of one link in any
-/// `WATCH_WINDOW`, as each one can make a sharer restart its capture and
-/// encoder. A watch beyond that waits, and holds back only later watches and
-/// unwatches. A watch of the share the link last asked to watch, with no unwatch
-/// between them, does not count. Unwatches never count, so stopping or an
-/// unreachable watch's cleanup does not spend the user's budget.
-pub const WATCH_BURST: usize = 4;
-pub const WATCH_WINDOW: Duration = Duration::from_secs(10);
+/// The budget of one link's watches, which refills as the moves' does, as
+/// each one can make a sharer restart its capture and encoder. A watch
+/// beyond it waits, and holds back only later watches and unwatches. A watch
+/// of the share the link last asked to watch, with no unwatch between them,
+/// does not count. Unwatches never count, so stopping or an unreachable
+/// watch's cleanup does not spend the user's budget.
+pub const WATCH_BURST: usize = 15;
+pub const WATCH_REFILL: Duration = Duration::from_secs(1);
 /// Each viewer costs the sharer its own copy of the stream on its uplink,
 /// so a channel has at most `MAX_SHARES` shares and each at most
 /// `MAX_WATCHERS` watchers. A user watches one share at a time.
@@ -179,7 +178,7 @@ pub const EXTENSION_LINK_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// in any `EXTENSION_LOGIN_WINDOW`, and closes a link beyond that with
 /// `TooOften`. Each link that comes or goes tells every member, and the
 /// pace of reads stays with the key, not the link.
-pub const EXTENSION_LOGINS: usize = 4;
+pub const EXTENSION_LOGINS: usize = 20;
 pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
 /// A server remembers the `say_id` of each extension's last `KEPT_SAYS`
 /// messages while it runs, apart from the chat. A `Say` sent again with
@@ -188,15 +187,15 @@ pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
 pub const KEPT_SAYS: usize = 256;
 
 // A link with as many requests waiting as a server holds is read no more
-// until one goes, so the client can hear no Pong for a window and a ping
-// interval, and must not time out.
+// until one goes, so the client can hear no Pong for a refill, or the pages'
+// window, and a ping interval, and must not time out.
 const _: () = {
-    let idle = IDLE_TIMEOUT.as_secs();
-    assert!(MOVE_WINDOW.as_secs() + PING_INTERVAL.as_secs() < idle);
-    assert!(RENAME_WINDOW.as_secs() + PING_INTERVAL.as_secs() < idle);
-    assert!(PAGE_WINDOW.as_secs() + PING_INTERVAL.as_secs() < idle);
-    assert!(MANAGE_WINDOW.as_secs() + PING_INTERVAL.as_secs() < idle);
-    assert!(WATCH_WINDOW.as_secs() + PING_INTERVAL.as_secs() < idle);
+    let left = IDLE_TIMEOUT.as_millis() - PING_INTERVAL.as_millis();
+    assert!(MOVE_REFILL.as_millis() < left);
+    assert!(RENAME_REFILL.as_millis() < left);
+    assert!(PAGE_WINDOW.as_millis() < left);
+    assert!(MANAGE_REFILL.as_millis() < left);
+    assert!(WATCH_REFILL.as_millis() < left);
 };
 
 /// A user is their static Noise public key.

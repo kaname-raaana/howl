@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use howl_proto::{
     CloseReason, EXTENSIONS_REV, ExtAct, ExtEvent, IDLE_TIMEOUT, Invite, Keypair, Link, LinkError,
-    MOVE_BURST, MOVE_WINDOW, Open, PING_INTERVAL, PublicKey, RATE_BURST, RATE_WINDOW, SayId,
-    Scopes, ServerInfo, ServerKey, Token, User, UserId, Wants, fingerprint, hex,
+    Open, PING_INTERVAL, PublicKey, SayId, Scopes, ServerInfo, ServerKey, Token, User, UserId,
+    Wants, fingerprint, hex,
 };
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -40,10 +40,13 @@ const DISABLED_RETRY: Duration = Duration::from_secs(60);
 const RESTART_MIN: Duration = Duration::from_secs(1);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 /// One action per this, and one move per `MOVE_SPACING`, never more than
-/// the server reads in any of its windows: so the server holds none, and
-/// the socket never fills while the runner has events to read.
-const ACT_SPACING: Duration = RATE_WINDOW.checked_div(RATE_BURST as u32).unwrap();
-const MOVE_SPACING: Duration = MOVE_WINDOW.checked_div(MOVE_BURST as u32).unwrap();
+/// any server takes: so the server holds none that comes as it was sent,
+/// and the socket does not fill while the runner has events to read. Servers up to 0.1.7 take the
+/// least: they read 10 actions in any second and pass on 4 moves in any
+/// 10 s. On any server a move that waits holds back all the bot sends
+/// after it.
+const ACT_SPACING: Duration = Duration::from_millis(100);
+const MOVE_SPACING: Duration = Duration::from_millis(2_500);
 /// A `say` the server could not queue, its database behind, goes again
 /// after this.
 const BUSY_RETRY: Duration = Duration::from_secs(1);
@@ -833,8 +836,12 @@ mod tests {
 
     #[test]
     fn the_pace_stays_within_the_servers() {
+        use howl_proto::{MOVE_REFILL, RATE_BURST, RATE_WINDOW};
         assert!(ACT_SPACING * RATE_BURST as u32 >= RATE_WINDOW);
-        assert!(MOVE_SPACING * MOVE_BURST as u32 >= MOVE_WINDOW);
+        assert!(MOVE_SPACING >= MOVE_REFILL);
+        // Servers up to 0.1.7.
+        assert!(ACT_SPACING * 10 >= Duration::from_secs(1));
+        assert!(MOVE_SPACING * 4 >= Duration::from_secs(10));
         assert_eq!(backoff(1), Duration::from_millis(500));
         assert_eq!(backoff(100), Duration::from_secs(30));
     }

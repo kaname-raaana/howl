@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use howl_proto::{
-    CloseReason, ExtAct, ExtEvent, Hash, IDLE_TIMEOUT, Link, LinkError, MOVE_BURST, MOVE_WINDOW,
+    CloseReason, ExtAct, ExtEvent, Hash, IDLE_TIMEOUT, Link, LinkError, MOVE_BURST, MOVE_REFILL,
     RATE_BURST, RATE_WINDOW, Token, UserId, Wants, bound_commands, valid_mentions, valid_name,
     valid_say,
 };
@@ -16,31 +16,31 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::hub::{Act, Ending, ExtLogin, OUTBOX, Outbox, ToHub};
-use crate::pace::Window;
+use crate::pace::{Bucket, Window};
 use crate::{HandshakePermit, WRITE_TIMEOUT};
 
-/// The read and move windows of each extension, by its key. They outlast
+/// The read and move budgets of each extension, by its key. They outlast
 /// its links, so a link that follows or replaces another starts with what
-/// the last one left: linking again buys no reads. Only a key the hub let
-/// in gets windows, so they number at most the extensions registered
-/// while the server runs.
+/// the last one left: linking again buys no more than the one read that
+/// waits for the login. Only a key the hub let in gets budgets, so they
+/// number at most the extensions registered while the server runs.
 #[derive(Clone, Default)]
 pub struct Paces(Arc<Mutex<HashMap<UserId, Pace>>>);
 
 struct Pace {
     reads: Window,
     /// Each move goes to everyone online, as a member's does.
-    moves: Window,
+    moves: Bucket,
 }
 
 impl Paces {
-    /// Runs `f` on the windows of `id` and the time now, which is no
+    /// Runs `f` on the budgets of `id` and the time now, which is no
     /// earlier than any spend of another link of `id` before.
     fn with<T>(&self, id: UserId, f: impl FnOnce(&mut Pace, Instant) -> T) -> T {
         let mut all = self.0.lock().unwrap();
         let pace = all.entry(id).or_insert_with(|| Pace {
             reads: Window::new(RATE_BURST, RATE_WINDOW),
-            moves: Window::new(MOVE_BURST, MOVE_WINDOW),
+            moves: Bucket::new(MOVE_REFILL * MOVE_BURST as u32),
         });
         f(pace, Instant::now())
     }
@@ -114,9 +114,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             let moves = matches!(act, ExtAct::Move { .. });
             let wait = || {
                 paces.with(id, |p, now| {
-                    let wait = p.moves.wait(1, now);
+                    let wait = p.moves.wait(MOVE_REFILL, now);
                     if wait.is_none() {
-                        p.moves.spend(1, now);
+                        p.moves.take(MOVE_REFILL, now);
                     }
                     wait
                 })
@@ -193,6 +193,7 @@ mod tests {
 
     use howl_proto::{ChannelId, Keypair, Scopes};
     use tokio::io::DuplexStream;
+    use tokio::time::sleep;
 
     use super::*;
 
@@ -245,25 +246,30 @@ mod tests {
     }
 
     /// A key's reads and moves outlast its link: the next link of the key
-    /// waits for the window the last one spent.
+    /// waits for what the last one spent. A burst of moves spends a
+    /// second's reads too, and two moves are back by the time it reads on.
     #[tokio::test(start_paused = true)]
     async fn a_new_link_of_a_key_starts_with_what_the_last_one_spent() {
         let moving = ExtAct::Move {
             re: 1,
             channel: ChannelId(1),
         };
-        for (n, act, window) in [
-            (RATE_BURST, ExtAct::Ping, RATE_WINDOW),
-            (MOVE_BURST, moving, MOVE_WINDOW),
+        for (batches, act, wait) in [
+            (&[20][..], ExtAct::Ping, Duration::from_secs(1)),
+            (&[20, 2], moving, Duration::from_millis(500)),
         ] {
             let (me, paces) = (Keypair::generate(), Paces::default());
             let (mut first, mut hub, _out) = let_in(&me, &paces).await;
-            let start = Instant::now();
-            sent(&mut first, &mut hub, n, act.clone()).await;
-            assert_eq!(start.elapsed(), Duration::ZERO);
+            for &n in batches {
+                sleep(RATE_WINDOW).await;
+                let start = Instant::now();
+                sent(&mut first, &mut hub, n, act.clone()).await;
+                assert_eq!(start.elapsed(), Duration::ZERO);
+            }
             let (mut second, mut hub, _out) = let_in(&me, &paces).await;
+            let start = Instant::now();
             sent(&mut second, &mut hub, 1, act).await;
-            assert_eq!(start.elapsed(), window);
+            assert_eq!(start.elapsed(), wait);
         }
     }
 }

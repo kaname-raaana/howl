@@ -86,9 +86,7 @@ fn picture(user: &User, key: ServerKey, i: usize) -> Option<MessageImage> {
 }
 
 /// Ann, who chose a global avatar and maybe one for the server, and Bob,
-/// both online, with Bob seeing Ann's first avatar. A server passes on
-/// only `RENAME_BURST` avatar changes in `RENAME_WINDOW`, and the login's
-/// upload is one, so each test makes one change more.
+/// both online, with Bob seeing Ann's first avatar.
 fn avatars(own: bool) -> (TestServer, [User; 2], [tempfile::TempDir; 2]) {
     let server = TestServer::start(&["Lobby"]);
     let key = server.key();

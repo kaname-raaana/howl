@@ -919,7 +919,6 @@ fn the_capture_runs_on_for_2_s_after_the_last_watcher_leaves() {
         server: t.key,
         share,
     };
-    // The server lets a link watch or unwatch 4 times per 10 s.
     t.bob.act(watch(None));
     std::thread::sleep(Duration::from_millis(1000));
     t.bob.act(watch(share));

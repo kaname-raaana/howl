@@ -191,8 +191,8 @@ pub fn members_only_server() -> (SocketAddr, ServerKey, Token) {
 
 /// `members_only_server`, with `invites` member invites the
 /// server made itself, so no admin request of the app's goes to them: a
-/// link passes on only `MANAGE_BURST` such requests in any
-/// `MANAGE_WINDOW`.
+/// link passes on only `MANAGE_BURST` such requests at once, and then one
+/// in each `MANAGE_REFILL`.
 pub fn members_only_server_with(invites: usize) -> (SocketAddr, ServerKey, Token, Vec<Token>) {
     members_only_server_granting(invites, None)
 }
@@ -350,7 +350,7 @@ fn serve(
     });
     let (bound, admin) = rx.recv().unwrap();
     if let (Some(admin), Some(name)) = (admin, name) {
-        // Stay below RATE_BURST (10), the name, Ping and SetState included,
+        // Stay below RATE_BURST, the name, Ping and SetState included,
         // so EOF is read immediately on disconnect.
         set_up(bound, ServerKey(*kept.public()), admin, name, 6);
     }

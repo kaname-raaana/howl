@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use howl_proto::{
     Availability, BanTarget, Candidate, ChannelId, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT,
-    INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_WINDOW, MAX_CANDIDATES,
-    MIN_PEER_REV, MOVE_BURST, MOVE_WINDOW, Open, OutOfWindow, PAGE_BURST, PAGE_WINDOW,
-    PRESENCE_REV, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_WINDOW, Reach, STATUS_BURST,
-    STATUS_WINDOW, ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_WINDOW, benchmarking_v4,
+    INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_REFILL, MAX_CANDIDATES,
+    MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST, PAGE_WINDOW,
+    PRESENCE_REV, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_REFILL, Reach, STATUS_BURST,
+    STATUS_REFILL, ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4,
     global_v6, private_ip, valid_mentions, valid_name, valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -22,7 +22,7 @@ use crate::WRITE_TIMEOUT;
 use crate::blobs::{self, Shared};
 use crate::extension;
 use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
-use crate::pace::Window;
+use crate::pace::{Bucket, Window};
 use crate::store::{Lines, PageRead};
 
 /// The requests of one link that wait, at most: it reads no more until one
@@ -296,6 +296,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     let old = waiting.remove(old).unwrap();
                     // A client counts the answers to its moves.
                     if matches!(old, Request::Hub(Act::Msg(ClientMsg::Move(_)))) {
+                        budgets.unanswered += 1;
                         let act = Act::Stay;
                         if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
                             break Ending::Lost;
@@ -465,11 +466,11 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &Serve
 /// everyone, as a name does, so the two share a budget; an availability has
 /// its own, as the device's idleness changes it too.
 struct Budgets {
-    moves: Window,
-    renames: Window,
-    statuses: Window,
-    manage: Window,
-    watches: Window,
+    moves: Bucket,
+    renames: Bucket,
+    statuses: Bucket,
+    manage: Bucket,
+    watches: Bucket,
     pages: Window,
     me: UserId,
     /// Whether the session is out of voice, as the hub has it: only this
@@ -480,6 +481,9 @@ struct Budgets {
     /// them, and the channel follows the hub's word too, as an admin may
     /// move the user.
     channel: Option<ChannelId>,
+    /// The moves the hub has and has not answered: until it has, its word
+    /// on the channel is older than the last of them.
+    unanswered: usize,
     name: String,
     avatar: Option<Hash>,
     availability: (Availability, Option<String>),
@@ -494,15 +498,16 @@ impl Budgets {
     /// For a session the hub starts as `Open` asked, `Online` with no note.
     fn new(me: UserId, name: String, avatar: Option<Hash>, off: bool) -> Self {
         Self {
-            moves: Window::new(MOVE_BURST, MOVE_WINDOW),
-            renames: Window::new(RENAME_BURST, RENAME_WINDOW),
-            statuses: Window::new(STATUS_BURST, STATUS_WINDOW),
-            manage: Window::new(MANAGE_BURST, MANAGE_WINDOW),
-            watches: Window::new(WATCH_BURST, WATCH_WINDOW),
+            moves: Bucket::new(MOVE_REFILL * MOVE_BURST as u32),
+            renames: Bucket::new(RENAME_REFILL * RENAME_BURST as u32),
+            statuses: Bucket::new(STATUS_REFILL * STATUS_BURST as u32),
+            manage: Bucket::new(MANAGE_REFILL * MANAGE_BURST as u32),
+            watches: Bucket::new(WATCH_REFILL * WATCH_BURST as u32),
             pages: Window::new(PAGE_BURST, PAGE_WINDOW),
             me,
             off,
             channel: None,
+            unanswered: 0,
             name,
             avatar,
             availability: (Availability::Online, None),
@@ -603,24 +608,29 @@ impl Budgets {
         (replaces(&waiting[old]) && !behind.any(|r| self.follows(r, &waiting[old]))).then_some(old)
     }
 
-    fn of(&mut self, request: &Request) -> Option<&mut Window> {
-        let msg = match request {
-            Request::Page { .. } => return Some(&mut self.pages),
-            Request::Hub(Act::Msg(msg)) => msg,
-            _ => return None,
+    /// The bucket that `request` spends, and what it takes of it.
+    fn of(&mut self, request: &Request) -> Option<(&mut Bucket, Duration)> {
+        let Request::Hub(Act::Msg(msg)) = request else {
+            return None;
         };
         match msg {
-            ClientMsg::Move(channel) if Some(*channel) != self.channel => Some(&mut self.moves),
-            ClientMsg::Rename(name) if *name != self.name => Some(&mut self.renames),
-            ClientMsg::SetAvatar(avatar) if *avatar != self.avatar => Some(&mut self.renames),
+            ClientMsg::Move(channel) if Some(*channel) != self.channel => {
+                Some((&mut self.moves, MOVE_REFILL))
+            }
+            ClientMsg::Rename(name) if *name != self.name => {
+                Some((&mut self.renames, RENAME_REFILL))
+            }
+            ClientMsg::SetAvatar(avatar) if *avatar != self.avatar => {
+                Some((&mut self.renames, RENAME_REFILL))
+            }
             ClientMsg::SetAvailability { availability, note }
                 if (*availability, note) != (self.availability.0, &self.availability.1) =>
             {
-                Some(&mut self.statuses)
+                Some((&mut self.statuses, STATUS_REFILL))
             }
-            msg if is_manage(msg) => Some(&mut self.manage),
+            msg if is_manage(msg) => Some((&mut self.manage, MANAGE_REFILL)),
             ClientMsg::Watch { share, .. } if self.watching != Some(*share) => {
-                Some(&mut self.watches)
+                Some((&mut self.watches, WATCH_REFILL))
             }
             _ => None,
         }
@@ -628,18 +638,27 @@ impl Budgets {
 
     /// Until when `request` must wait; `None` means it may go now.
     fn wait(&mut self, request: &Request, now: Instant) -> Option<Instant> {
-        self.of(request)?.wait(1, now)
+        if let Request::Page { .. } = request {
+            return self.pages.wait(1, now);
+        }
+        let (budget, cost) = self.of(request)?;
+        budget.wait(cost, now)
     }
 
     fn spend(&mut self, request: &Request, now: Instant) {
-        if let Some(budget) = self.of(request) {
-            budget.spend(1, now);
+        if let Some((budget, cost)) = self.of(request) {
+            budget.take(cost, now);
         }
-        let Request::Hub(Act::Msg(msg)) = request else {
-            return;
+        let msg = match request {
+            Request::Page { .. } => return self.pages.spend(1, now),
+            Request::Hub(Act::Msg(msg)) => msg,
+            _ => return,
         };
         match msg {
-            ClientMsg::Move(channel) => self.channel = Some(*channel),
+            ClientMsg::Move(channel) => {
+                self.channel = Some(*channel);
+                self.unanswered += 1;
+            }
             ClientMsg::SetState(state) => self.off = state.off,
             ClientMsg::Rename(name) => self.name.clone_from(name),
             ClientMsg::SetAvatar(avatar) => self.avatar = *avatar,
@@ -655,15 +674,21 @@ impl Budgets {
     /// Follows where the hub puts this user, as it tells the link.
     fn heard(&mut self, msg: &ServerMsg) {
         let me = self.me;
-        match msg {
+        let at = match msg {
             // A split Welcome may carry the user in an `Online` after it.
             ServerMsg::Welcome { users, .. } | ServerMsg::Online(users) => {
-                if let Some(mine) = users.iter().find(|u| u.id == me) {
-                    self.channel = Some(mine.channel);
-                }
+                users.iter().find(|u| u.id == me).map(|u| u.channel)
             }
-            ServerMsg::Moved { id, channel, .. } if *id == me => self.channel = Some(*channel),
-            _ => {}
+            ServerMsg::Moved { id, channel, by } if *id == me => {
+                if by.is_none() {
+                    self.unanswered = self.unanswered.saturating_sub(1);
+                }
+                Some(*channel)
+            }
+            _ => None,
+        };
+        if at.is_some() && self.unanswered == 0 {
+            self.channel = at;
         }
     }
 }
@@ -878,12 +903,42 @@ mod tests {
         }
     }
 
-    /// The protocol's budgets, written out, as clients count on them.
-    const MOVES: usize = 4;
-    const RENAMES: usize = 2;
-    const MANAGES: usize = 8;
-    const WATCHES: usize = 4;
-    const WINDOW: Duration = Duration::from_secs(10);
+    /// Of each of the protocol's budgets, written out, as clients count on
+    /// them: how many requests a second apart, no more at once than a link
+    /// reads, leave it empty, and how long after that the next one goes.
+    const MOVES: &[usize] = &[20, 2];
+    const NEXT_MOVE: Duration = Duration::from_millis(500);
+    const WATCHES: &[usize] = &[15];
+    const NEXT_WATCH: Duration = Duration::from_secs(1);
+    const RENAMES: &[usize] = &[10];
+    const NEXT_RENAME: Duration = Duration::from_secs(1);
+    const MANAGES: &[usize] = &[20, 20, 8];
+    const NEXT_MANAGE: Duration = Duration::from_millis(250);
+    const NEXT_STATUS: Duration = Duration::from_secs(1);
+
+    /// Sends the requests `nth` gives in `batches` a second apart, the
+    /// first after a second too, and checks each goes at once. Returns how
+    /// many it sent.
+    async fn drained(
+        link: &mut Link<DuplexStream>,
+        hub: &mut mpsc::Receiver<ToHub>,
+        batches: &[usize],
+        nth: impl Fn(usize) -> ClientMsg,
+    ) -> usize {
+        let mut n = 0;
+        for &batch in batches {
+            tokio::time::sleep(RATE_WINDOW).await;
+            let sent: Vec<_> = (n..n + batch).map(&nth).collect();
+            let at = arrivals(link, hub, &sent).await;
+            assert_eq!(at, vec![Duration::ZERO; batch], "after {n}");
+            n += batch;
+        }
+        n
+    }
+
+    fn rename(n: usize) -> ClientMsg {
+        ClientMsg::Rename(format!("Ann {n}"))
+    }
 
     /// A move to the other of the two channels, from where `n` moves led.
     fn move_away(n: usize) -> ClientMsg {
@@ -950,6 +1005,33 @@ mod tests {
         })
     }
 
+    /// The answer to a move is older than the moves sent after it, so it
+    /// does not say where the user is, and no move back there goes free.
+    #[test]
+    fn an_answer_that_newer_moves_follow_leaves_the_channel() {
+        let me = UserId([2; 32]);
+        let now = Instant::now();
+        let mut budgets = Budgets::new(me, "Ann".into(), None, false);
+        let asks = |n| Request::Hub(Act::Msg(ClientMsg::Move(ChannelId(n))));
+        let moved = |n, by| ServerMsg::Moved {
+            id: me,
+            channel: ChannelId(n),
+            by,
+        };
+        budgets.spend(&asks(3), now);
+        budgets.spend(&asks(1), now);
+        budgets.heard(&moved(3, None));
+        assert_eq!(budgets.channel, Some(ChannelId(1)));
+        // An admin moves the user before the hub takes the second.
+        budgets.heard(&moved(2, Some(UserId([1; 32]))));
+        assert_eq!(budgets.channel, Some(ChannelId(1)));
+        // Channel 1 is gone, so the user stays where the admin put them.
+        budgets.heard(&moved(2, None));
+        assert_eq!(budgets.channel, Some(ChannelId(2)));
+        budgets.heard(&moved(3, Some(UserId([1; 32]))));
+        assert_eq!(budgets.channel, Some(ChannelId(3)));
+    }
+
     /// The user's channel comes from whichever part of a split Welcome
     /// holds them, so a move there is free and a move away is not.
     #[test]
@@ -984,23 +1066,56 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_move_beyond_the_budget_waits_alone() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let mut sent: Vec<_> = (0..=MOVES).map(move_away).collect();
-        sent.extend([
+        let n = drained(&mut link, &mut hub, MOVES, move_away).await;
+        let waits = move_away(n);
+        let others = [
             ClientMsg::DeleteChannel(ChannelId(2)),
             state(false, true),
             say(Some(ChannelId(2))),
             ClientMsg::Rename("Bob".into()),
             ClientMsg::Ping,
-        ]);
-        let got = passed(&mut link, &mut hub, &sent).await;
-        let waited = sent.remove(MOVES);
-        let mut want = all_at(Duration::ZERO, &sent);
-        want.push((waited, WINDOW));
-        assert_eq!(got, want);
+        ];
+        let mut sent = vec![waits.clone()];
+        sent.extend(others.clone());
+        let mut want = all_at(Duration::ZERO, &others);
+        want.push((waits, NEXT_MOVE));
+        assert_eq!(passed(&mut link, &mut hub, &sent).await, want);
+    }
+
+    /// Ten clicks a second, each on another channel: every one of the
+    /// first twenty goes at once, and after them the user is never further
+    /// behind than one refill.
+    #[tokio::test(start_paused = true)]
+    async fn a_user_who_clicks_through_channels_waits_for_one_refill_at_most() {
+        const CLICKS: usize = 40;
+        const APART: Duration = Duration::from_millis(100);
+        let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+        let start = Instant::now();
+        let mut went = Vec::new();
+        for n in 0..CLICKS {
+            let to = ClientMsg::Move(ChannelId(n as u32));
+            link.send(&to).await.unwrap();
+            let last = n + 1 == CLICKS;
+            let until = Instant::now() + if last { 2 * NEXT_MOVE } else { APART };
+            while let Ok(got) = tokio::time::timeout_at(until, hub.recv()).await {
+                let Some(ToHub::Act { act, .. }) = got else {
+                    panic!("the link ended")
+                };
+                if let Act::Msg(ClientMsg::Move(ChannelId(to))) = act {
+                    went.push((to as usize, start.elapsed() - APART * to));
+                }
+            }
+        }
+        let at_once: Vec<_> = (0..20).map(|n| (n, Duration::ZERO)).collect();
+        assert_eq!(went[..20], at_once);
+        assert!(went.iter().all(|(_, waited)| *waited <= NEXT_MOVE));
+        assert!(went.iter().any(|(_, waited)| !waited.is_zero()));
+        assert_eq!(went.last().unwrap().0, CLICKS - 1, "the last click wins");
     }
 
     /// The user shares, watches, speaks and says in the channel they asked
-    /// for, never in the one they leave.
+    /// for, never in the one they leave. A second move waits for a refill
+    /// of its own.
     #[tokio::test(start_paused = true)]
     async fn what_acts_in_the_users_channel_waits_behind_a_move() {
         let share = ClientMsg::Share {
@@ -1009,24 +1124,31 @@ mod tests {
             paused: false,
             encodes: Default::default(),
         };
-        for (first, behind) in [
-            (ClientMsg::Ping, vec![say(None), say(Some(ChannelId(1)))]),
-            (ClientMsg::Ping, vec![share, ClientMsg::StopShare]),
-            (ClientMsg::Ping, vec![watch(2), ClientMsg::Unwatch]),
-            (ClientMsg::Ping, vec![say(None), move_away(MOVES + 1)]),
+        let ping = ClientMsg::Ping;
+        for (first, behind, refills) in [
+            (
+                ping.clone(),
+                vec![say(None), say(Some(ChannelId(1)))],
+                vec![1, 1],
+            ),
+            (ping.clone(), vec![share, ClientMsg::StopShare], vec![1, 1]),
+            (ping.clone(), vec![watch(2), ClientMsg::Unwatch], vec![1, 1]),
+            (ping, vec![say(None), move_away(1)], vec![1, 2]),
             (
                 state(true, false),
                 vec![state(false, false), state(false, true), state(true, true)],
+                vec![1, 1, 1],
             ),
         ] {
             let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-            let mut sent = vec![first];
-            sent.extend((0..=MOVES).map(move_away));
+            let n = drained(&mut link, &mut hub, MOVES, move_away).await;
+            assert_eq!(n % 2, 0, "so a move to channel 2 and then 1 are moves");
+            let mut sent = vec![first, move_away(0)];
             sent.extend(behind);
             let at = arrivals(&mut link, &mut hub, &sent).await;
-            let mut want = vec![Duration::ZERO; 1 + MOVES];
-            want.resize(sent.len(), WINDOW);
-            assert_eq!(at, want, "{:?}", &sent[2 + MOVES..]);
+            let mut want = vec![Duration::ZERO, NEXT_MOVE];
+            want.extend(refills.iter().map(|n| NEXT_MOVE * *n));
+            assert_eq!(at, want, "{:?}", &sent[2..]);
         }
     }
 
@@ -1045,13 +1167,17 @@ mod tests {
             id,
             channel: ChannelId(3),
         };
-        let mut sent: Vec<_> = (0..=MOVES).map(move_away).collect();
-        sent.extend([move_user(login.id), move_away(MOVES + 1)]);
+        let n = drained(&mut link, &mut hub, MOVES, move_away).await;
         let other = move_user(UserId([1; 32]));
-        let mut want = all_at(Duration::ZERO, &sent[..MOVES]);
-        want.push((other.clone(), Duration::ZERO));
-        want.extend(all_at(WINDOW, &sent[MOVES..]));
-        sent.push(other);
+        let sent = [
+            move_away(n),
+            move_user(login.id),
+            move_away(n + 1),
+            other.clone(),
+        ];
+        let mut want = all_at(Duration::ZERO, &[other]);
+        want.extend(all_at(NEXT_MOVE, &sent[..2]));
+        want.extend(all_at(2 * NEXT_MOVE, &sent[2..3]));
         assert_eq!(passed(&mut link, &mut hub, &sent).await, want);
     }
 
@@ -1061,16 +1187,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_newer_move_replaces_one_that_waits() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let to = |n| ClientMsg::Move(ChannelId(n));
-        for msg in (0..MOVES)
-            .map(move_away)
-            .chain([to(2), to(3), to(1), to(4)])
-        {
-            link.send(&msg).await.unwrap();
+        let n = drained(&mut link, &mut hub, MOVES, move_away).await;
+        assert_eq!(move_away(n - 1), ClientMsg::Move(ChannelId(1)));
+        for to in [2, 3, 1, 4] {
+            link.send(&ClientMsg::Move(ChannelId(to))).await.unwrap();
         }
         let start = Instant::now();
         let mut got = Vec::new();
-        for _ in 0..MOVES + 4 {
+        for _ in 0..4 {
             let Some(ToHub::Act { act, .. }) = hub.recv().await else {
                 panic!("no Act")
             };
@@ -1082,16 +1206,21 @@ mod tests {
             got.push((to, start.elapsed()));
         }
         let now = Duration::ZERO;
-        let want = [None, None, Some(1), Some(4)].map(|to| (to, now));
-        assert_eq!(got[MOVES..MOVES + 3], want[..3]);
-        assert_eq!(got[MOVES + 3], (Some(4), WINDOW));
+        let want = [
+            (None, now),
+            (None, now),
+            (Some(1), now),
+            (Some(4), NEXT_MOVE),
+        ];
+        assert_eq!(got, want);
     }
 
-    /// However a client mixes its moves, no window has more than the
-    /// budget, and each move goes or is answered.
+    /// However a client mixes its moves, in any time it gets no more than
+    /// the budget holds and one for each refill, and each move goes or is
+    /// answered.
     #[tokio::test(start_paused = true)]
     async fn a_flood_of_moves_gets_no_more_than_the_budget() {
-        const SENT: usize = 60;
+        const SENT: usize = 100;
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         for n in 0..SENT {
             link.send(&ClientMsg::Move(ChannelId(n as u32)))
@@ -1113,33 +1242,43 @@ mod tests {
                 _ => panic!("the link ended"),
             }
         }
-        assert!(went.len() > MOVES);
-        assert!(went.windows(MOVES + 1).all(|w| w[MOVES] - w[0] >= WINDOW));
+        let burst = MOVES[0];
+        assert!(went.len() > burst);
+        for (i, first) in went.iter().enumerate() {
+            for (n, last) in (1..).zip(&went[i..]) {
+                let refills = (n as usize).saturating_sub(burst) as u32;
+                assert!(*last - *first >= NEXT_MOVE * refills, "{n} from {i}");
+            }
+        }
     }
 
     /// The link reads on while requests wait, up to its bound; then the
-    /// next one stays unread until one goes.
+    /// next one stays unread until one goes. The disk answers no page, so
+    /// all but the first `PAGE_BURST` wait for good.
     #[tokio::test(start_paused = true)]
     async fn a_link_holds_only_so_many_requests_that_wait() {
         for (waits, full) in [(MAX_WAITING - 1, false), (MAX_WAITING, true)] {
             let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-            for n in 0..RENAMES + waits {
-                let rename = ClientMsg::Rename(format!("Ann {n}"));
-                link.send(&rename).await.unwrap();
+            let page = ClientMsg::Page {
+                channel: ChannelId(1),
+                before: u64::MAX,
+            };
+            let pages = PAGE_BURST + waits - 1;
+            for _ in 0..pages {
+                link.send(&page).await.unwrap();
             }
-            link.send(&ClientMsg::Ping).await.unwrap();
-            let start = Instant::now();
-            loop {
-                match hub.recv().await {
-                    Some(ToHub::Act {
-                        act: Act::Msg(ClientMsg::Ping),
-                        ..
-                    }) => break,
-                    Some(_) => {}
-                    None => panic!("the link ended"),
-                }
-            }
-            assert_eq!(start.elapsed() >= WINDOW, full, "{waits} wait");
+            let reads = pages.div_ceil(RATE_BURST) as u32;
+            tokio::time::sleep(RATE_WINDOW * reads).await;
+            let n = drained(&mut link, &mut hub, RENAMES, rename).await;
+            let sent = [rename(n), ClientMsg::Ping];
+            let got = passed(&mut link, &mut hub, &sent).await;
+            let [renamed, ping] = sent.map(|msg| (msg, NEXT_RENAME));
+            let want = if full {
+                [renamed, ping]
+            } else {
+                [(ping.0, Duration::ZERO), renamed]
+            };
+            assert_eq!(got, want, "{waits} wait");
         }
     }
 
@@ -1147,22 +1286,24 @@ mod tests {
     /// `Bye`; a move that waits does not keep them online.
     #[tokio::test(start_paused = true)]
     async fn a_bye_waits_for_what_outlasts_the_session_alone() {
-        let kick = ClientMsg::Kick(UserId([1; 32]));
-        for (sent, waits) in [
-            ((0..=MOVES).map(move_away).collect(), 0),
-            (vec![kick; MANAGES + 1], 1),
+        let kick = |_| ClientMsg::Kick(UserId([1; 32]));
+        type Nth = fn(usize) -> ClientMsg;
+        for (batches, nth, waits) in [
+            (MOVES, move_away as Nth, None),
+            (MANAGES, kick as Nth, Some(NEXT_MANAGE)),
         ] {
             let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-            for msg in sent.iter().chain([&ClientMsg::Bye]) {
-                link.send(msg).await.unwrap();
+            let n = drained(&mut link, &mut hub, batches, nth).await;
+            for msg in [nth(n), ClientMsg::Bye] {
+                link.send(&msg).await.unwrap();
             }
             let start = Instant::now();
             let mut got = 0;
             while hub.recv().await.is_some() {
                 got += 1;
             }
-            assert_eq!(got, sent.len() - 1 + waits);
-            assert_eq!(start.elapsed(), WINDOW * waits as u32);
+            assert_eq!(got, usize::from(waits.is_some()));
+            assert_eq!(start.elapsed(), waits.unwrap_or_default());
         }
     }
 
@@ -1170,15 +1311,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_rename_beyond_the_budget_waits_alone() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let mut sent: Vec<_> = (0..=RENAMES)
-            .map(|n| ClientMsg::Rename(format!("Ann {n}")))
-            .collect();
-        sent.extend((0..MOVES).map(move_away));
-        let got = passed(&mut link, &mut hub, &sent).await;
-        let waited = sent.remove(RENAMES);
-        let mut want = all_at(Duration::ZERO, &sent);
-        want.push((waited, WINDOW));
-        assert_eq!(got, want);
+        // Two of the moves' budget are back by the time the renames go.
+        let moved = drained(&mut link, &mut hub, &MOVES[..1], move_away).await;
+        let n = drained(&mut link, &mut hub, RENAMES, rename).await;
+        let moves = [move_away(moved), move_away(moved + 1)];
+        let mut sent = vec![rename(n)];
+        sent.extend(moves.clone());
+        let mut want = all_at(Duration::ZERO, &moves);
+        want.push((rename(n), NEXT_RENAME));
+        assert_eq!(passed(&mut link, &mut hub, &sent).await, want);
     }
 
     /// An avatar goes to everyone, as a name does, so the two share a
@@ -1187,20 +1328,17 @@ mod tests {
     async fn avatars_spend_the_renames_budget() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         let avatar = |n: u8| ClientMsg::SetAvatar(Some(Hash([n; 32])));
-        let sent = [
-            avatar(1),
-            avatar(1),
-            ClientMsg::Rename("Bob".into()),
-            avatar(2),
-        ];
+        let mut sent = vec![avatar(1), avatar(1), ClientMsg::Rename("Bob".into())];
+        sent.extend((2..=10).map(avatar));
         let at = arrivals(&mut link, &mut hub, &sent).await;
-        let now = Duration::ZERO;
-        assert_eq!(at, [now, now, now, WINDOW]);
+        let mut want = vec![Duration::ZERO; 11];
+        want.push(NEXT_RENAME);
+        assert_eq!(at, want);
     }
 
     /// An availability has a budget of its own; one the session has
     /// already spends none, the first `Online` with no note included. Of
-    /// those that wait only the newest goes, once the window allows.
+    /// those that wait only the newest goes, once one is back.
     #[tokio::test(start_paused = true)]
     async fn of_the_availabilities_beyond_their_budget_only_the_newest_goes() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
@@ -1208,50 +1346,40 @@ mod tests {
             availability,
             note: note.map(Into::into),
         };
-        let sent = [
+        let mut sent = vec![
             set(Availability::Online, None),
             set(Availability::Away, None),
             set(Availability::Away, None),
-            set(Availability::Away, Some("lunch")),
-            set(Availability::Busy, Some("lunch")),
+        ];
+        let notes: Vec<_> = (1..10).map(|n| format!("back at {n}")).collect();
+        sent.extend((notes.iter()).map(|note| set(Availability::Away, Some(note))));
+        let at = arrivals(&mut link, &mut hub, &sent).await;
+        assert_eq!(at, vec![Duration::ZERO; sent.len()]);
+
+        let others = [
             ClientMsg::Rename("Bob".into()),
-            set(Availability::Online, None),
             ClientMsg::Move(ChannelId(2)),
         ];
-        for msg in &sent {
+        let newest = set(Availability::Online, None);
+        for msg in [
+            &set(Availability::Busy, None),
+            &others[0],
+            &newest,
+            &others[1],
+        ] {
             link.send(msg).await.unwrap();
         }
         let start = Instant::now();
         let mut got = Vec::new();
-        while got.len() < 6 {
-            let Some(ToHub::Act {
-                act: Act::Msg(msg), ..
-            }) = hub.recv().await
-            else {
-                panic!("no Act")
+        while let Ok(Some(ToHub::Act { act, .. })) = timeout(2 * NEXT_STATUS, hub.recv()).await {
+            let Act::Msg(msg) = act else {
+                panic!("not a message")
             };
             got.push((msg, start.elapsed()));
         }
-        let now = Duration::ZERO;
-        assert_eq!(
-            got,
-            [
-                (sent[0].clone(), now),
-                (sent[1].clone(), now),
-                (sent[2].clone(), now),
-                (sent[3].clone(), now),
-                (sent[5].clone(), now),
-                (sent[7].clone(), now),
-            ]
-        );
-        let Some(ToHub::Act {
-            act: Act::Msg(last),
-            ..
-        }) = hub.recv().await
-        else {
-            panic!("no Act")
-        };
-        assert_eq!((last, start.elapsed()), (sent[6].clone(), WINDOW));
+        let mut want = all_at(Duration::ZERO, &others);
+        want.push((newest, NEXT_STATUS));
+        assert_eq!(got, want);
     }
 
     /// A note holds as a name does.
@@ -1278,16 +1406,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn requests_about_the_server_beyond_their_budget_wait() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let mut sent = vec![ClientMsg::Members, ClientMsg::SetServerName("x".into())];
-        sent.extend((2..MANAGES).map(|n| ClientMsg::Invite {
-            days: 1,
-            admin: n % 2 == 0,
-        }));
-        sent.extend([ClientMsg::Members, ClientMsg::Bans]);
+        let nth = |n: usize| match n % 4 {
+            0 => ClientMsg::Members,
+            1 => ClientMsg::SetServerName("x".into()),
+            n => ClientMsg::Invite {
+                days: 1,
+                admin: n % 2 == 0,
+            },
+        };
+        drained(&mut link, &mut hub, MANAGES, nth).await;
+        let sent = [ClientMsg::Members, ClientMsg::Bans];
         let at = arrivals(&mut link, &mut hub, &sent).await;
-        let mut want = vec![Duration::ZERO; MANAGES];
-        want.extend([WINDOW, WINDOW]);
-        assert_eq!(at, want);
+        assert_eq!(at, [NEXT_MANAGE, 2 * NEXT_MANAGE]);
     }
 
     fn watch(n: u8) -> ClientMsg {
@@ -1303,21 +1433,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_watch_beyond_the_budget_waits_and_only_an_unwatch_waits_behind() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        // Two failed watches (Watch + Unwatch each), then two more watches:
-        // four watches in all, none waiting, within RATE_BURST with the moves.
-        let mut sent = vec![
-            watch(2),
-            ClientMsg::Unwatch,
-            watch(2),
-            ClientMsg::Unwatch,
-            watch(3),
-            watch(2),
-        ];
-        let behind = [watch(3), ClientMsg::Unwatch];
-        let after = [move_away(0), move_away(1)];
+        // Two of the moves' budget are back by the time the watches go.
+        let moved = drained(&mut link, &mut hub, &MOVES[..1], move_away).await;
+        let nth = |n: usize| watch(2 + n as u8 % 2);
+        let n = drained(&mut link, &mut hub, WATCHES, nth).await;
+        let behind = [nth(n), ClientMsg::Unwatch];
+        let after = [move_away(moved), move_away(moved + 1)];
+        let mut sent = vec![ClientMsg::Unwatch];
         let mut want = all_at(Duration::ZERO, &sent);
         want.extend(all_at(Duration::ZERO, &after));
-        want.extend(all_at(WINDOW, &behind));
+        want.extend(all_at(NEXT_WATCH, &behind));
         sent.extend(behind);
         sent.extend(after);
         assert_eq!(passed(&mut link, &mut hub, &sent).await, want);
@@ -1328,24 +1453,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn unwatching_then_watching_the_same_share_counts() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let mut sent = Vec::new();
-        for _ in 0..WATCHES {
-            sent.push(watch(2));
-            sent.push(ClientMsg::Unwatch);
-        }
-        let free = sent.len();
-        sent.push(watch(2));
-        let at = arrivals(&mut link, &mut hub, &sent).await;
-        let mut want = vec![Duration::ZERO; free];
-        want.push(WINDOW);
-        assert_eq!(at, want);
+        let nth = |n: usize| [watch(2), ClientMsg::Unwatch][n % 2].clone();
+        // Ten watches, and then the five left with the one that came back.
+        let n = drained(&mut link, &mut hub, &[20, 12], nth).await;
+        let at = arrivals(&mut link, &mut hub, &[nth(n)]).await;
+        assert_eq!(at, [NEXT_WATCH]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_watch_or_unwatch_that_changes_nothing_never_waits() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let mut sent = vec![ClientMsg::Unwatch; 2];
-        sent.extend(vec![watch(2); WATCHES]);
+        let nothing = vec![ClientMsg::Unwatch; 2];
+        let at = arrivals(&mut link, &mut hub, &nothing).await;
+        assert_eq!(at, [Duration::ZERO; 2]);
+        let nth = |n: usize| watch(2 + n as u8 % 2);
+        let n = drained(&mut link, &mut hub, WATCHES, nth).await;
+        let mut sent = vec![nth(n - 1); 2];
         sent.extend([ClientMsg::Unwatch, ClientMsg::Unwatch, ClientMsg::Ping]);
         let at = arrivals(&mut link, &mut hub, &sent).await;
         assert_eq!(at, vec![Duration::ZERO; sent.len()]);
@@ -1354,11 +1477,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_move_or_rename_that_changes_nothing_never_waits() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let mut sent = vec![ClientMsg::Rename("Bob".into()); RENAMES + 2];
-        sent.extend(vec![ClientMsg::Move(ChannelId(1)); MOVES + 1]);
-        sent.push(ClientMsg::Ping);
-        let at = arrivals(&mut link, &mut hub, &sent).await;
-        assert_eq!(at, vec![Duration::ZERO; sent.len()]);
+        for (batches, nth) in [
+            (MOVES, move_away as fn(usize) -> ClientMsg),
+            (RENAMES, rename),
+        ] {
+            let n = drained(&mut link, &mut hub, batches, nth).await;
+            let mut sent = vec![nth(n - 1); 3];
+            sent.push(ClientMsg::Ping);
+            let at = arrivals(&mut link, &mut hub, &sent).await;
+            assert_eq!(at, vec![Duration::ZERO; sent.len()]);
+        }
     }
 
     /// Too many claims close the link; a claim no peer can punch drops

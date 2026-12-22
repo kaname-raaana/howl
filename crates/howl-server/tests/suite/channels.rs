@@ -7,8 +7,8 @@
 use crate::common::{Session, handshake, held, start_with};
 use howl_proto::ClientMsg::{Move, SetState};
 use howl_proto::{
-    ChannelId, ClientMsg, CloseReason, Keypair, MANAGE_BURST, MANAGE_WINDOW, MAX_CHANNELS,
-    MOVE_BURST, MOVE_WINDOW, RELAY_BITRATES, ServerMsg, VoiceState,
+    ChannelId, ClientMsg, CloseReason, Keypair, MAX_CHANNELS, MOVE_BURST, MOVE_REFILL, RATE_WINDOW,
+    RELAY_BITRATES, ServerMsg, VoiceState,
 };
 use howl_server::Server;
 
@@ -247,7 +247,7 @@ async fn a_request_out_of_bounds_or_out_of_place_ends_the_link() {
         let (addr, key, admin) = start_with(&["Lobby", "Side"]).await;
         let mut ann = Session::join(addr, &key, "Ann", admin).await;
         let invite = |days| ClientMsg::Invite { days, admin: false };
-        for (i, bad) in [
+        for bad in [
             invite(0),
             invite(31),
             ClientMsg::SetServerName(" Howl".into()),
@@ -258,14 +258,7 @@ async fn a_request_out_of_bounds_or_out_of_place_ends_the_link() {
                 channel: SIDE,
                 name: String::new(),
             },
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // Ann's invites spend her budget for requests about the server.
-            if i == MANAGE_BURST {
-                tokio::time::advance(MANAGE_WINDOW).await;
-            }
+        ] {
             let bob_inv = ann.invite(false).await;
             let mut bob = Session::join(addr, &key, "Bob", bob_inv).await;
             bob.send(bad).await;
@@ -284,25 +277,29 @@ async fn every_move_is_answered_and_the_newest_wins() {
         let (addr, key, admin) = start_with(&["Lobby", "Side", "Back"]).await;
         let mut ann = Session::join(addr, &key, "Ann", admin).await;
         let back = ChannelId(3);
-        let mut asked: Vec<_> = (0..MOVE_BURST).map(|n| [SIDE, LOBBY][n % 2]).collect();
-        let mut heard = asked.clone();
-        // Two that wait and are replaced leave her in the Lobby.
-        asked.extend([SIDE, back, SIDE]);
-        heard.extend([LOBBY, LOBBY]);
-        for channel in asked {
+        for n in 0..MOVE_BURST {
+            let channel = [SIDE, LOBBY][n % 2];
             ann.send(Move(channel)).await;
-        }
-        for channel in heard {
             assert_eq!(moved(&mut ann).await, channel);
         }
-        tokio::time::advance(MOVE_WINDOW).await;
+        // They spent the second's reads too, and two moves are back by the
+        // time the server reads on.
+        tokio::time::advance(RATE_WINDOW).await;
+        // Two that wait and are replaced leave her in the Lobby.
+        for channel in [back, LOBBY, SIDE, back, SIDE] {
+            ann.send(Move(channel)).await;
+        }
+        for channel in [back, LOBBY, LOBBY, LOBBY] {
+            assert_eq!(moved(&mut ann).await, channel);
+        }
+        tokio::time::advance(MOVE_REFILL).await;
         assert_eq!(moved(&mut ann).await, SIDE);
     })
     .await;
 }
 
 /// The channel of the next answer to a move of `who`.
-async fn moved(who: &mut Session) -> ChannelId {
+pub async fn moved(who: &mut Session) -> ChannelId {
     loop {
         if let ServerMsg::Moved {
             id,

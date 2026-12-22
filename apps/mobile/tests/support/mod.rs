@@ -65,8 +65,7 @@ pub fn server(name: &str) -> (String, ServerKey) {
 }
 
 /// `server`, with `people` invites besides the link's, for a crowd larger
-/// than a test's. One admin holds at most 8 open invites, so 7 at most;
-/// with the name, 7 take the server's 10 s request window once.
+/// than a test's.
 #[allow(dead_code)]
 pub fn crowded_server(name: &str, people: usize) -> (String, ServerKey) {
     let (link, key, stop) = serve(name, people + 1);

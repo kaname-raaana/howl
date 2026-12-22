@@ -78,16 +78,18 @@ impl Bucket {
         self.full.map_or(now, |at| at.max(now)) + cost
     }
 
-    /// Takes `cost` and returns when it may go: now, or once the bucket
-    /// has refilled that far, after all it lent before.
-    pub fn take(&mut self, cost: Duration, now: Instant) -> Instant {
+    /// When `cost` fits, once the bucket has refilled that far after all
+    /// it lent before; `None` when that is `now`. It takes nothing.
+    pub fn wait(&self, cost: Duration, now: Instant) -> Option<Instant> {
         let full = self.after(cost, now);
-        self.full = Some(full);
-        if full <= now + self.burst {
-            now
-        } else {
-            full - self.burst
-        }
+        (full > now + self.burst).then(|| full - self.burst)
+    }
+
+    /// Takes `cost` and returns when it may go, as `wait` says.
+    pub fn take(&mut self, cost: Duration, now: Instant) -> Instant {
+        let at = self.wait(cost, now).unwrap_or(now);
+        self.full = Some(self.after(cost, now));
+        at
     }
 
     /// Whether the bucket is full at `now`: it has lent nothing that
@@ -99,10 +101,9 @@ impl Bucket {
     /// Takes `cost` if it fits now; false, taking nothing, when it would
     /// overdraw.
     pub fn try_take(&mut self, cost: Duration, now: Instant) -> bool {
-        let full = self.after(cost, now);
-        let fits = full <= now + self.burst;
+        let fits = self.wait(cost, now).is_none();
         if fits {
-            self.full = Some(full);
+            self.take(cost, now);
         }
         fits
     }
@@ -162,5 +163,25 @@ mod tests {
         assert!(bucket.full(later));
         assert!(bucket.try_take(secs(10), later), "refilled to the burst");
         assert_eq!(bucket.take(secs(1), later), later + secs(1));
+    }
+
+    /// Asking takes nothing, and what asks again at the time it was told
+    /// goes then, not a refill later.
+    #[test]
+    fn a_bucket_that_is_asked_says_when_and_holds_to_it() {
+        let now = Instant::now();
+        let refill = Duration::from_millis(500);
+        let mut bucket = Bucket::new(2 * refill);
+        for _ in 0..2 {
+            assert_eq!(bucket.wait(refill, now), None);
+            assert_eq!(bucket.take(refill, now), now);
+        }
+        for n in 1..=3 {
+            let told = now + n * refill;
+            let just_before = told - Duration::from_millis(1);
+            assert_eq!(bucket.wait(refill, just_before), Some(told));
+            assert_eq!(bucket.wait(refill, told), None);
+            assert_eq!(bucket.take(refill, told), told);
+        }
     }
 }

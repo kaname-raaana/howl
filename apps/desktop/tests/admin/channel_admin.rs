@@ -124,8 +124,7 @@ fn an_admin_creates_renames_reorders_and_deletes_channels() {
     assert_eq!(app.screen().input_text("id:channel-new").unwrap(), Some(""));
 
     // 删除频道 asks first: 取消 keeps the channel; from the column's
-    // menu too, where 删除频道 deletes it. The server takes 8 admin
-    // requests in 10 s, so this test sends fewer.
+    // menu too, where 删除频道 deletes it.
     app.press("role:button[删除频道] >> nth=5").unwrap();
     until(&mut app, "the question", |a| a.pending_dialog().is_some());
     let title = app.pending_dialog().unwrap().title.clone();

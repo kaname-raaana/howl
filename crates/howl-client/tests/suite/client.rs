@@ -7,6 +7,7 @@ use crate::common::{TestServer, User, WAIT};
 use howl_client::{
     Action, AdminChange, ChannelId, MicLevel, NoticeKind, Refusal, ServerKey, Status, UserId,
 };
+use howl_proto::RATE_BURST;
 
 /// Says numbered packets on `from` until `to` has heard one from a speaker
 /// it did not hear before; returns that speaker. The listener's first
@@ -451,7 +452,6 @@ fn voice_said_before_a_move_never_reaches_the_new_channel() {
         u.member(key, c).is_some_and(|m| m.channel == ChannelId(2))
     });
     let talking = |u: &User| u.settings.as_ref().and_then(|s| s.talking_to) == Some(key);
-    // The server passes on 4 moves in any 10 s.
     for round in 0..2 {
         ann.until("talking in Lobby", talking);
         for frame in 0..3 {
@@ -479,39 +479,44 @@ fn voice_said_before_a_move_never_reaches_the_new_channel() {
     );
 }
 
-/// While the server holds a move, the user is not yet where the mic
+/// While the server has a move to read, the user is not yet where the mic
 /// should go, so no voice leaves, though the link is up and unmuted.
 #[test]
 fn no_voice_leaves_while_a_move_is_on_its_way() {
     let server = TestServer::start(&["Lobby", "Side"]);
-    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut ann = User::start(d1.path(), "Ann", &[&server]);
-    let mut cat = User::start(d2.path(), "Cat", &[&server]);
-    let (key, a) = (server.key(), ann.me());
-    ann.act(Action::Connect(key));
-    cat.act(Action::Connect(key));
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut ann = User::start(dirs[0].path(), "Ann", &[&server]);
+    let mut cat = User::start(dirs[1].path(), "Cat", &[&server]);
+    let mut dan = User::start(dirs[2].path(), "Dan", &[&server]);
+    let (key, a, d) = (server.key(), ann.me(), dan.me());
+    for u in [&mut ann, &mut cat, &mut dan] {
+        u.act(Action::Connect(key));
+        u.until("online", |u| u.online(key));
+    }
     cat.until("Ann online", |u| u.member(key, a).is_some());
-    ann.until("online", |u| u.online(key));
     let join = |ann: &mut User, channel| {
         ann.act(Action::Join {
             server: key,
             channel: ChannelId(channel),
         });
     };
-    // The server passes on 4 moves in any 10 s and holds the fifth.
-    for channel in [2, 1, 2, 1] {
-        join(&mut ann, channel);
-        ann.until("the move", |u| {
-            u.member(key, a)
-                .is_some_and(|m| m.channel == ChannelId(channel))
-        });
-    }
-    speaker_heard(&ann, &cat, "before");
-    join(&mut ann, 2);
-    ann.until("the mic waits", |u| {
-        u.settings.as_ref().is_some_and(|s| s.talking_to.is_none())
+    // Whichever channel the moves the server took have led to, someone
+    // there listens.
+    join(&mut dan, 2);
+    ann.until("Dan in Side", |u| {
+        u.member(key, d).is_some_and(|m| m.channel == ChannelId(2))
     });
+    speaker_heard(&ann, &cat, "before");
+    // The server reads the last of them four seconds after the first, and
+    // until then the user is on the way.
+    for n in 0..=4 * RATE_BURST {
+        join(&mut ann, [2, 1][n % 2]);
+    }
+    let waits = |u: &User| u.settings.as_ref().is_some_and(|s| s.talking_to.is_none());
+    ann.until("the mic waits", waits);
     hears_nothing(&ann, &cat, "held");
+    hears_nothing(&ann, &dan, "held");
+    ann.stays("waiting", Duration::ZERO, waits);
 }
 
 /// A server keeps its channels through a restart, whatever channels its
