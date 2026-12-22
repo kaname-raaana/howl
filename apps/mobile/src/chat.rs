@@ -193,8 +193,14 @@ fn timeline(state: State) -> impl IntoElement {
         .element_ref(&list)
         .on_layout(move |b: &Bounds<Points>| {
             let mut seen = viewed.get();
+            let shorter = b.size.height.0 < seen.view;
             seen.view = b.size.height.0;
             viewed.set(seen);
+            // The keyboard took from the list, whose offset stays: a user
+            // who reads at the end still sees the end.
+            if shorter && follow.with_untracked(|f| f.at_end()) {
+                list.scroll_to_end(false);
+            }
         })
         .on_scroll(move |e: &ScrollEvent| {
             let mut f = follow.get_untracked();

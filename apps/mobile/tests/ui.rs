@@ -1956,8 +1956,8 @@ fn older_line(app: &Headless) -> Option<String> {
     Some(line.name)
 }
 
-/// A chat with more than a page before this user came: scrolled up near
-/// its top, it asks for the page before, the message in view stays in
+/// A chat with more than a page before this user came: it opens at its end
+/// and stays there as the keyboard comes and goes. Scrolled up near its top, it asks for the page before, the message in view stays in
 /// place as the page lands, and the line at the top says the chat starts
 /// there.
 fn older_messages(app: &mut Headless, os: Os, dirs: &std::path::Path) {
@@ -1981,6 +1981,16 @@ fn older_messages(app: &mut Headless, os: Os, dirs: &std::path::Path) {
         app.scroll("id:messages", px(10.0)).is_err(),
         "{os:?}: the chat opens at its end"
     );
+    // The keyboard takes from the list, which still shows its end.
+    for high in [336.0, 0.0] {
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(high))
+            .unwrap();
+        app.settle();
+        assert!(
+            app.scroll("id:messages", px(10.0)).is_err(),
+            "{os:?}: at its end with a keyboard {high} high"
+        );
+    }
     let text = |i| format!("text:{}", said(i));
     assert!(app.screen().count(&text(15)).unwrap() == 0, "{os:?}");
     // Up a step at a time, until the chat asks: the page lands without a
