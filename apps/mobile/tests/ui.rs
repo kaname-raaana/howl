@@ -1768,7 +1768,7 @@ fn extensions(app: &mut Headless, os: Os) {
 
     app.tap(waiting);
     until(app, "the switches at what Dice asks for", |a| {
-        switch(a, "出现在频道") == Some(Checked::True)
+        switch(a, "显示在机器人列表") == Some(Checked::True)
             && switch(a, "发消息") == Some(Checked::True)
             && named(a, "批准").is_some()
             && named(a, "移除扩展").is_some()
@@ -1883,7 +1883,7 @@ fn extensions(app: &mut Headless, os: Os) {
         a.count("role:header[Echo，机器人，离线]") == 1
     });
     assert!(
-        named(app, "管理扩展").is_none() && named(app, "出现在频道").is_none(),
+        named(app, "管理扩展").is_none() && named(app, "显示在机器人列表").is_none(),
         "{os:?}: a member reads the card, with nothing to manage"
     );
     close_sheet(app, 1, echo);

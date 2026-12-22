@@ -1,9 +1,10 @@
 //! The card's first column: the shown server's name with its menu, 加入语音
 //! out of voice, and the invite key, then every channel with the people
-//! in its voice, and last 不在语音 with the people online in no voice. A
-//! press on a channel joins its voice, out of voice too; a right-click
-//! opens its menu: 查看消息, and for an admin 重命名 and 新建频道, which
-//! edit the name in place, and 删除频道.
+//! in its voice, then 不在语音 with the people online in no voice, and
+//! last 机器人 with the server's bots. A press on a channel joins its
+//! voice, out of voice too; a right-click opens its menu: 查看消息, and
+//! for an admin 重命名 and 新建频道, which edit the name in place, and
+//! 删除频道.
 //! A person in voice dragged onto another channel moves there (`drag`);
 //! the channel that would take them shows an accent outline.
 
@@ -576,7 +577,7 @@ fn group(
                         .gap(px(theme::SPACE_4))
                         .flex_row()
                         .items_center()
-                        .child(icon(mark, theme::ICON_ROW, move || card_tertiary()))
+                        .child(icon(mark, theme::ICON_ROW, card_tertiary))
                         .child(
                             text(title)
                                 .font(theme::FONT_BODY)
@@ -591,8 +592,8 @@ fn group(
     )
 }
 
-/// One person under their channel (28 high, one tree step in, on the
-/// guide line under the channel's icon): the avatar with the speaking
+/// One person or bot under their channel or group (28 high, one tree step
+/// in, on the guide line under its icon): the avatar with the speaking
 /// ring, the name, which a speaker shows strong in the accent, 你 after
 /// this user's, 机器人 after a bot's, then the 直播 tag and the mic or
 /// sound mark. A press or a right click opens their popover beside the

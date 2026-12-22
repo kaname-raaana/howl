@@ -28,7 +28,7 @@ pub struct BotCard {
     /// What to write to it, while an admin lets it hear its commands.
     pub commands: Vec<CommandRow>,
     /// What an admin lets it read and do, in the words of the admin's
-    /// switches. Appearing in channels is left out: the card shows that.
+    /// switches. Appearing in the bot list is left out: the card shows that.
     pub scopes: Vec<Word>,
     /// `strings::added_by`, once the name of the admin who last approved
     /// it is known.
@@ -276,7 +276,7 @@ mod tests {
 
     /// The card tells what the bot does, its commands with their
     /// arguments, what it may do in the admin's words without appearing
-    /// in channels, and who added it.
+    /// in the bot list, and who added it.
     #[test]
     fn the_card_tells_what_the_bot_does_and_how_to_use_it() {
         let c = card(&server(false), dice());

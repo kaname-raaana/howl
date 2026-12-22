@@ -788,7 +788,7 @@ words! {
     EXTENSION_DISABLED: "已停用", "Disabled";
     // What an extension may do, as an admin grants it.
     PERMISSIONS: "权限", "Permissions";
-    SCOPE_PRESENCE: "出现在频道", "Appear in channels";
+    SCOPE_PRESENCE: "显示在机器人列表", "Appear in the bot list";
     SCOPE_CHAT_COMMANDS: "接收发给它的命令", "Receive its commands";
     SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
     SCOPE_CHAT_READ: "读取所有消息", "Read all messages";

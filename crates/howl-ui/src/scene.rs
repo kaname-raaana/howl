@@ -109,7 +109,7 @@ pub fn spoken_member(name: &str, admin: bool, mark: Mark) -> String {
     strings::spoken(&parts)
 }
 
-/// What assistive technology reads for `m` in a channel: their name
+/// What assistive technology reads for `m` in the channel tree: their name
 /// whole, 你 on this user's, a bot's mark, then as `spoken_member`.
 pub fn spoken_person(m: &Member, you: bool, mark: Mark) -> String {
     let mut name = full_name(&m.name, m.suffix.as_deref(), you);
@@ -2429,7 +2429,7 @@ mod tests {
     }
 
     /// Someone out of voice leaves every channel's voice for a group of
-    /// their own, which the tree lists last; this user too, as they chose.
+    /// their own; this user too, as they chose.
     #[test]
     fn people_out_of_voice_list_apart_from_every_channel() {
         let r = room(

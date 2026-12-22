@@ -75,21 +75,21 @@ fn an_admin_adds_approves_and_removes_an_extension() {
     assert_eq!((link.key, link.addr.clone()), (key, addr.to_string()));
 
     // Its program registers with the link and waits for an admin: no one
-    // sees it in a channel yet.
+    // sees it in the tree yet.
     let me = Keypair::generate();
     let print = howl_client::fingerprint(me.public());
     let _first = Extension::open(addr, key, me.clone(), link.token, "Dice", ASKS);
     until(&mut app, "Dice waits for an admin", |a| {
         named(a, "Dice，机器人，v1.0 · 待批准 · 在线").is_some()
     });
-    assert!(named(&app, "Dice，机器人").is_none(), "not in a channel");
+    assert!(named(&app, "Dice，机器人").is_none(), "not in the tree");
 
     // Its page starts each switch at what it asks for; a switch waits for
     // 批准, which grants those on.
     app.press("id:extension-row").unwrap();
     app.wait_id("role:button[批准]");
     assert_eq!(buttons(&app), ["批准", "移除扩展"]);
-    for scope in ["出现在频道", "读取提到它的消息", "发消息"] {
+    for scope in ["显示在机器人列表", "读取提到它的消息", "发消息"] {
         assert_eq!(switch(&app, scope), Some((true, true)), "{scope}");
     }
     assert_eq!(switch(&app, "读取所有消息"), None, "not asked for");
@@ -120,7 +120,7 @@ fn an_admin_adds_approves_and_removes_an_extension() {
     });
     assert!(named(&app, "Dice，机器人，v1.0 · 待批准 · 在线").is_some());
     app.press("role:button[批准]").unwrap();
-    until(&mut app, "Dice approved and in a channel", |a| {
+    until(&mut app, "Dice approved and in the tree", |a| {
         named(a, "Dice，机器人，v1.0 · 已启用 · 在线").is_some()
             && named(a, "Dice，机器人").is_some()
     });
@@ -143,7 +143,7 @@ fn an_admin_adds_approves_and_removes_an_extension() {
 
     // 停用 keeps its grant and ends its link; 启用 lets it in again.
     app.press("role:button[停用]").unwrap();
-    until(&mut app, "Dice disabled and gone from the channel", |a| {
+    until(&mut app, "Dice disabled and gone from the tree", |a| {
         named(a, "Dice，机器人，v1.0 · 已停用 · 离线").is_some()
             && named(a, "Dice，机器人").is_none()
     });
@@ -217,7 +217,7 @@ fn a_member_reads_the_extensions_apart_from_the_members() {
         a.screen().count("id:bot-card").unwrap() == 1
     });
     assert!(named(&app, "Dice，机器人，离线").is_some());
-    assert_eq!(switch(&app, "出现在频道"), None);
+    assert_eq!(switch(&app, "显示在机器人列表"), None);
     assert!(named(&app, "管理扩展").is_none());
     app.press_key("escape").unwrap();
     until(&mut app, "the card closed", |a| {

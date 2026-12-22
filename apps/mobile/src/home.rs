@@ -1,7 +1,8 @@
 //! The root page: the server rail on the left, and beside it the card of
 //! the server in view. The card's bar holds the server's name, whose menu
 //! has the server's own items, and the invite key; under it the channel
-//! tree with the people in each channel's voice, then those out of voice.
+//! tree with the people in each channel's voice, then those out of
+//! voice, then the bots.
 //! A tap on a channel joins its voice and opens its room page, out of
 //! voice too; a long press offers 查看消息. A tap on a person
 //! opens their volume, a long press an admin's menu, and a tap on the
