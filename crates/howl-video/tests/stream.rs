@@ -36,7 +36,10 @@ const AV1: &[u8] = include_bytes!("av1-640.obu");
 ///   scale=out_color_matrix=$matrix:out_range=$range,format=yuv420p"
 ///   -frames:v 1 -c:v libx264 -profile:v high -bf 0 -crf 12
 ///   -color_range $range -colorspace $space -bsf:v "filter_units=remove_types=6,
-///   h264_metadata=colour_primaries=1:transfer_characteristics=13" -f h264
+///   h264_metadata=colour_primaries=$primaries:transfer_characteristics=$transfer"
+///   -f h264
+/// with 1 and 13 for the first, and 6 and 6 for the second: Android names
+/// no standard for a matrix of other primaries.
 const BARS_709: &[u8] = include_bytes!("bars-709.h264");
 const BARS_601_FULL: &[u8] = include_bytes!("bars-601-full.h264");
 const SIZE: (usize, usize) = (640, 360);
