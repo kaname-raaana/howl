@@ -53,7 +53,7 @@ pub fn page(state: State) -> impl IntoElement {
         .child(body(
             state,
             Fit {
-                above: || safe_area().top.0 + PHONE.hit,
+                above: |_| safe_area().top.0 + PHONE.hit,
                 attaches: true,
             },
         ))
@@ -64,7 +64,7 @@ pub fn page(state: State) -> impl IntoElement {
 pub struct Fit {
     /// From the top of the screen to the chat's: a list over the composer
     /// ends below it.
-    pub above: fn() -> f32,
+    pub above: fn(State) -> f32,
     /// The composer has the picture key and the file key.
     pub attaches: bool,
 }
@@ -920,8 +920,8 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
         .px(px(l.room_x))
         .child(unsent(state))
         .child(whose(state, move || picker.shows() || commands.shows()))
-        .child(mention_list(picker, fit))
-        .child(command_list(commands, fit))
+        .child(mention_list(state, picker, fit))
+        .child(command_list(state, commands, fit))
         .child(
             view()
                 .min_h(px(l.touch))
@@ -937,7 +937,7 @@ fn composer(state: State, fit: Fit) -> impl IntoElement {
 /// the field has the focus: by group, `picker::SHOWN` rows, then it
 /// scrolls.
 /// A tap picks, and the keyboard stays up.
-fn mention_list(picker: Picker, fit: Fit) -> impl IntoElement {
+fn mention_list(state: State, picker: Picker, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     when(
         move || picker.shows(),
@@ -960,7 +960,7 @@ fn mention_list(picker: Picker, fit: Fit) -> impl IntoElement {
                 scroll()
                     // A tap would only put the keyboard down.
                     .keyboard_taps(KeyboardTaps::Always)
-                    .max_h(move || px(list_height(&picker.rows(), fit)))
+                    .max_h(move || px(list_height(state, &picker.rows(), fit)))
                     .child(each(
                         move || picker.rows(),
                         |r: &mention::Row| r.id,
@@ -975,21 +975,21 @@ fn mention_list(picker: Picker, fit: Fit) -> impl IntoElement {
 /// heads among them, within the room between the chat's top and the
 /// composer: above the keyboard of a small phone, six rows would run past
 /// the top of the screen, where no scroll reaches them.
-fn list_height(rows: &[mention::Row], fit: Fit) -> f32 {
+fn list_height(state: State, rows: &[mention::Row], fit: Fit) -> f32 {
     let l = &PHONE;
     let head = l.mention_head_top + l.mention_head_line + l.mention_head_bottom;
     let rows: f32 = (rows.iter().take(picker::SHOWN))
         .map(|r| l.mention_row + if r.opens { head } else { 0.0 })
         .sum();
-    rows.min(list_room(fit))
+    rows.min(list_room(state, fit))
 }
 
 /// The most a list over the composer may take: the room between the
 /// chat's top and the composer, at least one row.
-fn list_room(fit: Fit) -> f32 {
+fn list_room(state: State, fit: Fit) -> f32 {
     let l = &PHONE;
     // The composer's row and its gaps, the list's padding.
-    let taken = (fit.above)()
+    let taken = (fit.above)(state)
         + crate::dock::page_end()
         + l.touch
         + 3.0 * l.bar_stack_gap
@@ -1064,7 +1064,7 @@ fn mention_row(picker: Picker, row: ReadSignal<mention::Row>) -> View {
 /// `/` and the name typed so far, over the composer's row as the mention
 /// list floats: `picker::SHOWN` rows, then it scrolls. A tap writes the
 /// command and records its bot, and the keyboard stays up.
-fn command_list(picker: slash::Picker, fit: Fit) -> impl IntoElement {
+fn command_list(state: State, picker: slash::Picker, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     when(
         move || picker.shows(),
@@ -1089,7 +1089,7 @@ fn command_list(picker: slash::Picker, fit: Fit) -> impl IntoElement {
                     .keyboard_taps(KeyboardTaps::Always)
                     .max_h(move || {
                         let shown = picker.rows().len().min(picker::SHOWN);
-                        px((shown as f32 * l.mention_row).min(list_room(fit)))
+                        px((shown as f32 * l.mention_row).min(list_room(state, fit)))
                     })
                     .child(each(
                         move || picker.rows(),
