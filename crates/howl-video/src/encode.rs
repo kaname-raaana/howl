@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -139,8 +139,19 @@ impl Found {
     }
 }
 
+/// kVTInvalidSessionErr: the system ended the session, as it may when the
+/// app goes to the background, and it takes no frame again.
+const ENDED: i32 = -12903;
+
 pub(crate) struct Compressor {
-    session: CFRetained<VTCompressionSession>,
+    /// Changed under the `last` lock alone.
+    session: Mutex<CFRetained<VTCompressionSession>>,
+    codec: Codec,
+    size: (u32, u32),
+    fps: u32,
+    /// The bitrate last set, for a session that takes an ended one's
+    /// place.
+    bps: AtomicU32,
     /// The last picture and its time, encoded again as a keyframe when one
     /// is asked for: a window that does not change gives no new picture.
     /// Held while a frame goes in, as the session takes one at a time.
@@ -172,7 +183,11 @@ impl Compressor {
         let output = Arc::new(Output::new(codec, out));
         let session = new_session(codec, width, height, fps, most, &output)?;
         Ok(Arc::new(Self {
-            session,
+            session: Mutex::new(session),
+            codec,
+            size: (width, height),
+            fps,
+            bps: AtomicU32::new(most),
             last: Mutex::new(None),
             output,
             most,
@@ -198,14 +213,24 @@ impl Compressor {
     /// Encodes the next frames at `bps`, at most what the picture's size
     /// and rate are given.
     pub(crate) fn bitrate(&self, bps: u32) -> Result<(), Error> {
-        let rate = num(within(bps, self.most) as i32);
-        set_each(
-            &self.session,
-            &[(
-                key!(kVTCompressionPropertyKey_AverageBitRate),
-                rate.as_ref(),
-            )],
-        )
+        let bps = within(bps, self.most);
+        let session = crate::lock(&self.session);
+        self.bps.store(bps, Ordering::Relaxed);
+        set_rate(&session, bps)
+    }
+
+    /// Puts a new session in the place of one that the system ended.
+    fn renew(&self) -> Result<(), Error> {
+        let (width, height) = self.size;
+        let new = new_session(self.codec, width, height, self.fps, self.most, &self.output)?;
+        let mut session = crate::lock(&self.session);
+        // As in `bitrate`, a rate it does not take leaves its own.
+        let _ = set_rate(&new, self.bps.load(Ordering::Relaxed));
+        let old = std::mem::replace(&mut *session, new);
+        drop(session);
+        // SAFETY: after this returns no callback of the old one runs.
+        unsafe { old.invalidate() };
+        Ok(())
     }
 
     /// Makes a keyframe of the last picture at once: a window that does
@@ -242,6 +267,22 @@ impl Compressor {
     /// Takes one frame in, under the `last` lock.
     fn compress(&self, image: &CVPixelBuffer, pts: CMTime) {
         let forced = self.output.take_key();
+        let mut status = self.submit(image, pts, forced);
+        // A new session's first frame is a keyframe, which a watcher can
+        // go on from.
+        if status == ENDED {
+            status = match self.renew() {
+                Ok(()) => self.submit(image, pts, true),
+                Err(Error::System(status)) => status,
+                Err(_) => ENDED,
+            };
+        }
+        if status != 0 {
+            self.output.lost(status, forced);
+        }
+    }
+
+    fn submit(&self, image: &CVPixelBuffer, pts: CMTime, forced: bool) -> i32 {
         let key = forced.then(|| dict(&[(key!(kVTEncodeFrameOptionKey_ForceKeyFrame), yes())]));
         // The callback learns from its frame's refcon whether it was to be
         // a keyframe.
@@ -250,10 +291,11 @@ impl Compressor {
         } else {
             null_mut()
         };
+        let session = crate::lock(&self.session).clone();
         // SAFETY: the session and image are alive, and VideoToolbox takes
         // the properties as a CFDictionary of CF values.
-        let status = unsafe {
-            self.session.encode_frame(
+        unsafe {
+            session.encode_frame(
                 image,
                 pts,
                 kCMTimeInvalid,
@@ -261,9 +303,6 @@ impl Compressor {
                 refcon,
                 null_mut(),
             )
-        };
-        if status != 0 {
-            self.output.lost(status, forced);
         }
     }
 
@@ -271,7 +310,7 @@ impl Compressor {
     #[cfg(feature = "measure")]
     pub(crate) fn pool(&self) -> Option<CFRetained<objc2_core_video::CVPixelBufferPool>> {
         // SAFETY: the session is alive.
-        unsafe { self.session.pixel_buffer_pool() }
+        unsafe { crate::lock(&self.session).pixel_buffer_pool() }
     }
 }
 
@@ -280,8 +319,9 @@ impl Drop for Compressor {
         // SAFETY: after these return no callback runs, so the output may
         // go.
         unsafe {
-            self.session.complete_frames(kCMTimeInvalid);
-            self.session.invalidate();
+            let session = crate::lock(&self.session);
+            session.complete_frames(kCMTimeInvalid);
+            session.invalidate();
         }
     }
 }
@@ -381,6 +421,12 @@ fn configure(
         0 => Ok(()),
         status => Err(Error::System(status)),
     }
+}
+
+fn set_rate(session: &VTCompressionSession, bps: u32) -> Result<(), Error> {
+    let rate = num(bps as i32);
+    let key = key!(kVTCompressionPropertyKey_AverageBitRate);
+    set_each(session, &[(key, rate.as_ref())])
 }
 
 fn set_each(
@@ -706,13 +752,31 @@ mod tests {
         }
     }
 
-    /// An invalidated session fails each frame as it goes in.
+    /// The system ends a session as the app goes to the background; the
+    /// share goes on with a keyframe of a new one.
     #[test]
-    fn an_encoder_that_fails_keeps_the_keyframe_asked_for_and_ends_the_share_if_it_goes_on() {
+    fn a_session_the_system_ended_gives_way_to_a_new_one() {
         let (c, rx) = compressor();
         let image = picture(&c);
+        for n in 0..3 {
+            c.encode(&image, at(2 * n));
+            assert!(next(&rx).keyframe, "the first of session {n}");
+            c.encode(&image, at(2 * n + 1));
+            assert!(!next(&rx).keyframe);
+            // SAFETY: the frames are out, so no callback runs after it.
+            unsafe { crate::lock(&c.session).invalidate() };
+        }
+    }
+
+    /// An invalidated session fails each frame as it goes in, and no new
+    /// one starts at a size of nothing.
+    #[test]
+    fn an_encoder_that_fails_keeps_the_keyframe_asked_for_and_ends_the_share_if_it_goes_on() {
+        let (mut c, rx) = compressor();
+        let image = picture(&c);
+        Arc::get_mut(&mut c).unwrap().size = (0, 0);
         // SAFETY: nothing encoded yet, so no callback runs after it ends.
-        unsafe { c.session.invalidate() };
+        unsafe { crate::lock(&c.session).invalidate() };
         c.encode(&image, at(0));
         c.keyframe();
         assert!(

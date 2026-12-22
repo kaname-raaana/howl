@@ -1,31 +1,75 @@
-//! A share's sound on macOS and iOS: a ScreenCaptureKit stream of its
-//! own on the share's filter, so the picture's capture stays as it is.
+//! A share's sound: on macOS a ScreenCaptureKit stream of its own on the
+//! share's filter, so the picture's capture stays as it is; on iOS from
+//! the one capture that `held` keeps.
 
 use std::ptr::NonNull;
+#[cfg(target_os = "macos")]
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send, sel};
+use objc2::runtime::AnyClass;
+#[cfg(target_os = "macos")]
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::sel;
+#[cfg(target_os = "macos")]
+use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_audio_types::{kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved};
 use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMSampleBuffer};
-use objc2_screen_capture_kit::{
-    SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType,
-};
+use objc2_screen_capture_kit::SCStreamConfiguration;
+#[cfg(target_os = "macos")]
+use objc2_screen_capture_kit::{SCStream, SCStreamOutput, SCStreamOutputType};
 
+use crate::SOUND_RATE;
+#[cfg(target_os = "macos")]
 use crate::screen::{answer, filter_of};
-use crate::{Error, SOUND_RATE, Source};
+#[cfg(target_os = "macos")]
+use crate::{Error, Source};
 
 type Out = Box<dyn FnMut(&[f32]) + Send>;
 
 /// Where the sound goes, and the samples of the last buffer, kept to
 /// reuse.
-struct Ear {
+pub(crate) struct Ear {
     out: Out,
     raw: Vec<f32>,
     pcm: Vec<f32>,
 }
 
+impl Ear {
+    pub(crate) fn new(out: impl FnMut(&[f32]) + Send + 'static) -> Self {
+        Self {
+            out: Box::new(out),
+            raw: Vec::new(),
+            pcm: Vec::new(),
+        }
+    }
+}
+
+/// Hands `sample`'s sound on.
+///
+/// # Safety
+///
+/// `sample` is an audio sample buffer.
+pub(crate) unsafe fn listen(ear: &mut Ear, sample: &CMSampleBuffer) {
+    // SAFETY: as the caller says.
+    if unsafe { stereo(sample, &mut ear.raw, &mut ear.pcm) }.is_some() {
+        (ear.out)(&ear.pcm);
+    }
+}
+
+/// Has a stream carry the sound `stereo` reads, without this app's own.
+pub(crate) fn ask(config: &SCStreamConfiguration) {
+    // SAFETY: plain settings, on a system that has them, as `hears` says.
+    unsafe {
+        config.setCapturesAudio(true);
+        config.setExcludesCurrentProcessAudio(true);
+        config.setSampleRate(SOUND_RATE as isize);
+        config.setChannelCount(2);
+    }
+}
+
+#[cfg(target_os = "macos")]
 define_class!(
     // SAFETY: NSObject has no subclassing rules, and the ivars do not
     // implement Drop.
@@ -42,11 +86,8 @@ define_class!(
             if kind != SCStreamOutputType::Audio {
                 return;
             }
-            let ear = &mut *self.ivars().lock().unwrap();
-            // SAFETY: the sample is alive for the call.
-            if unsafe { stereo(sample, &mut ear.raw, &mut ear.pcm) }.is_some() {
-                (ear.out)(&ear.pcm);
-            }
+            // SAFETY: an audio sample, alive for the call.
+            unsafe { listen(&mut self.ivars().lock().unwrap(), sample) };
         }
     }
 );
@@ -96,6 +137,7 @@ unsafe fn stereo(sample: &CMSampleBuffer, raw: &mut Vec<f32>, pcm: &mut Vec<f32>
 
 /// Captures a share's sound until dropped, which waits for the system to
 /// stop it.
+#[cfg(target_os = "macos")]
 pub struct Hearing {
     stream: Retained<SCStream>,
     /// The stream does not retain its output.
@@ -103,8 +145,10 @@ pub struct Hearing {
 }
 
 // SAFETY: a stream may be stopped from any thread.
+#[cfg(target_os = "macos")]
 unsafe impl Send for Hearing {}
 
+#[cfg(target_os = "macos")]
 impl Drop for Hearing {
     fn drop(&mut self) {
         // SAFETY: the stream is alive.
@@ -121,33 +165,23 @@ pub fn hears() -> bool {
     })
 }
 
-/// As `none::hear` says. A window's sound is all its app plays, and a
-/// phone's screen's all that its apps play.
+/// As `none::hear` says. A window's sound is all its app plays.
+#[cfg(target_os = "macos")]
 pub fn hear(source: &Source, out: impl FnMut(&[f32]) + Send + 'static) -> Result<Hearing, Error> {
     if !hears() {
         return Err(Error::Unsupported);
     }
     let filter = filter_of(source)?;
-    let ear = Ear {
-        out: Box::new(out),
-        raw: Vec::new(),
-        pcm: Vec::new(),
-    };
+    let ear = Ear::new(out);
     // SAFETY: each object is alive and used as ScreenCaptureKit says, on
     // a system that has what it calls.
     unsafe {
         let config = SCStreamConfiguration::new();
-        config.setCapturesAudio(true);
-        config.setExcludesCurrentProcessAudio(true);
-        config.setSampleRate(SOUND_RATE as isize);
-        config.setChannelCount(2);
+        ask(&config);
         // The stream makes pictures whatever it is asked: the fewest and
         // smallest it may.
         config.setWidth(2);
         config.setHeight(2);
-        // The SDK marks the frame interval unavailable on iOS, where the
-        // call raises an unrecognized selector.
-        #[cfg(target_os = "macos")]
         config.setMinimumFrameInterval(objc2_core_media::CMTime::new(1, 1));
         let tap = SoundTap::alloc().set_ivars(Mutex::new(ear));
         let tap: Retained<SoundTap> = msg_send![super(tap), init];

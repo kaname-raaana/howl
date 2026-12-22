@@ -84,6 +84,14 @@ mod pip;
 )]
 mod shape;
 // The iOS simulator's SDK has no ScreenCaptureKit to link.
+#[cfg(any(
+    all(target_os = "ios", not(target_abi = "sim")),
+    all(target_os = "macos", test)
+))]
+#[allow(unsafe_code)]
+mod held;
+#[cfg(all(target_os = "ios", not(target_abi = "sim")))]
+pub use held::{Hearing, hear, hold};
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
 #[allow(unsafe_code)]
 mod screen;
@@ -114,7 +122,9 @@ use screen::listed;
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
 pub use screen::{pick, picks_screen};
 #[cfg(all(target_vendor = "apple", not(target_abi = "sim")))]
-pub use sound::{Hearing, hear, hears};
+pub use sound::hears;
+#[cfg(target_os = "macos")]
+pub use sound::{Hearing, hear};
 
 #[cfg(any(target_os = "android", test))]
 mod framer;
@@ -214,8 +224,12 @@ pub use still::still_of;
 mod none;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 mod unwatched;
+#[cfg(not(any(target_os = "android", all(target_os = "ios", not(target_abi = "sim")))))]
+pub use none::hold;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use none::listed;
+#[cfg(not(target_os = "android"))]
+pub use none::set_share_notice;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, still_of};
 #[cfg(not(any(
@@ -226,8 +240,6 @@ pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, still_of};
 pub use none::{Hearing, hear, hears};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use none::{allow_camera, cameras};
-#[cfg(not(target_os = "android"))]
-pub use none::{hold, set_share_notice};
 #[cfg(not(any(
     all(target_vendor = "apple", not(target_abi = "sim")),
     target_os = "android"
@@ -316,7 +328,8 @@ pub enum Source {
     /// A window, by its window server number.
     Window(u32),
     /// A whole display, by the number `sources` lists it with, which stays
-    /// while it stays attached; a phone's own screen is 0.
+    /// while it stays attached; a phone's own screen, by its pick's
+    /// number.
     Screen(u32),
     Camera(Lens),
     /// Moving test pictures, each stamped with its number and time.
@@ -401,7 +414,7 @@ pub struct Still {
     pub bgra: Vec<u8>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum Error {
     #[error("this device has no hardware for it")]
     Unsupported,

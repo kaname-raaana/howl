@@ -101,7 +101,7 @@ pub fn hears() -> bool {
 
 /// Tells the device what this user shares, on any server, from the moment
 /// they ask until the share ends: `goal`. A device that holds a capture
-/// across its encoders, as Android holds the screen the user let it
+/// across its encoders, as a phone holds the screen the user let it
 /// record, holds it while `goal` names it and lets go once it does not.
 /// If the system ends that capture first, such as as the screen locks,
 /// `stopped` gets why, once, on a thread of the system's. Elsewhere a

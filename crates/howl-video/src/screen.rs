@@ -2,22 +2,19 @@
 //! picked in the system's picker or on a Mac named. The iOS simulator's
 //! SDK has no ScreenCaptureKit, so there this module is left out.
 
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, Message, define_class, msg_send};
-use objc2_core_media::CMSampleBuffer;
 use objc2_foundation::NSError;
 use objc2_screen_capture_kit::{
     SCContentFilter, SCContentSharingPicker, SCContentSharingPickerObserver, SCStream,
-    SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
 };
 
-use crate::encode::Layers;
 use crate::{Error, Pick, Source};
 
 /// How long the system has to answer a capture request.
@@ -134,7 +131,7 @@ fn display_filter(display: &objc2_screen_capture_kit::SCDisplay) -> Retained<SCC
 }
 
 /// What a failed ScreenCaptureKit call means, by SCStreamErrorCode.
-fn refused(error: Option<&NSError>) -> Error {
+pub(crate) fn refused(error: Option<&NSError>) -> Error {
     match error.map(|e| e.code()) {
         // UserDeclined
         Some(-3801) => Error::Permission,
@@ -163,110 +160,126 @@ pub(crate) fn size_of(filter: &SCContentFilter) -> (u32, u32) {
     (pixels(rect.size.width), pixels(rect.size.height))
 }
 
-struct Tap {
-    layers: Arc<Layers>,
-}
+#[cfg(target_os = "macos")]
+pub(crate) use mac::Capture;
 
-define_class!(
-    // SAFETY: NSObject has no subclassing rules, and Tap does not
-    // implement Drop.
-    #[unsafe(super(NSObject))]
-    #[name = "HowlVideoTap"]
-    #[ivars = Tap]
-    struct TapObject;
+/// A Mac's capture, which starts and ends with its encoder.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::sync::Arc;
 
-    unsafe impl NSObjectProtocol for TapObject {}
+    use super::*;
+    use objc2::DefinedClass;
+    use objc2_core_media::CMSampleBuffer;
+    use objc2_screen_capture_kit::{
+        SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType,
+    };
 
-    unsafe impl SCStreamOutput for TapObject {
-        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
-        fn output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
-            if kind != SCStreamOutputType::Screen {
-                return;
-            }
-            // SAFETY: the sample is alive for the call.
-            let (image, pts) = unsafe { (sample.image_buffer(), sample.presentation_time_stamp()) };
-            // A frame with no change carries no picture.
-            if let Some(image) = image {
-                self.ivars().layers.encode(&image, pts);
-            }
-        }
-    }
+    use crate::encode::Layers;
 
-    unsafe impl SCStreamDelegate for TapObject {
-        #[unsafe(method(stream:didStopWithError:))]
-        fn stopped(&self, _stream: &SCStream, error: &NSError) {
-            self.ivars().layers.fail(refused(Some(error)));
-        }
-    }
-);
-
-pub(crate) struct Capture {
-    stream: Retained<SCStream>,
-    /// The stream does not retain its output, so the capture does, until
-    /// after the stream stops.
-    _tap: Retained<TapObject>,
-}
-
-// SAFETY: a stream may be stopped from any thread.
-unsafe impl Send for Capture {}
-
-impl Capture {
-    /// Starts capturing what `filter` shows at `width` x `height`, at
-    /// most `fps` pictures a second on a Mac, into `layers`.
-    pub(crate) fn start(
-        filter: &SCContentFilter,
-        (width, height): (u32, u32),
-        fps: u32,
+    struct Tap {
         layers: Arc<Layers>,
-    ) -> Result<Self, Error> {
-        // SAFETY: each object is alive and used as ScreenCaptureKit says.
-        unsafe {
-            let config = SCStreamConfiguration::new();
-            config.setWidth(width as usize);
-            config.setHeight(height as usize);
-            // iOS chooses the rest itself, the frame rate too, which the
-            // layers hold to the share's, and has no cursor.
-            #[cfg(not(target_os = "macos"))]
-            let _ = fps;
-            #[cfg(target_os = "macos")]
-            {
-                use objc2_core_media::CMTime;
+    }
 
-                config.setPixelFormat(crate::buffer::NV12);
-                config.setMinimumFrameInterval(CMTime::new(1, fps as i32));
-                config.setShowsCursor(true);
-                // One more than the fewest it takes, as the encoder keeps
-                // the last picture.
-                config.setQueueDepth(4);
+    define_class!(
+        // SAFETY: NSObject has no subclassing rules, and Tap does not
+        // implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "HowlVideoTap"]
+        #[ivars = Tap]
+        struct TapObject;
+
+        unsafe impl NSObjectProtocol for TapObject {}
+
+        unsafe impl SCStreamOutput for TapObject {
+            #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+            fn output(
+                &self,
+                _stream: &SCStream,
+                sample: &CMSampleBuffer,
+                kind: SCStreamOutputType,
+            ) {
+                if kind != SCStreamOutputType::Screen {
+                    return;
+                }
+                // SAFETY: the sample is alive for the call.
+                let (image, pts) =
+                    unsafe { (sample.image_buffer(), sample.presentation_time_stamp()) };
+                // A frame with no change carries no picture.
+                if let Some(image) = image {
+                    self.ivars().layers.encode(&image, pts);
+                }
             }
-            let tap = TapObject::alloc().set_ivars(Tap { layers });
-            let tap: Retained<TapObject> = msg_send![super(tap), init];
-            let stream = SCStream::initWithFilter_configuration_delegate(
-                SCStream::alloc(),
-                filter,
-                &config,
-                Some(ProtocolObject::from_ref(&*tap)),
-            );
-            stream
-                .addStreamOutput_type_sampleHandlerQueue_error(
-                    ProtocolObject::from_ref(&*tap),
-                    SCStreamOutputType::Screen,
-                    None,
-                )
-                .map_err(|e| Error::System(e.code() as i32))?;
-            let started = answer(|done| stream.startCaptureWithCompletionHandler(Some(done)))?;
-            started.map(|()| Self { stream, _tap: tap })
+        }
+
+        unsafe impl SCStreamDelegate for TapObject {
+            #[unsafe(method(stream:didStopWithError:))]
+            fn stopped(&self, _stream: &SCStream, error: &NSError) {
+                self.ivars().layers.fail(refused(Some(error)));
+            }
+        }
+    );
+
+    pub(crate) struct Capture {
+        stream: Retained<SCStream>,
+        /// The stream does not retain its output, so the capture does, until
+        /// after the stream stops.
+        _tap: Retained<TapObject>,
+    }
+
+    // SAFETY: a stream may be stopped from any thread.
+    unsafe impl Send for Capture {}
+
+    impl Capture {
+        /// Starts capturing what `filter` shows at `width` x `height`, at
+        /// most `fps` pictures a second, into `layers`.
+        pub(crate) fn start(
+            filter: &SCContentFilter,
+            (width, height): (u32, u32),
+            fps: u32,
+            layers: Arc<Layers>,
+        ) -> Result<Self, Error> {
+            // SAFETY: each object is alive and used as ScreenCaptureKit says.
+            unsafe {
+                let config = SCStreamConfiguration::new();
+                config.setWidth(width as usize);
+                config.setHeight(height as usize);
+                config.setPixelFormat(crate::buffer::NV12);
+                config.setMinimumFrameInterval(objc2_core_media::CMTime::new(1, fps as i32));
+                config.setShowsCursor(true);
+                // One more than the fewest it takes, as the encoder keeps the
+                // last picture.
+                config.setQueueDepth(4);
+                let tap = TapObject::alloc().set_ivars(Tap { layers });
+                let tap: Retained<TapObject> = msg_send![super(tap), init];
+                let stream = SCStream::initWithFilter_configuration_delegate(
+                    SCStream::alloc(),
+                    filter,
+                    &config,
+                    Some(ProtocolObject::from_ref(&*tap)),
+                );
+                stream
+                    .addStreamOutput_type_sampleHandlerQueue_error(
+                        ProtocolObject::from_ref(&*tap),
+                        SCStreamOutputType::Screen,
+                        None,
+                    )
+                    .map_err(|e| Error::System(e.code() as i32))?;
+                let started = answer(|done| stream.startCaptureWithCompletionHandler(Some(done)))?;
+                started.map(|()| Self { stream, _tap: tap })
+            }
         }
     }
-}
 
-impl Drop for Capture {
-    fn drop(&mut self) {
-        // A late or failed stop proves nothing about the frames: one may
-        // still come, to a layers the tap keeps alive and whose output
-        // the encoder closed first.
-        // SAFETY: the stream is alive.
-        let _ = answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            // A late or failed stop proves nothing about the frames: one may
+            // still come, to a layers the tap keeps alive and whose output
+            // the encoder closed first.
+            // SAFETY: the stream is alive.
+            let _ =
+                answer(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+        }
     }
 }
 
@@ -419,10 +432,14 @@ fn remember(filter: &SCContentFilter) -> Result<Pick, Error> {
     })
 }
 
-/// A phone's picker gives its own screen.
+/// A phone's picker gives its own screen. Each pick has its number, so
+/// that `held` starts a new capture for a new pick.
 #[cfg(target_os = "ios")]
 fn picked(_: &SCContentFilter) -> Result<Source, Error> {
-    Ok(Source::Screen(0))
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static PICKS: AtomicU32 = AtomicU32::new(0);
+    Ok(Source::Screen(PICKS.fetch_add(1, Ordering::Relaxed)))
 }
 
 #[cfg(target_os = "macos")]
@@ -490,6 +507,8 @@ pub(crate) fn listed() -> Result<Vec<crate::Shareable>, Error> {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::encode::Compressor;
     use crate::size::fit;
