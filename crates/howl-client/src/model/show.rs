@@ -186,6 +186,7 @@ impl Model {
             previewing: r.shares.previewing,
             watch_layers: self.shares.layers_view(e.saved.key, r),
             playback: r.shares.playback,
+            reach: r.shares.reach,
             share_problem: r.shares.problem.map(|(p, _)| p),
         });
         Server {

@@ -75,6 +75,10 @@ pub fn use_system_title_bar() {
     let _ = SYSTEM_TITLE_BAR.set(());
 }
 
+/// The most bytes a watch keeps to go back in: about a minute of the
+/// 8 Mbit/s a 1080p60 share is given.
+pub const REWIND: usize = 64 << 20;
+
 /// The size the platform's first window opens at, in points, as the main
 /// window's.
 pub fn window_size() -> (i32, i32) {

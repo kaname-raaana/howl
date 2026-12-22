@@ -25,7 +25,7 @@ use objc2_ui_kit::{
     UIView, UIViewAutoresizing, UIViewContentMode, UIVisualEffectView,
 };
 
-use crate::{GLASS_VIEW, MENU_VIEW, SWITCH_VIEW};
+use crate::{GLASS_VIEW, MENU_VIEW, REWIND, SWITCH_VIEW};
 
 thread_local! {
     /// The one view of each screen, by `Shows`: picture in picture needs
@@ -66,7 +66,7 @@ fn components(components: &Components) {
                 move |shows, picture| shown[shows as usize].show(&picture),
                 move |shows| cleared[shows as usize].clear(),
             );
-            let _ = VIDEO.set(Arc::new(video.rewinding()));
+            let _ = VIDEO.set(Arc::new(video.rewinding(REWIND)));
             screens
         });
     });
