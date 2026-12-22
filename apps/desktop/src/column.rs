@@ -7,7 +7,7 @@
 //! A person in voice dragged onto another channel moves there (`drag`);
 //! the channel that would take them shows an accent outline.
 
-use howl_ui::core::{Channel, ChannelId, Member, Server, ServerKey};
+use howl_ui::core::{Channel, ChannelId, Member, Room, Server, ServerKey};
 use howl_ui::invite::FieldProblem;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
@@ -123,7 +123,8 @@ pub fn column(state: State) -> impl IntoElement {
                                     .px(px(theme::SPACE_4))
                             },
                         ))
-                        .child(out_of_voice(state)),
+                        .child(out_of_voice(state))
+                        .child(bots(state)),
                 ),
         )
         // The dock covers the column's foot; the guide's room sits on it.
@@ -537,19 +538,37 @@ fn channel(
         .child(each(members, |m| m.id, move |m, _| person(state, m)))
 }
 
-/// 不在语音, last in the tree while anyone online is in no voice: its
-/// heading, then each of them, as under a channel.
+/// 不在语音, after the channels while anyone online is in no voice.
 fn out_of_voice(state: State) -> impl IntoElement {
-    let people = move || {
-        (state.live.room())
-            .map(|r| scene::out_of_voice(&r))
-            .unwrap_or_default()
-    };
+    group(
+        state,
+        "not-in-voice",
+        "headphones-off",
+        strings::NOT_IN_VOICE,
+        scene::out_of_voice,
+    )
+}
+
+/// 机器人, last in the tree while a bot is online.
+fn bots(state: State) -> impl IntoElement {
+    group(state, "bots", "plug", strings::BOTS, scene::bots)
+}
+
+/// A group of the tree that is no channel, while `of` lists anyone: its
+/// heading, then each of them, as under a channel.
+fn group(
+    state: State,
+    id: &'static str,
+    mark: &'static str,
+    title: Word,
+    of: fn(&Room) -> Vec<Member>,
+) -> impl IntoElement {
+    let people = move || state.live.room().map(|r| of(&r)).unwrap_or_default();
     when(
         move || !people().is_empty(),
         move || {
             view()
-                .test_id("not-in-voice")
+                .test_id(id)
                 .child(
                     view()
                         .h(px(theme::ROW_CHANNEL))
@@ -557,11 +576,9 @@ fn out_of_voice(state: State) -> impl IntoElement {
                         .gap(px(theme::SPACE_4))
                         .flex_row()
                         .items_center()
-                        .child(icon("headphones-off", theme::ICON_ROW, move || {
-                            card_tertiary()
-                        }))
+                        .child(icon(mark, theme::ICON_ROW, move || card_tertiary()))
                         .child(
-                            text(strings::NOT_IN_VOICE)
+                            text(title)
                                 .font(theme::FONT_BODY)
                                 .text_color(card_tertiary)
                                 .role(AccessibilityRole::Header)

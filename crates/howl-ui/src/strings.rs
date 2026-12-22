@@ -130,6 +130,8 @@ words! {
     PROFILE: "个人资料…", "Profile…";
     /// The people online on the server who are in no voice.
     NOT_IN_VOICE: "不在语音", "Not in voice";
+    /// The server's bots, a group of the channel tree and of the `@` list.
+    BOTS: "机器人", "Bots";
     MEMBERS: "成员", "Members";
     // The call's state, then the channel.
     CONNECTED: "已连接", "Connected";
@@ -334,7 +336,6 @@ words! {
     MENTION: "提到", "Mention";
     MENTION_HERE: "这个频道", "This channel";
     MENTION_ONLINE: "其他在线", "Online";
-    MENTION_BOTS: "机器人", "Bots";
     /// Puts a message's text on the clipboard.
     COPY: "复制", "Copy";
     /// Under a message the server did not take, only on the desktop; a

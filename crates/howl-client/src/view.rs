@@ -1366,7 +1366,8 @@ pub struct Member {
     /// In the voice of their channel, as the server recorded it; for
     /// this user, their choice, which the server holds once it echoes.
     /// Out of voice they are online, read and write the chat, and neither
-    /// talk nor hear.
+    /// talk nor hear. A bot is never in it: no scope lets one speak, and
+    /// its wire state does not say so.
     pub in_voice: bool,
     pub availability: Availability,
     /// The line they show with it.

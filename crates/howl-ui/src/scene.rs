@@ -512,8 +512,7 @@ pub fn has_volume(server: &Server, target: UserId) -> bool {
 }
 
 /// Whether `m` may be heard: a person. No scope lets a bot speak, so a
-/// bot takes no voice card and has no volume; a card that never lights
-/// would show it as a muted person.
+/// bot has no volume.
 pub fn speaks(m: &Member) -> bool {
     !m.bot
 }
@@ -720,14 +719,6 @@ pub fn people_in(room: &Room, channel: ChannelId) -> Vec<Member> {
     people
 }
 
-/// Those of `people_in` the room page and the stage give a voice card:
-/// those who `speaks`.
-pub fn seated(room: &Room, channel: ChannelId) -> Vec<Member> {
-    let mut people = people_in(room, channel);
-    people.retain(speaks);
-    people
-}
-
 /// The channel the stage shows: this user's while in voice, the one a
 /// move of theirs goes to first; out of it, the one whose chat shows,
 /// whose voice 加入语音 joins.
@@ -740,26 +731,37 @@ pub fn stage_channel(room: &Room) -> Option<ChannelId> {
 }
 
 /// The people in the voice of the channel the stage shows, this user
-/// among them while in it, as `seated` lists them: in voice, of the
+/// among them while in it, as `people_in` lists them: in voice, of the
 /// channel the server holds them in.
 pub fn stage(room: &Room) -> Vec<Member> {
     let channel = match me(room) {
         Some(me) if me.in_voice => Some(me.channel),
         _ => viewed(room),
     };
-    channel.map_or_else(Vec::new, |c| seated(room, c))
+    channel.map_or_else(Vec::new, |c| people_in(room, c))
 }
 
 /// The people online on the server who are in no voice, this user among
 /// them while out of it, in the order every list shows people. The
-/// channel tree lists them last, under `strings::NOT_IN_VOICE`.
+/// channel tree lists them after the channels, under
+/// `strings::NOT_IN_VOICE`.
 pub fn out_of_voice(room: &Room) -> Vec<Member> {
     let mut people: Vec<_> = (room.members.iter())
-        .filter(|m| !m.in_voice)
+        .filter(|m| !m.in_voice && !m.bot)
         .cloned()
         .collect();
     in_order(&mut people);
     people
+}
+
+/// The server's bots, in the order of names. The channel tree lists them
+/// last, under `strings::BOTS`, apart from every channel: a bot answers
+/// in any channel its scopes reach, so the one it is in tells the user
+/// nothing.
+pub fn bots(room: &Room) -> Vec<Member> {
+    let mut bots: Vec<_> = room.members.iter().filter(|m| m.bot).cloned().collect();
+    in_order(&mut bots);
+    bots
 }
 
 /// This user is in the voice of the server, as they chose.
@@ -2358,11 +2360,11 @@ mod tests {
         assert_eq!(names, ["阿岚", "Bob", "老许"]);
     }
 
-    /// Bots come after the people of a channel in the tree, each group in
-    /// the order of names; the stage and the room page seat the people
-    /// alone, as no bot speaks.
+    /// The tree lists the bots of every channel in one group, in the order
+    /// of names, and in no channel nor among those out of voice; the stage
+    /// seats the people alone. An admin drags no bot to a channel.
     #[test]
-    fn bots_come_after_people_and_take_no_card() {
+    fn bots_list_apart_from_every_channel_and_take_no_card() {
         let named = |m: Member, name: &str| Member {
             name: name.into(),
             ..m
@@ -2377,14 +2379,16 @@ mod tests {
                 named(fixture::bot(6, 2), "Away"),
             ],
         );
-        let names =
-            |people: Vec<Member>| -> Vec<String> { people.into_iter().map(|m| m.name).collect() };
-        assert_eq!(
-            names(people_in(&r, ChannelId(1))),
-            ["Bob", "Zed", "阿骰", "Echo"]
-        );
-        assert_eq!(names(seated(&r, ChannelId(1))), ["Bob", "Zed"]);
+        assert_eq!(names(bots(&r)), ["阿骰", "Away", "Echo"]);
+        assert_eq!(names(people_in(&r, ChannelId(1))), ["Bob", "Zed"]);
+        assert_eq!(names(people_in(&r, ChannelId(2))), Vec::<String>::new());
+        assert_eq!(names(out_of_voice(&r)), Vec::<String>::new());
         assert_eq!(names(stage(&r)), ["Bob", "Zed"]);
+        let mut admin = r;
+        admin.members[3].admin = true;
+        let s = server(Status::Online, Some(admin));
+        assert!(can_drag(&s, UserId([2; 32])));
+        assert!(!can_drag(&s, UserId([5; 32])));
     }
 
     #[test]

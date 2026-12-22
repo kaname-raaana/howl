@@ -169,7 +169,7 @@ impl Model {
                     avatar: m.user.avatar.map(|h| self.img(e, h)),
                     in_voice: match m.speaker {
                         MIC => e.saved.voice,
-                        _ => !m.user.state.off,
+                        _ => !m.user.bot && !m.user.state.off,
                     },
                     availability: m.user.availability,
                     note: m.user.note.clone(),
