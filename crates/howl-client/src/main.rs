@@ -1016,6 +1016,7 @@ mod tests {
             availability: Default::default(),
             note: None,
             playing: None,
+            still: None,
         };
         Room {
             version: howl_client::VERSION,

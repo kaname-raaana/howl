@@ -71,6 +71,7 @@ pub fn member(n: u8, channel: u32) -> Member {
         availability: Availability::Online,
         note: None,
         playing: None,
+        still: None,
     }
 }
 

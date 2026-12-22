@@ -853,8 +853,8 @@ fn a_watcher_with_no_decoder_is_told_it_cannot_watch() {
     });
     assert_eq!(t.bob.room(key).unwrap().watching, None);
     assert!(
-        ann_video.log(|l| l.started.is_empty()),
-        "no capture for no one"
+        ann_video.log(|l| l.started.len()) <= 1,
+        "no capture but the one for a picture"
     );
 }
 

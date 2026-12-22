@@ -465,7 +465,8 @@ fn an_admins_move_becomes_the_choice_and_holds_through_a_reconnect() {
         channel: LOBBY,
         source: TEST,
     };
-    assert_eq!(t.act(share_test), [share(Some(TEST), 1)]);
+    let out = t.act(share_test);
+    assert_eq!(out, [share(Some(TEST), 1), viewers([2])]);
     let out = t.msg(A, link, moved_by(SIDE, Some(ADMIN)));
     assert_eq!(
         out,

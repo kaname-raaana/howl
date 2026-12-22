@@ -716,8 +716,8 @@ pub struct Shareable {
     pub main: bool,
 }
 
-/// One picture of a screen or a window, for the app's picker: straight
-/// RGBA, rows top to bottom with no padding.
+/// One picture of a screen or a window for the app's picker, or of a share
+/// for its card: straight RGBA, rows top to bottom with no padding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Still {
     pub width: u32,
@@ -1374,6 +1374,10 @@ pub struct Member {
     pub speaking: bool,
     /// The share they run, in any channel, as the server states it.
     pub sharing: Option<Sharing>,
+    /// What their share showed at most some minutes ago, for its card until
+    /// this user watches: only of a share in this user's channel, once the
+    /// server has one. In memory only.
+    pub still: Option<Still>,
     pub volume: Volume,
     /// May run the server.
     pub admin: bool,

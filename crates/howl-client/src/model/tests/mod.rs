@@ -570,6 +570,12 @@ fn share_as(id: u64, source: Option<ShareSource>, request: u64) -> Out {
     )
 }
 
+/// The plane hears who is in the channel of this user's share.
+fn viewers<const N: usize>(ids: [u8; N]) -> Out {
+    let ids = ids.map(|n| UserId([n; 32]));
+    Out::Plane(A, share::ToPlane::Viewers(ids.into()))
+}
+
 fn watch(sharer: Option<UserId>, request: u64) -> Out {
     Out::Plane(
         A,

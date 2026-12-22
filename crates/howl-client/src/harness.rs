@@ -591,9 +591,22 @@ pub struct FakeVideo {
     goals: Arc<Mutex<Vec<Option<ShareSource>>>>,
     mobile: bool,
     one_camera: bool,
+    still: Option<(u32, u32)>,
 }
 
 impl FakeVideo {
+    /// Gives a picture of this size for each keyframe, not one of 480 by
+    /// 270.
+    pub fn with_still(self, width: u32, height: u32) -> Self {
+        let still = Some((width, height));
+        Self { still, ..self }
+    }
+
+    /// Gives no picture, as a device whose decoder fails.
+    pub fn without_still(self) -> Self {
+        self.with_still(0, 0)
+    }
+
     pub fn phone() -> Self {
         Self {
             mobile: true,
@@ -787,6 +800,15 @@ impl Video for FakeVideo {
         let listed = self.sources.as_ref()?.as_ref().ok()?;
         listed.iter().find(|s| s.source == *source)?;
         Some(Still {
+            width,
+            height,
+            rgba: vec![128; (width * height * 4) as usize].into(),
+        })
+    }
+
+    fn still_of(&self, _: &VideoFrame, _: (u32, u32)) -> Option<Still> {
+        let (width, height) = self.still.unwrap_or((480, 270));
+        (width > 0).then(|| Still {
             width,
             height,
             rgba: vec![128; (width * height * 4) as usize].into(),

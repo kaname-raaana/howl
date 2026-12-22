@@ -187,7 +187,8 @@ fn a_camera_share_pauses_in_the_background() {
         channel: LOBBY,
         source,
     };
-    assert_eq!(t.act(to(camera.clone())), [paused(false, 1)]);
+    let out = t.act(to(camera.clone()));
+    assert_eq!(out, [paused(false, 1), viewers([2])]);
     assert_eq!(t.act(Action::Background(true)), [paused(true, 2)]);
     assert_eq!(t.act(Action::Background(true)), [], "once");
     assert_eq!(t.act(Action::Background(false)), [paused(false, 3)]);
@@ -1610,10 +1611,108 @@ fn a_share_an_admins_move_ended_never_goes_out_in_the_new_channel() {
         channel: LOBBY,
         source: TEST,
     };
-    assert_eq!(t.act(share_test), [share(Some(TEST), 1)]);
+    let out = t.act(share_test);
+    assert_eq!(out, [share(Some(TEST), 1), viewers([2])]);
     t.msg(A, link, started(ME));
     let mut out = t.msg(A, link, ended(ME));
     out.extend(t.msg(A, link, moved_by(SIDE, Some(ADMIN))));
     assert_eq!(out, [share(None, 2)], "only the plane hears it end");
     assert_eq!(t.room(A).share, None);
+}
+
+/// The plane learns who may see pictures of the share: the people in its
+/// channel, in its voice or not, as they come and go.
+#[test]
+fn a_sharers_plane_hears_who_is_in_the_channel() {
+    let mut t = T::new();
+    let bot = User {
+        bot: true,
+        ..user(4, 1)
+    };
+    let link = t.online(A, vec![user(3, 1), user(2, 1), user(5, 2), bot]);
+    let share_test = Action::Share {
+        server: A,
+        channel: LOBBY,
+        source: TEST,
+    };
+    let out = t.act(share_test.clone());
+    assert_eq!(out, [share(Some(TEST), 1), viewers([2, 3])]);
+    let left = ServerMsg::Left(UserId([3; 32]));
+    assert!(t.msg(A, link, left).contains(&viewers([2])));
+    let came = ServerMsg::Moved {
+        id: UserId([5; 32]),
+        channel: LOBBY,
+        by: None,
+    };
+    assert_eq!(t.msg(A, link, came), [viewers([2, 5])]);
+
+    // An older server takes no picture, so there is none to make.
+    let mut t = T::new();
+    t.online_at(A, vec![user(2, 1)], howl_proto::STILL_REV - 1);
+    assert_eq!(t.act(share_test), [share(Some(TEST), 1)]);
+}
+
+/// A picture of the size `side` by 2 that a server passes on of `sharer`'s
+/// share in Lobby.
+fn still(sharer: UserId, side: u32) -> ServerMsg {
+    let picture = crate::view::Still {
+        width: side,
+        height: 2,
+        rgba: vec![255; side as usize * 8].into(),
+    };
+    ServerMsg::Still {
+        share: lobby_share(sharer).id,
+        jpeg: crate::prepare::still(&picture).unwrap(),
+    }
+}
+
+/// The newest picture of a share shows on its sharer while the share runs
+/// and this user is in its channel.
+#[test]
+fn a_share_shows_its_newest_still_until_it_ends_or_this_user_leaves() {
+    let other = UserId([2; 32]);
+    let mut t = T::new();
+    let link = t.online(A, vec![user(2, 1)]);
+    let shown = |t: &mut T, id: UserId| {
+        let room = t.room(A);
+        let m = room.members.iter().find(|m| m.id == id).unwrap();
+        m.still.as_ref().map(|s| s.width)
+    };
+    t.msg(A, link, still(other, 4));
+    t.msg(A, link, started(other));
+    assert_eq!(shown(&mut t, other), None, "none before the share");
+    t.msg(A, link, still(other, 4));
+    t.msg(A, link, still(other, 6));
+    assert_eq!(shown(&mut t, other), Some(6), "the newest");
+    let no_picture = ServerMsg::Still {
+        share: lobby_share(other).id,
+        jpeg: vec![0xFF, 0xD8],
+    };
+    t.msg(A, link, no_picture);
+    assert_eq!(shown(&mut t, other), Some(6), "one that shows nothing");
+    t.msg(A, link, changed_pause(other));
+    assert_eq!(shown(&mut t, other), Some(6), "paused");
+    t.msg(A, link, lost(other));
+    t.msg(A, link, started(other));
+    assert_eq!(shown(&mut t, other), None, "the server sends it again");
+
+    t.msg(A, link, still(other, 4));
+    t.msg(A, link, moved_by(SIDE, None));
+    assert_eq!(shown(&mut t, other), None, "elsewhere");
+    t.msg(A, link, still(other, 4));
+    assert_eq!(shown(&mut t, other), None, "not of another channel");
+    t.msg(A, link, moved_by(LOBBY, None));
+    assert_eq!(shown(&mut t, other), None);
+
+    t.msg(A, link, started(ME));
+    t.msg(A, link, still(ME, 4));
+    assert_eq!(shown(&mut t, ME), None, "this user sees it already");
+}
+
+fn changed_pause(sharer: UserId) -> ServerMsg {
+    ServerMsg::ShareChanged {
+        id: lobby_share(sharer).id,
+        paused: true,
+        full: false,
+    }
 }

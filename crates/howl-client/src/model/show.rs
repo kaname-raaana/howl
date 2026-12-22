@@ -163,6 +163,7 @@ impl Model {
                         m.speaking
                     },
                     sharing: r.shares.sharing(m.user.id),
+                    still: r.shares.still(m.user.id),
                     volume: self.voices.volume(m.user.id),
                     admin: m.user.admin,
                     bot: m.user.bot,
