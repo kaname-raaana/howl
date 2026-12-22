@@ -233,7 +233,8 @@ pub fn avatar(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
 /// The JPEG of a share's still, as a server takes it. `None` for a picture
 /// of no pixels or fewer than its sides say.
 pub fn still(still: &Still) -> Option<Vec<u8>> {
-    let pixels = still.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]);
+    let (pixels, _) = still.rgba.as_chunks::<4>();
+    let pixels = pixels.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]);
     let image = RgbImage::from_raw(still.width, still.height, pixels.collect())?;
     if image.is_empty() {
         return None;
