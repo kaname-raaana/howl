@@ -7,6 +7,7 @@ use crate::common::{TestServer, User, WAIT};
 use howl_client::{
     Action, AdminChange, ChannelId, MicLevel, NoticeKind, Refusal, ServerKey, Status, UserId,
 };
+use howl_proto::RATE_BURST;
 
 /// Says numbered packets on `from` until `to` has heard one from a speaker
 /// it did not hear before; returns that speaker. The listener's first
@@ -451,7 +452,6 @@ fn voice_said_before_a_move_never_reaches_the_new_channel() {
         u.member(key, c).is_some_and(|m| m.channel == ChannelId(2))
     });
     let talking = |u: &User| u.settings.as_ref().and_then(|s| s.talking_to) == Some(key);
-    // The server passes on 4 moves in any 10 s.
     for round in 0..2 {
         ann.until("talking in Lobby", talking);
         for frame in 0..3 {
@@ -498,20 +498,16 @@ fn no_voice_leaves_while_a_move_is_on_its_way() {
             channel: ChannelId(channel),
         });
     };
-    // The server passes on 4 moves in any 10 s and holds the fifth.
-    for channel in [2, 1, 2, 1] {
-        join(&mut ann, channel);
-        ann.until("the move", |u| {
-            u.member(key, a)
-                .is_some_and(|m| m.channel == ChannelId(channel))
-        });
-    }
     speaker_heard(&ann, &cat, "before");
-    join(&mut ann, 2);
-    ann.until("the mic waits", |u| {
-        u.settings.as_ref().is_some_and(|s| s.talking_to.is_none())
-    });
+    // The server reads the last of them two seconds after the first, and
+    // until then the user is on the way.
+    for n in 0..=2 * RATE_BURST {
+        join(&mut ann, [2, 1][n % 2]);
+    }
+    let waits = |u: &User| u.settings.as_ref().is_some_and(|s| s.talking_to.is_none());
+    ann.until("the mic waits", waits);
     hears_nothing(&ann, &cat, "held");
+    ann.stays("waiting", Duration::ZERO, waits);
 }
 
 /// A server keeps its channels through a restart, whatever channels its

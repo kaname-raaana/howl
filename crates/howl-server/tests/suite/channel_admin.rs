@@ -3,8 +3,8 @@
 
 use crate::common::{Session, held, start_at, start_running, start_with, wait_for};
 use howl_proto::{
-    ChannelId, ChannelInfo, ClientMsg, Codec, Denied, Keypair, MANAGE_BURST, MANAGE_WINDOW,
-    MAX_CHANNELS, MOVE_BURST, MOVE_WINDOW, SayId, ServerMsg, ShareEnd, ShareId, ShareKind, UserId,
+    ChannelId, ChannelInfo, ClientMsg, Codec, Denied, Keypair, MANAGE_REFILL, MAX_CHANNELS,
+    MOVE_BURST, MOVE_REFILL, RATE_WINDOW, SayId, ServerMsg, ShareEnd, ShareId, ShareKind, UserId,
 };
 
 const LOBBY: ChannelId = ChannelId(1);
@@ -202,12 +202,9 @@ async fn only_an_admin_changes_channels_or_moves_others_and_within_bounds() {
             assert_eq!(ann.answer().await, ServerMsg::Denied(denied));
         }
 
-        // Each request spends Ann's budget for requests about the server.
-        tokio::time::advance(MANAGE_WINDOW).await;
         for n in 1..=MAX_CHANNELS {
-            if n % MANAGE_BURST == 0 {
-                tokio::time::advance(MANAGE_WINDOW).await;
-            }
+            // Each spends Ann's budget for requests about the server.
+            tokio::time::advance(MANAGE_REFILL).await;
             ann.send(ClientMsg::CreateChannel(format!("Room {n}")))
                 .await;
             let answer = ann.answer().await;
@@ -231,14 +228,21 @@ async fn an_admin_whose_move_waits_deletes_a_channel_at_once() {
     held(async {
         let (addr, key, admin) = start_with(&["Lobby", "Side", "Back"]).await;
         let mut ann = Session::join(addr, &key, "Ann", admin).await;
-        for n in 0..=MOVE_BURST {
+        for n in 0..MOVE_BURST {
             ann.send(ClientMsg::Move([SIDE, LOBBY][n % 2])).await;
+            ann.answer().await;
+        }
+        // They spent the second's reads too, and two moves are back by the
+        // time the server reads on.
+        tokio::time::advance(RATE_WINDOW).await;
+        for channel in [ChannelId(3), LOBBY, SIDE] {
+            ann.send(ClientMsg::Move(channel)).await;
         }
         ann.send(ClientMsg::DeleteChannel(SIDE)).await;
         let left = [(1, "Lobby"), (3, "Back")];
         assert_eq!(names(&next_channels(&mut ann).await), left);
 
-        tokio::time::advance(MOVE_WINDOW).await;
+        tokio::time::advance(MOVE_REFILL).await;
         let stays = ServerMsg::Moved {
             id: ann.id,
             channel: LOBBY,

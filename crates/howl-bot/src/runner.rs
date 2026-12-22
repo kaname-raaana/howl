@@ -836,9 +836,9 @@ mod tests {
 
     #[test]
     fn the_pace_stays_within_the_servers() {
-        use howl_proto::{MOVE_BURST, MOVE_WINDOW, RATE_BURST, RATE_WINDOW};
+        use howl_proto::{MOVE_REFILL, RATE_BURST, RATE_WINDOW};
         assert!(ACT_SPACING * RATE_BURST as u32 >= RATE_WINDOW);
-        assert!(MOVE_SPACING * MOVE_BURST as u32 >= MOVE_WINDOW);
+        assert!(MOVE_SPACING >= MOVE_REFILL);
         // Servers up to 0.1.7.
         assert!(ACT_SPACING * 10 >= Duration::from_secs(1));
         assert!(MOVE_SPACING * 4 >= Duration::from_secs(10));

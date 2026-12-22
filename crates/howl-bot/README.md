@@ -279,7 +279,7 @@ At most 64 windows wait for the webhook. Later ones are dropped and logged, so a
 3. **Flood.** The runner sends at most one action every 100 ms and one `move` every 2.5 s, within what the server reads. It drops no action: it reads the plugin's stdout only as fast as it sends, so a plugin that writes faster waits on its own stdout.
 4. **Lost link.** The runner reconnects after 0.5 s, then 1, 2, 4, 8, 15 and 30 s, and then every 30 s. A link that held 30 s resets the wait. It sends again each action that the server had not answered. Events from while the link was down are lost: the next `hello` holds the state.
    The server keeps the `say` ids of the bot's last 256 messages while it runs, so a `say` sent again posts once. A server that restarted meanwhile may post it twice.
-   The server lets one key link at most 4 times a minute and refuses more with `TooOften`. The runner then waits and tries again.
+   The server lets one key link at most 20 times a minute and refuses more with `TooOften`. The runner then waits and tries again.
 5. **Disabled.** An admin disabled the extension: the runner tries again every 60 s.
 6. **Removed or unknown key.** The runner exits with a non-zero status and says why. A removed extension registers again only with a new extension link.
    The runner also exits so when the link is used up or expired, another runner logs in with the same key, an admin bans the IP address the runner connects from, the server is too old for extensions, or the program in `run` does not exist.
