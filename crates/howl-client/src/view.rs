@@ -361,7 +361,7 @@ pub enum ShareSource {
     /// A window, by its window server number.
     Window(u32),
     /// A whole display, by the number its device lists it with; a phone's
-    /// own screen is 0.
+    /// own screen, by its pick's number.
     Screen(u32),
     Camera(Lens),
     /// Moving test pictures, each stamped with its frame number and time.

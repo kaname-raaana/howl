@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(target_os = "ios")]
 use crate::camera::Camera;
 use crate::encode::{Compressor, Layers};
-#[cfg(not(target_abi = "sim"))]
+#[cfg(target_os = "macos")]
 use crate::screen::{Capture, filter_of, size_of};
 #[cfg(feature = "measure")]
 use crate::synthetic::Ticker;
@@ -24,7 +24,7 @@ pub const MOST_FPS: u32 = 60;
 
 /// Captures a source and encodes it in its layers until dropped.
 /// Dropping it waits for the system to stop the capture, some tens of
-/// milliseconds.
+/// milliseconds; a phone's screen goes on, as `hold` keeps it.
 pub struct Encoder {
     // Stops the frames before the compressors go.
     _driver: Driver,
@@ -43,8 +43,11 @@ impl Drop for Encoder {
 enum Driver {
     #[cfg(feature = "measure")]
     Synthetic { _ticker: Ticker },
-    #[cfg(not(target_abi = "sim"))]
+    #[cfg(target_os = "macos")]
     Capture { _capture: Capture },
+    /// `held` keeps the capture, and lets go of the layers.
+    #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
+    Held,
     #[cfg(target_os = "ios")]
     Camera { _camera: Camera },
 }
@@ -74,7 +77,12 @@ impl Encoder {
                 let (layers, ticker) = Ticker::start(codec, (width, height), fps, &layout, out)?;
                 (layers, Driver::Synthetic { _ticker: ticker })
             }
-            #[cfg(not(target_abi = "sim"))]
+            #[cfg(all(target_os = "ios", not(target_abi = "sim")))]
+            Source::Window(_) | Source::Screen(_) => {
+                let make = |size| Compressor::layers(size, codec, layout, out);
+                (crate::held::show(source, make)?, Driver::Held)
+            }
+            #[cfg(target_os = "macos")]
             Source::Window(_) | Source::Screen(_) => {
                 let filter = filter_of(source)?;
                 let size = size_of(&filter.0);
