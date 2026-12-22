@@ -4,32 +4,12 @@
 //! leaves the other.
 
 use crate::support::drive::{named, picked, pressed, until};
-use crate::support::keys::{Fake, in_room};
+use crate::support::keys::{Fake, bind, in_room, open_voice_settings};
 use howl_client::trigger::{Access, Hotkey, Key, Report, Trigger};
 use nsh_core::Checked;
 use nsh_core::platform::Os;
-use nsh_testing::Headless;
 
 const F14: u16 = 0x69;
-
-/// Presses the row, and binds what the listener then reports.
-fn bind(app: &mut Headless, fake: &Fake, row: &str, usage: u16) {
-    let before = fake.capturing();
-    app.press(&format!("role:button[{row}]")).unwrap();
-    until(app, "the capture", |a| {
-        fake.capturing().is_some_and(|r| Some(r) != before)
-            && picked(a, row).as_deref() == Some("请按下按键，Esc 取消")
-    });
-    let request = fake.capturing().unwrap();
-    let trigger = Trigger::Key(Key::from_usage(usage).unwrap());
-    fake.report(Report::Captured { request, trigger });
-}
-
-fn open_voice_settings(app: &mut Headless) {
-    app.press("id:settings").unwrap();
-    app.wait_for_within("role:tab[语音]", crate::support::drive::WAIT)
-        .unwrap();
-}
 
 #[test]
 fn the_mute_and_deafen_keys_bind_in_the_voice_mode_and_toggle() {

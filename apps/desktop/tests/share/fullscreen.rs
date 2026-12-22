@@ -2,15 +2,18 @@
 //! which enters the system's full screen and goes back to the mode it had.
 
 use crate::support::drive::{
-    Driver, named, open_chat, place, point_at_picture, pressed, start, until,
+    Driver, Silent, named, open_chat, place, point_at_picture, pressed, start_with, until,
 };
+use crate::support::keys::{Fake, open_voice_settings};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, named_server, server};
 use howl_client::{Action, ServerKey, ShareSource};
 use howl_desktop::Invite;
+use howl_ui::core::Media;
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowMode, WindowRequest, WindowState};
+use nsh_core::prelude::{point, px};
 use nsh_core::{Checked, Command, EventKind, EventPayload, NodeId};
-use nsh_testing::Headless;
+use nsh_testing::{DragOptions, Headless};
 
 fn count(app: &Headless, id: &str) -> usize {
     app.screen().count(&format!("id:{id}")).unwrap()
@@ -26,6 +29,10 @@ fn mode(app: &mut Headless, id: &str) -> WindowMode {
 
 /// The app watching 老许's window on the stage.
 fn watching(dir: &std::path::Path) -> (Driver, Peer, ServerKey) {
+    watching_with(dir, Silent::default())
+}
+
+fn watching_with(dir: &std::path::Path, media: impl Media) -> (Driver, Peer, ServerKey) {
     let (addr, key) = server();
     let xu = Peer::sharing(
         &dir.join("xu"),
@@ -36,7 +43,7 @@ fn watching(dir: &std::path::Path) -> (Driver, Peer, ServerKey) {
         FakeVideo::default(),
         ShareSource::Window(7),
     );
-    let mut app = start(config(dir, addr, key, &FakeVideo::default()));
+    let mut app = start_with(config(dir, addr, key, &FakeVideo::default()), media);
     until(&mut app, "老许's badge", |a| {
         named(a, "观看老许的窗口").is_some()
     });
@@ -341,4 +348,44 @@ fn another_server_in_view_ends_full_screen() {
     app.settle();
     assert_eq!(count(&app, "fullscreen"), 0);
     assert_eq!(mode(&mut app, "main"), WindowMode::Normal);
+}
+
+/// In the key mode the bar's mic key talks while held. A press let go
+/// before the core said that it talks ends its talk too, and so does the
+/// key as it goes with 全屏.
+#[test]
+fn a_talk_ends_with_the_press_that_began_it() {
+    let dirs = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let (mut app, _xu, _) = watching_with(dirs.path(), fake.clone());
+    open_voice_settings(&mut app);
+    app.press("role:radio[按键说话]").unwrap();
+    until(&mut app, "the key mode, silent", |_| {
+        fake.told(|t| t.talk == Some(Some(false)))
+    });
+    app.press_window_close("settings").unwrap();
+    app.press_key("f").unwrap();
+    covers(&mut app, "main");
+    point_at_picture(&mut app);
+    app.press("id:fullscreen >> id:mic").unwrap();
+    // The core does what it is asked in order, so once the share is muted
+    // it heard the press and its end.
+    app.press_key("m").unwrap();
+    until(&mut app, "the share muted", |a| {
+        named(a, "取消静音").is_some()
+    });
+    assert_eq!(fake.told(|t| t.talk), Some(Some(false)));
+
+    point_at_picture(&mut app);
+    let still = point(px(0.0), px(0.0));
+    app.drag_and_hold("id:fullscreen >> id:mic", still, DragOptions::default())
+        .unwrap();
+    until(&mut app, "talking", |_| {
+        fake.told(|t| t.talk == Some(Some(true)))
+    });
+    app.press_key("escape").unwrap();
+    back(&mut app, WindowMode::Normal);
+    until(&mut app, "silent", |_| {
+        fake.told(|t| t.talk == Some(Some(false)))
+    });
 }

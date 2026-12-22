@@ -472,8 +472,9 @@ pub fn mic_key(state: State, look: KeyLook) -> impl IntoElement {
     let hold = |down| {
         core(|c| c.talk(down));
     };
-    // A key that goes, as the full-screen picture's does, ends the talk it
-    // began, and no other's.
+    // A press ends the talk it began, and no other's, as it lifts and as
+    // its key goes, as the full-screen picture's does. `held` cannot tell
+    // which: a quick press lifts before the core sets it.
     let began = Rc::new(Cell::new(false));
     let pressed = began.clone();
     cleanup(move || {
@@ -542,8 +543,7 @@ pub fn mic_key(state: State, look: KeyLook) -> impl IntoElement {
             }
         })
         .on_press_up(move || {
-            released.set(false);
-            if untracked(held) {
+            if released.replace(false) {
                 hold(false);
             }
         })
