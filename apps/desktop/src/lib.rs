@@ -20,6 +20,8 @@ mod look;
 mod network;
 mod parts;
 mod picker;
+mod picture;
+mod player;
 mod playing;
 mod rail;
 mod server_settings;

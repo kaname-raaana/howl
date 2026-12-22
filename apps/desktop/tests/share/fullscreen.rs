@@ -1,12 +1,14 @@
 //! 全屏 of a watched share: the picture covers the window that holds it,
 //! which enters the system's full screen and goes back to the mode it had.
 
-use crate::support::drive::{Driver, named, open_chat, place, start, until};
+use crate::support::drive::{
+    Driver, named, open_chat, place, point_at_picture, pressed, start, until,
+};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::{Action, ServerKey, ShareSource};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowMode, WindowRequest, WindowState};
-use nsh_core::{Command, EventKind, EventPayload, NodeId};
+use nsh_core::{Checked, Command, EventKind, EventPayload, NodeId};
 use nsh_testing::Headless;
 
 fn count(app: &Headless, id: &str) -> usize {
@@ -244,4 +246,34 @@ fn the_shares_own_window_goes_full_screen() {
     app.press("id:pop-in-window").unwrap();
     until(&mut app, "the stage", |a| count(a, "popped") == 0);
     back(&mut app, WindowMode::Normal);
+}
+
+/// The bar in full screen has the call's keys, which do and say what the
+/// call bar's do, and the chat's, with the dot of a message not read.
+#[test]
+fn the_bar_has_the_calls_and_the_chats_keys() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, xu, _) = watching(dirs.path());
+    assert_eq!(count(&app, "chat-toggle"), 1);
+    app.press_key("f").unwrap();
+    covers(&mut app, "main");
+    let on = |app: &mut Headless, id: &str| {
+        point_at_picture(app);
+        app.press(&format!("id:fullscreen >> id:{id}")).unwrap();
+    };
+    on(&mut app, "mic");
+    until(&mut app, "muted", |a| named(a, "取消闭麦").is_some());
+    on(&mut app, "headphones");
+    until(&mut app, "the sound off", |a| {
+        named(a, "打开声音").is_some()
+    });
+    xu.say("看左边");
+    until(&mut app, "the dot", |a| {
+        a.screen().count("id:fullscreen >> id:chat-unread").unwrap() == 1
+    });
+    on(&mut app, "chat-toggle");
+    until(&mut app, "the chat read", |a| {
+        count(a, "chat-panel") == 1 && count(a, "chat-unread") == 0
+    });
+    assert_eq!(pressed(&app, "隐藏聊天"), Some(Checked::True));
 }

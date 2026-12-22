@@ -23,7 +23,7 @@ use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::overlay::{Align, OverlayAnchor, Placement};
 use nsh_core::prelude::*;
 
-use crate::controls::{self, Button, action_row, button, switch};
+use crate::controls::{self, Button, Rail, action_row, button, switch};
 use crate::look;
 use crate::parts::{Typeset, admin_badge, blank, face_of, name_line, sized_avatar};
 use crate::state::State;
@@ -190,39 +190,6 @@ pub fn popover(state: State) -> impl IntoElement {
     )
 }
 
-/// The sound of the shares this user watches, against `at` while it is
-/// set: its level and 只对我静音.
-pub fn share_popover(state: State, at: Signal<Option<OverlayAnchor>>) -> impl IntoElement {
-    let volume = move || state.live.share_volume();
-    let set = move |v: Volume| {
-        core(|c| c.set_share_volume(v));
-    };
-    let visible = Presence::new(move || at.get());
-    when(
-        move || visible.mounted(),
-        move || {
-            look::popup(
-                dismissible(move || at.set(None)),
-                visible,
-                Placement::Bottom,
-                Align::Center,
-                look::Trigger::Anchor(|anchor| anchor),
-                controls::popover(theme::POPOVER_WIDTH).child(
-                    view()
-                        .px(px(theme::SPACE_8))
-                        .py(px(theme::SPACE_6))
-                        .child(controls_of(
-                            strings::SHARE_VOLUME,
-                            || strings::SHARE_VOLUME.get().to_owned(),
-                            volume,
-                            set,
-                        )),
-                ),
-            )
-        },
-    )
-}
-
 fn dismissible(close: impl Fn() + Copy + 'static) -> Overlay {
     overlay()
         .on_press_outside(move |_: &Point<Points>| close())
@@ -278,7 +245,7 @@ fn controls_of(
                     },
                 )),
         )
-        .child(level(label, volume, set))
+        .child(level(label, TRACK, controls::RAIL, volume, set))
         .child(
             view()
                 .flex_row()
@@ -380,16 +347,19 @@ fn action_icon(action: PersonAction) -> &'static str {
     }
 }
 
-/// The slider and its tick at 0 dB. A double click puts it back to 0.
-fn level(
+/// The slider, `width` wide, and its tick at 0 dB. A double click puts it
+/// back to 0.
+pub fn level(
     label: impl Fn() -> String + 'static,
+    width: f32,
+    rail: Rail,
     volume: impl Fn() -> Volume + Copy + 'static,
     set: impl Fn(Volume) + Copy + 'static,
 ) -> impl IntoElement {
     let last = Rc::new(Cell::new(None));
     view()
         .relative()
-        .w(px(TRACK))
+        .w(px(width))
         .mx(px(theme::SPACE_4))
         .test_id("volume")
         // The slider takes the presses on it, so the double click is read
@@ -423,7 +393,7 @@ fn level(
                     theme::half(theme::SLIDER + theme::TRACK) + theme::SPACE_HAIRLINE
                 ))
                 .left(px(
-                    scene::db_at(0) * TRACK - theme::half(theme::BORDER_STRONG)
+                    scene::db_at(0) * width - theme::half(theme::BORDER_STRONG)
                 ))
                 .w(px(theme::BORDER_STRONG))
                 .h(px(theme::TICK_HEIGHT))
@@ -432,6 +402,7 @@ fn level(
         )
         .child(controls::slider(
             label,
+            rail,
             (f64::from(MIN_DB), f64::from(MAX_DB), 1.0),
             move || f64::from(volume().db),
             move |db| {

@@ -17,11 +17,11 @@ use nsh_core::element::Root;
 use nsh_core::element::desktop::{OpenChange, on_app_quit, on_reopen, set_quit_mode, window};
 use nsh_core::prelude::*;
 
-use crate::fullscreen::under;
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, base, card_fill, fluent, mica};
+use crate::player::{Place, player};
 use crate::state::State;
-use crate::{chat, column, dock, drag, fullscreen, kept, rail, stage, tray, volume, welcome};
+use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 
 /// Where the client keeps its files, the name to set, a server to add at
 /// start, and optional media: `None` runs silent `()` so tests never open real
@@ -241,7 +241,6 @@ fn main(state: State) -> View {
     effect(move || state.watch_when_asked());
     crate::call::mute_key(state);
     crate::share::media(state);
-    fullscreen::follow(state);
     view()
         .flex_1()
         .flex_row()
@@ -300,7 +299,7 @@ fn servers(state: State) -> View {
         .child(drag::chip(state.mover))
         .child(when(
             move || state.main_full(),
-            move || on(fullscreen::page(state), Layer::Cover),
+            move || on(picture_page(state), Layer::Cover),
         ))
         .child(when(
             move || picture.mounted(),
@@ -338,4 +337,22 @@ fn card(state: State) -> View {
         .pr(px(theme::CARD_INSET))
         .pb(px(theme::CARD_INSET))
         .child(card.rounded(px(theme::RADIUS_SHELL)))
+}
+
+/// The main window's page while the watched picture covers it.
+fn picture_page(state: State) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .flex_row()
+        .bg(move || colors().surface_media)
+        .test_id("fullscreen")
+        .child(player(state, Place::Full).flex_1().min_w(px(0.0)))
+        .child(chat::panel(state))
+}
+
+/// `v` out of reach while the picture covers the main window: it keeps
+/// its place and what it holds, and takes neither presses nor the focus.
+fn under(state: State, v: View) -> View {
+    v.style_with(move |s| if state.main_full() { s.invisible() } else { s })
 }

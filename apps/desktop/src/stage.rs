@@ -19,7 +19,6 @@ use howl_ui::scene::{self, Mark};
 use howl_ui::strings;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
-use nsh_core::Checked;
 use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
@@ -87,53 +86,12 @@ fn header(state: State) -> impl IntoElement {
         .child(when(room, move || chat_toggle(state)))
 }
 
-/// Shows or hides the chat panel, with the system's layout animation; a
-/// dot while it is closed and the chat has a message not read.
 fn chat_toggle(state: State) -> impl IntoElement {
     let open = move || state.chat_open.get();
-    let unread = move || {
-        !open()
-            && state
-                .live
-                .server()
-                .is_some_and(|s| state.live.chat_unread(&s))
-    };
-    let label = move || {
-        if open() {
-            strings::HIDE_CHAT
-        } else {
-            strings::SHOW_CHAT
-        }
-    };
-    header_key(|| "message", label, open)
-        .accessibility_state(move || AccessibilityState {
-            pressed: Some(if open() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..AccessibilityState::default()
-        })
-        .accessibility_value(move || {
-            unread().then(|| nsh_core::AccessibilityValue {
-                text: Some(strings::NEW_MESSAGES.get().into()),
-                ..nsh_core::AccessibilityValue::default()
-            })
-        })
-        .test_id("chat-toggle")
-        .on_press(move || state.chat_open.update(|o| *o = !*o))
-        .child(when(unread, move || {
-            view()
-                .absolute()
-                .top(px(theme::SPACE_2))
-                .right(px(theme::SPACE_2))
-                .w(px(theme::SPACE_4))
-                .h(px(theme::SPACE_4))
-                .rounded_full()
-                .bg(move || colors().badge_bg)
-                .test_id("chat-unread")
-                .accessibility_elements_hidden(true)
-        }))
+    chat::toggles(
+        state,
+        header_key(|| "message", chat::toggle_word(state), open),
+    )
 }
 
 /// The live pictures, then the people, dimmed while the link retries.
