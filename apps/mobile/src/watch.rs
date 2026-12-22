@@ -142,8 +142,8 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
                         .overflow_hidden()
                         .min_w(px(0.0))
                         .min_h(px(0.0))
-                        // A split screen too short for the picture and the
-                        // composer takes from the picture.
+                        // A screen too short for the picture and `chat_least`
+                        // takes from the picture.
                         .style_with(move |s| match under() {
                             true => s.h(px(picture_height())).flex_shrink(1.0),
                             false => s.flex_1(),
@@ -168,7 +168,7 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
                     move || {
                         view()
                             .style_with(move |s| match under() {
-                                true => s.flex_1().min_h(px(0.0)),
+                                true => s.flex_1().min_h(px(chat_least())),
                                 false => {
                                     let right = safe_area().right.0;
                                     s.flex_none().w(px(l.watch_chat + right)).pr(px(right))
@@ -181,6 +181,13 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
                 ))
                 .children((fullscreen && !ios()).then(|| native(crate::NAV_BAR_HIDDEN))),
         )
+}
+
+/// The least height of the chat under the picture: its composer, whole over
+/// the keyboard, and enough of the messages to read the newest, as those
+/// count as read.
+fn chat_least() -> f32 {
+    crate::dock::page_end() + PHONE.bar_stack_gap + PHONE.touch + PHONE.watch_list_min
 }
 
 fn chat_fit(fullscreen: bool) -> Fit {
@@ -460,9 +467,9 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
                 .pointer_events(PointerEvents::BoxNone)
                 .child(
                     view()
-                        // Half of a margin moves what is centered.
+                        // Half of the margin moves what is centered.
                         .mb(move || match under.get() {
-                            true => px(2.0 * l.transport_lift),
+                            true => px(l.transport_foot),
                             false => px(0.0),
                         })
                         .bind_scale(&p.interpolate(&[0.0, 0.84, 1.0], &[0.78, 1.016, 1.0]))

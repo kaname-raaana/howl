@@ -3679,6 +3679,35 @@ fn field_end(app: &Headless) -> f32 {
     top + height
 }
 
+/// On a small phone the keyboard leaves too little under the picture, which
+/// then gets lower: the composer stays whole over the keyboard, and the
+/// newest message, which counts as read, is in view.
+#[test]
+fn a_small_phone_s_keyboard_leaves_the_watch_page_its_composer_and_newest_message() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, xu, _) = watching(os, dir, &link);
+        app.set_viewport(size(px(360.0), px(640.0))).unwrap();
+        app.set_environment("the keyboard", |e| {
+            e.safe_area.top = px(24.0);
+            e.safe_area.bottom = px(0.0);
+            e.keyboard_height = px(336.0);
+        })
+        .unwrap();
+        app.settle();
+        assert!(field_end(&app) <= 640.0 - 336.0, "{os:?}: the composer");
+        xu.say("看这边");
+        until(&mut app, "the message", |a| a.screen().shows("看这边"));
+        app.settle();
+        let (_, top, _, high) = place(&app, "text:看这边");
+        let list = place(&app, "id:messages");
+        assert!(
+            top >= list.1 && top + high <= list.1 + list.3,
+            "{os:?}: {top} and {high} in {list:?}"
+        );
+    });
+}
+
 /// The watch page shows the picture at the full width in 16:9 with the
 /// channel's chat under it. The keyboard takes from the messages alone. A
 /// message goes out from there, and one that comes while it shows is read
