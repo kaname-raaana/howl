@@ -36,6 +36,14 @@ pub fn picture_key(
     label: impl Fn() -> Word + 'static,
     side: f32,
 ) -> View {
+    picture_button(label, side).child(motion::symbol(name, picture_icon))
+}
+
+pub fn picture_icon(glyph: &'static str) -> impl IntoElement {
+    icon(glyph, theme::ICON_TOOL, || colors().media_text)
+}
+
+pub fn picture_button(label: impl Fn() -> Word + 'static, side: f32) -> View {
     view()
         .relative()
         .w(px(side))
@@ -47,9 +55,6 @@ pub fn picture_key(
         .key_feedback()
         .role(AccessibilityRole::Button)
         .label(move || label().get())
-        .child(motion::symbol(name, |glyph| {
-            icon(glyph, theme::ICON_TOOL, || colors().media_text)
-        }))
 }
 
 /// The menu of a big picture: 观看画质 over a watched share of more than

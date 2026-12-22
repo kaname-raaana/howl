@@ -1594,7 +1594,7 @@ pub fn toggles(state: State, key: View) -> View {
     })
     .test_id("chat-toggle")
     .on_press(move || state.chat_open.update(|o| *o = !*o))
-    .child(when(unread, move || {
+    .child(motion::readout(unread, move || {
         view()
             .absolute()
             .top(px(theme::SPACE_2))

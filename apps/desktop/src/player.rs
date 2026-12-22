@@ -26,7 +26,7 @@ use nsh_core::{Checked, TouchEvent, TouchPhase};
 
 use crate::controls::{self, Rail};
 use crate::parts::{Typeset, avatar, blank, face_of, live_tag, screen, tip, tip_of, width_of};
-use crate::picture::{chip, picture_key, picture_menu, plate};
+use crate::picture::{chip, picture_button, picture_icon, picture_key, picture_menu, plate};
 use crate::state::State;
 use crate::{call, chat, volume};
 
@@ -209,9 +209,8 @@ impl Controls {
         let time = 2.0 * theme::SPACE_6 + width_of(theme::FONT_CONTROL, &scrub::label(0));
         let words = theme::SPACE_4 + width_of(theme::FONT_CONTROL, strings::BACK_TO_LIVE.get());
         let steps = keys(4) + theme::SPACE_2 + time + words;
-        let level = theme::WATCH_LEVEL + 2.0 * theme::SPACE_4 + theme::SPACE_5 + theme::SPACE_2;
         [
-            (steps + level, Room::Level),
+            (steps + LEVEL_WIDTH, Room::Level),
             (steps, Room::Steps),
             (keys(2) + theme::SPACE_2 + time, Room::Mute),
         ]
@@ -245,6 +244,12 @@ pub fn player(state: State, place: Place) -> View {
     keys(c, window.clone());
     let hides = move || state.full() && !c.shown();
     let titled = move || (place != Place::Window || state.full()) && !c.low();
+    let visible = motion::Presence::while_open(move || c.shown());
+    let slide = move |v: View, offset| {
+        v.bind_translate_y(&visible.progress.interpolate(&[0.0, 1.0], &[offset, 0.0]))
+    };
+    // Only crossing a threshold changes the controls. Continuous resizing follows the pointer.
+    motion::arrange_on(move || (c.room(), c.low(), c.has_call(), titled()));
     let controls = element_ref();
     let by_keyboard = || untracked(input_modality).is_some_and(|by| by == InputModality::Keyboard);
     controls.on_focus_in(move || c.keyed.set(by_keyboard()));
@@ -296,7 +301,9 @@ pub fn player(state: State, place: Place) -> View {
                     }
                 })
                 .test_id("watch-controls")
-                .child(when(titled, move || title(c)))
+                .child(when(titled, move || {
+                    motion::enter(title(c), -theme::SPACE_2, 1.0)
+                }))
                 .child(when(
                     move || place != Place::Full && !c.low(),
                     move || {
@@ -304,12 +311,16 @@ pub fn player(state: State, place: Place) -> View {
                             .absolute()
                             .top(px(theme::SPACE_6))
                             .right(px(theme::SPACE_6))
+                            .map(move |v| slide(v, -theme::SPACE_4))
                             .on_mouse_enter(move |_: &MouseEvent| c.over.set(true))
                             .on_mouse_leave(move |_: &MouseEvent| c.over.set(false))
-                            .child(stop(c).bg(move || colors().fill_on_picture))
+                            .child(
+                                motion::enter(view(), 0.0, 1.0)
+                                    .child(stop(c).bg(move || colors().fill_on_picture)),
+                            )
                     },
                 ))
-                .child(foot(c)),
+                .child(slide(foot(c), theme::SPACE_4)),
         )
 }
 
@@ -427,7 +438,7 @@ fn picture(c: Controls, window: WindowRef) -> View {
 }
 
 /// Whose share it is and what it shows, at the top left.
-fn title(c: Controls) -> impl IntoElement {
+fn title(c: Controls) -> View {
     let face = move || {
         // Of the watch's own server: the share's window stays while the
         // main one shows another.
@@ -485,7 +496,7 @@ fn stop(c: Controls) -> View {
 }
 
 /// The bar on its shade. The shade is the picture's to the pointer.
-fn foot(c: Controls) -> impl IntoElement {
+fn foot(c: Controls) -> View {
     view()
         .absolute()
         .left(px(0.0))
@@ -616,6 +627,13 @@ const ANSWER: Duration = Duration::from_millis(500);
 /// The bar's left end: where the share plays and how loud.
 fn playing(c: Controls) -> impl IntoElement {
     let paused = move || c.paused();
+    let play_label = move || {
+        if paused() {
+            strings::PLAY
+        } else {
+            strings::PAUSE
+        }
+    };
     let step = move |glyph, label, id, transport| {
         bar_key(move || glyph, move || label, None, id).on_press(move || c.send(transport))
     };
@@ -628,19 +646,15 @@ fn playing(c: Controls) -> impl IntoElement {
         .items_center()
         .gap(px(theme::SPACE_2))
         .child(
-            bar_key(
-                move || if paused() { "play" } else { "pause" },
-                move || {
-                    if paused() {
-                        strings::PLAY
-                    } else {
-                        strings::PAUSE
-                    }
-                },
-                Some((c.state, PLAY_KEY)),
-                "play-pause",
-            )
-            .on_press(move || c.play_or_pause()),
+            picture_button(play_label, theme::WATCH_KEY)
+                .child(motion::crossfade(
+                    paused,
+                    || picture_icon("play"),
+                    || picture_icon("pause"),
+                ))
+                .tooltip(bar_hint(play_label, Some((c.state, PLAY_KEY))))
+                .test_id("play-pause")
+                .on_press(move || c.play_or_pause()),
         )
         .child(when(
             move || c.room() >= Room::Steps,
@@ -649,6 +663,7 @@ fn playing(c: Controls) -> impl IntoElement {
                     .flex_none()
                     .flex_row()
                     .gap(px(theme::SPACE_2))
+                    .map(|v| motion::enter(v, 0.0, 1.0))
                     .child(step(
                         "back-10",
                         strings::BACK_10,
@@ -667,18 +682,23 @@ fn playing(c: Controls) -> impl IntoElement {
                     )
             },
         ))
-        .child(when(move || c.room() >= Room::Mute, move || sound(c)))
-        .child(
-            when(
-                move || c.seconds() == 0,
-                || view().test_id("at-live").child(live_tag()),
-            )
-            .otherwise(move || to_live(c)),
-        )
+        .child(when(
+            move || c.room() >= Room::Mute,
+            move || motion::enter(sound(c), 0.0, 1.0),
+        ))
+        .child(motion::crossfade(
+            move || c.seconds() == 0,
+            || view().test_id("at-live").child(live_tag()),
+            move || to_live(c),
+        ))
 }
 
+const LEVEL_WIDTH: f32 =
+    theme::SPACE_2 + theme::SPACE_4 + theme::WATCH_LEVEL + theme::SPACE_4 + theme::SPACE_5;
+
 /// The share's mute key, and its level beside it where there is room.
-fn sound(c: Controls) -> impl IntoElement {
+fn sound(c: Controls) -> View {
+    let level = motion::Presence::while_open(move || c.room() >= Room::Level);
     let now = move || c.state.live.share_volume();
     let muted = move || now().muted;
     let set = move |v: Volume| {
@@ -688,7 +708,6 @@ fn sound(c: Controls) -> impl IntoElement {
         .flex_none()
         .flex_row()
         .items_center()
-        .gap(px(theme::SPACE_2))
         .child(
             bar_key(
                 move || if muted() { "speaker-off" } else { "speaker" },
@@ -704,25 +723,46 @@ fn sound(c: Controls) -> impl IntoElement {
             )
             .on_press(move || c.mute()),
         )
-        .child(when(
-            move || c.room() >= Room::Level,
-            move || {
-                view()
-                    .mr(px(theme::SPACE_5))
-                    .tooltip(tip(move || {
-                        strings::dotted(&[strings::SHARE_VOLUME.get(), &scene::db_label(now().db)])
-                    }))
-                    .child(volume::level(
-                        || strings::SHARE_VOLUME.get().to_owned(),
-                        theme::WATCH_LEVEL,
-                        ON_PICTURE,
-                        // Silent while muted, so the level says so.
-                        now,
-                        // Moving it asks to hear the share.
-                        move |v| set(Volume { muted: false, ..v }),
-                    ))
-            },
-        ))
+        .child(
+            // As high as the keys: the tick at 0 dB and the focus ring
+            // reach past the slider.
+            view()
+                .test_id("level-clip")
+                .overflow_hidden()
+                .h(px(theme::WATCH_KEY))
+                .justify_center()
+                .w(move || px(if level.is_open() { LEVEL_WIDTH } else { 0.0 }))
+                .child(when(
+                    move || level.mounted(),
+                    move || {
+                        level
+                            .layer(view())
+                            .w(px(LEVEL_WIDTH))
+                            .pl(px(theme::SPACE_2))
+                            .pr(px(theme::SPACE_5))
+                            .bind_translate_x(
+                                &level
+                                    .progress
+                                    .interpolate(&[0.0, 1.0], &[-theme::SPACE_4, 0.0]),
+                            )
+                            .tooltip(tip(move || {
+                                strings::dotted(&[
+                                    strings::SHARE_VOLUME.get(),
+                                    &scene::db_label(now().db),
+                                ])
+                            }))
+                            .child(volume::level(
+                                || strings::SHARE_VOLUME.get().to_owned(),
+                                theme::WATCH_LEVEL,
+                                ON_PICTURE,
+                                // Silent while muted, so the level says so.
+                                now,
+                                // Moving it asks to hear the share.
+                                move |v| set(Volume { muted: false, ..v }),
+                            ))
+                    },
+                )),
+        )
 }
 
 /// How far behind live it plays, on a key that goes back to live.
@@ -747,6 +787,7 @@ fn to_live(c: Controls) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(spoken)
         .test_id("to-live")
+        .disabled(move || c.seconds() == 0)
         .on_press(move || c.send(Transport::Live))
         .child(
             text(behind)
@@ -854,7 +895,10 @@ fn going(c: Controls) -> impl IntoElement {
         )
         .on_press(move || state.full_screen.toggle(&window)),
     )
-    .child(when(move || c.stop_on_bar(), move || stop(c)))
+    .child(when(
+        move || c.stop_on_bar(),
+        move || motion::enter(view().flex_none(), 0.0, 1.0).child(stop(c)),
+    ))
 }
 
 /// The level's colors on the picture's shade, in every theme.
@@ -871,7 +915,16 @@ fn bar_key(
     keyboard: Option<(State, PictureKey)>,
     id: &'static str,
 ) -> View {
-    let hint = match keyboard {
+    picture_key(glyph, label, theme::WATCH_KEY)
+        .tooltip(bar_hint(label, keyboard))
+        .test_id(id)
+}
+
+fn bar_hint(
+    label: impl Fn() -> Word + Copy + 'static,
+    keyboard: Option<(State, PictureKey)>,
+) -> AnyElement {
+    match keyboard {
         None => tip(move || label().get()),
         Some((state, k)) => tip_of(
             view()
@@ -891,8 +944,5 @@ fn bar_key(
                     },
                 )),
         ),
-    };
-    picture_key(glyph, label, theme::WATCH_KEY)
-        .tooltip(hint)
-        .test_id(id)
+    }
 }

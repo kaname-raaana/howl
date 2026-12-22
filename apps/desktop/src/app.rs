@@ -345,6 +345,8 @@ fn card(state: State) -> View {
 
 /// The main window's page while the watched picture covers it.
 fn picture_page(state: State) -> View {
+    // The stage arranges its own panel. Full screen has a separate row.
+    howl_ui::motion::arrange_on(move || state.chat_open.get());
     view()
         .absolute()
         .inset_0()

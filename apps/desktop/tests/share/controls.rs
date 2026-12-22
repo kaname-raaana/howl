@@ -64,10 +64,8 @@ fn run(app: &mut Headless, ms: u64) {
     app.run_for(Duration::from_millis(ms)).unwrap();
 }
 
-/// The controls go 3 s after the pointer last moved over the picture and
-/// at once as it leaves. While it rests on the bar they stay. Out of
-/// sight they are there for the keyboard and a screen reader, and a press
-/// where a key was is the picture's.
+/// Leaving the picture starts the fade immediately. A stationary pointer starts it after three seconds, except on the bar.
+/// Hidden controls stay available to the keyboard and screen reader. The picture receives pointer presses.
 #[test]
 fn the_controls_hide_once_the_pointer_rests_or_leaves() {
     let dirs = tempfile::tempdir().unwrap();
@@ -91,6 +89,66 @@ fn the_controls_hide_once_the_pointer_rests_or_leaves() {
     app.hover("id:mic").unwrap();
     run(&mut app, 400);
     assert!(!shown(&app), "it left the picture");
+}
+
+#[test]
+fn a_retiring_stop_key_leaves_the_press_to_the_picture() {
+    use howl_ui::theme;
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
+    app.hover("id:player").unwrap();
+    run(&mut app, theme::DURATION_OPEN as u64);
+    app.hover("id:mic").unwrap();
+    run(&mut app, (theme::DURATION_CLOSE / 2.0) as u64);
+    app.press("id:stop-watching").unwrap();
+    assert_eq!(count(&app, "share-view"), 1);
+    assert!(shown(&app));
+}
+
+/// The level's clip cuts nothing off the tick at 0 dB under the slider.
+#[test]
+fn the_volumes_tick_shows_whole() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
+    let (_, key_y, _, key_h) = place(&app, "id:share-mute");
+    let (_, y, _, h) = place(&app, "id:watch-controls >> id:zero");
+    let (_, clip_y, _, clip_h) = place(&app, "id:level-clip");
+    assert!(clip_y <= y && y + h <= clip_y + clip_h);
+    assert_eq!((clip_y, clip_h), (key_y, key_h));
+}
+
+#[test]
+fn full_screen_chat_reverses_and_reduced_motion_skips_the_exit() {
+    use howl_ui::theme;
+    use std::sync::atomic::Ordering;
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
+    app.press_key("f").unwrap();
+    let picture = app.screen().id("id:share-view").unwrap();
+    let width = place(&app, "id:share-view").2;
+    let toggle = "id:fullscreen >> id:chat-toggle";
+    let moved = super::stage::track_layout_motion(&mut app, "id:share-view");
+    app.press(toggle).unwrap();
+    run(&mut app, theme::DURATION_OPEN as u64);
+    assert!(moved.swap(false, Ordering::Relaxed));
+    assert_eq!(place(&app, "id:share-view").2, width - theme::CHAT_WIDTH);
+    let list = app.screen().id("id:chat-panel").unwrap();
+    app.press(toggle).unwrap();
+    run(&mut app, (theme::DURATION_CLOSE / 2.0) as u64);
+    assert!(moved.swap(false, Ordering::Relaxed));
+    app.press(toggle).unwrap();
+    run(&mut app, theme::DURATION_OPEN as u64);
+    assert_eq!(app.screen().id("id:chat-panel").unwrap(), list);
+    assert!(moved.swap(false, Ordering::Relaxed));
+    app.set_environment("reduced motion", |e| e.reduce_motion = true)
+        .unwrap();
+    app.press(toggle).unwrap();
+    assert!(!moved.load(Ordering::Relaxed));
+    assert_eq!(count(&app, "chat-panel"), 0);
+    assert_eq!(place(&app, "id:share-view").2, width);
+    assert_eq!(app.screen().id("id:share-view").unwrap(), picture);
+    app.press(toggle).unwrap();
+    assert_ne!(app.screen().id("id:chat-panel").unwrap(), list);
 }
 
 /// Tab reaches the keys out of sight and shows them for as long as it is
@@ -468,7 +526,9 @@ fn the_bar_gives_way_to_the_pictures_width() {
         let dirs = tempfile::tempdir().unwrap();
         let (mut app, _xu) = watching_in(language, dirs.path());
         app.press_key("space").unwrap();
-        until(&mut app, "behind", |a| count(a, "to-live") == 1);
+        until(&mut app, "behind after the live tag leaves", |a| {
+            count(a, "to-live") == 1 && count(a, "at-live") == 0
+        });
         let fits = |app: &Headless| {
             let has = stand_apart(app, language);
             ["volume", "back-10", "share-mute", "stop-watching"].map(|id| has.contains(&id))
@@ -532,7 +592,9 @@ fn the_calls_keys_stand_clear_in_full_screen() {
         let live = looks(&mut app, "at-live", "live");
         app.press("id:share-view").unwrap();
         app.press_key("space").unwrap();
-        until(&mut app, "behind", |a| count(a, "to-live") == 1);
+        until(&mut app, "behind after the live tag leaves", |a| {
+            count(a, "to-live") == 1 && count(a, "at-live") == 0
+        });
         let behind = looks(&mut app, "to-live", "behind");
         assert_eq!(live, behind, "no key comes or goes as it leaves live");
         assert!(live.iter().any(|(_, level, _)| *level));

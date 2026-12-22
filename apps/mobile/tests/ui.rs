@@ -3586,6 +3586,18 @@ fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
     );
 }
 
+// A new native view loses the last frame of a paused share.
+fn video_view(app: &Headless) -> nsh_core::NodeId {
+    let (_, _, width, height) = place(app, "id:share-view");
+    let shown = size(px(width), px(height));
+    app.screen()
+        .layout_nodes()
+        .iter()
+        .find(|n| n.kind == nsh_core::ViewKind::Native && n.bounds.size == shown)
+        .expect("the video's view")
+        .id
+}
+
 /// 全屏 turns the watch to landscape with no status bar or header, in
 /// the same page. Back leaves fullscreen and keeps the page, as 退出全屏
 /// does. A share that stops takes the page, and the app gets its own
@@ -3607,17 +3619,7 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         let page = app.screen().id("id:page-watch").unwrap();
         let picture = |a: &Headless| place(a, "id:share-view");
         let framed = picture(&app);
-        // A view made anew would show a paused share's face, not its
-        // picture.
-        let video = |a: &Headless| {
-            let nodes = a.screen().layout_nodes();
-            let (_, _, width, height) = picture(a);
-            let shown = size(px(width), px(height));
-            let native = (nodes.iter())
-                .find(|n| n.kind == nsh_core::ViewKind::Native && n.bounds.size == shown);
-            native.expect("the video's view").id
-        };
-        let screen = video(&app);
+        let screen = video_view(&app);
         let normal = |a: &Headless| system_ui(a) == (0, false) && picture(a) == framed;
         assert!(normal(&app), "{os:?}: {:?}", system_ui(&app));
         assert!(
@@ -3632,7 +3634,7 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         };
         until(&mut app, "fullscreen", full);
         assert_eq!(app.screen().id("id:page-watch").unwrap(), page, "{os:?}");
-        assert_eq!(video(&app), screen, "{os:?}: the video keeps its view");
+        assert_eq!(video_view(&app), screen, "{os:?}: the video keeps its view");
         until(&mut app, "the keys still up, the key turned", |a| {
             named(a, "退出全屏").is_some()
         });
@@ -3774,6 +3776,27 @@ fn fullscreen_follows_a_sharer_who_turns_their_phone() {
         phone.turn();
         until(&mut app, "the chat beside the picture again", |a| {
             system_ui(a) == LYING && a.count("id:close-chat") == 1 && draft(a)
+        });
+
+        // On a page that stays wide, closing the chat of a share that
+        // turned upright keeps the page, and 聊天 over an upright picture
+        // in fullscreen opens the chat at once.
+        let (_, _, width, height) = place(&app, "id:page-watch");
+        app.set_viewport(size(px(width.max(height)), px(width.min(height))))
+            .unwrap();
+        phone.turn();
+        until(&mut app, "the page with its chat", |a| {
+            system_ui(a) == PAGE && a.count("id:close-chat") == 1
+        });
+        app.tap("id:close-chat");
+        until(&mut app, "the page alone", |a| {
+            system_ui(a) == PAGE && a.count("id:messages") == 0
+        });
+        watch_key(&mut app, "全屏");
+        until(&mut app, "upright fullscreen", |a| system_ui(a) == UPRIGHT);
+        watch_key(&mut app, "聊天");
+        until(&mut app, "the page and its chat", |a| {
+            system_ui(a) == PAGE && a.count("id:close-chat") == 1
         });
         assert_eq!(xu.watchers(), 1, "{os:?}: one watch all along");
     });
@@ -3957,8 +3980,7 @@ fn a_small_phone_s_keyboard_leaves_the_watch_page_its_composer_and_newest_messag
 /// The watch page shows the picture at the full width in 16:9 with the
 /// channel's chat under it. The keyboard takes from the messages alone. A
 /// message goes out from there, and one that comes while it shows is read
-/// and raises no note. A phone on its side has the chat beside the
-/// picture. A draft lives through the page's turn to
+/// and raises no note. A draft lives through the page's turn to
 /// fullscreen and back, and goes along to the chat page.
 #[test]
 fn the_watch_page_has_the_channel_s_chat_under_the_picture() {
@@ -4001,8 +4023,11 @@ fn the_watch_page_has_the_channel_s_chat_under_the_picture() {
         until(&mut app, "the message sent", |a| sent(a, "打得好") == 1);
         keyboard(&mut app, 0.0);
 
-        // On its side without fullscreen, the chat goes beside it.
         app.set_viewport(size(px(height), px(width))).unwrap();
+        until(&mut app, "landscape without chat", |a| {
+            a.count("id:messages") == 0 && place(a, "id:share-view").2 == height
+        });
+        watch_key(&mut app, "聊天");
         until(&mut app, "the chat beside the picture", |a| {
             let (x, _, w, _) = place(a, "id:share-view");
             x + w <= place(a, "id:messages").0
@@ -4032,6 +4057,134 @@ fn the_watch_page_has_the_channel_s_chat_under_the_picture() {
         until(&mut app, "the draft on the chat page", draft);
         to_channels(&mut app);
         until(&mut app, "all of it read", |a| named(a, "大厅").is_some());
+    });
+}
+
+#[test]
+fn landscape_watch_starts_closed_and_keeps_hidden_messages_unread() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, xu, _) = watching(os, dir, &link);
+        let (_, _, width, height) = place(&app, "id:page-watch");
+        let landscape = size(px(height), px(width));
+        let alone =
+            |a: &Headless| a.count("id:messages") == 0 && place(a, "id:share-view").2 == height;
+        app.set_viewport(landscape).unwrap();
+        until(&mut app, "full width", alone);
+        assert_eq!(app.count("id:watch-mic"), 1, "{os:?}");
+        assert_eq!(app.count("id:page-watch >> id:more"), 1, "{os:?}");
+        watch_key(&mut app, "暂停");
+        xu.say("看这边");
+        app.wait_id("id:chat-unread");
+        watch_key(&mut app, "聊天，有新消息");
+        until(&mut app, "chat with attachments", |a| {
+            a.screen().shows("看这边")
+                && a.count("id:attach-file") == 1
+                && a.count("id:attach-image") == 1
+        });
+        let (x, _, w, _) = place(&app, "id:share-view");
+        assert!(x + w <= place(&app, "id:messages").0, "{os:?}");
+        app.tap("id:close-chat");
+        until(&mut app, "closed on the page", alone);
+        assert_eq!(system_ui(&app), PAGE);
+        until(&mut app, "read", |a| {
+            named(a, "聊天").is_some() && a.count("id:chat-unread") == 0
+        });
+        watch_key(&mut app, "聊天");
+        app.wait_id("id:close-chat");
+        app.set_viewport(size(px(width), px(height))).unwrap();
+        until(&mut app, "chat below", |a| {
+            a.count("id:close-chat") == 0
+                && a.count("id:messages") == 1
+                && place(a, "id:share-view").2 == width
+        });
+        app.set_viewport(landscape).unwrap();
+        until(&mut app, "a new turn closes chat", alone);
+        watch_key(&mut app, "聊天");
+        app.wait_id("id:close-chat");
+        watch_key(&mut app, "全屏");
+        until(&mut app, "fullscreen starts closed", |a| {
+            system_ui(a) == LYING && alone(a)
+        });
+        watch_key(&mut app, "聊天");
+        app.wait_id("id:close-chat");
+        assert_eq!(app.count("id:attach-file"), 0);
+        watch_key(&mut app, "退出全屏");
+        until(&mut app, "chat stays open on exit", |a| {
+            system_ui(a) == PAGE && a.count("id:close-chat") == 1 && a.count("id:attach-file") == 1
+        });
+    });
+}
+
+#[test]
+fn watch_chat_reverses_and_retiring_keys_reject_taps() {
+    use howl_ui::theme;
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let _xu = Peer::sharing(&dir.join("xu"), &link, "老许", 0);
+        let video = FakeVideo::phone();
+        let mut config = engine(
+            os,
+            &dir.join("me"),
+            Device {
+                video: Some(video.clone()),
+                ..Device::default()
+            },
+        );
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::now());
+        let mut app = Headless::start(config).unwrap();
+        welcome(&mut app, &link);
+        until(&mut app, "the badge", |a| {
+            named(a, "观看老许的窗口").is_some()
+        });
+        watch_from_list(&mut app, "观看老许的窗口");
+        app.wait_id("id:page-watch");
+        until(&mut app, "the share", |_| video.decoded() > 0);
+        let surface = video_view(&app);
+        app.set_viewport(size(px(844.0), px(390.0))).unwrap();
+        app.pause_clock().unwrap();
+        let halfway = Duration::from_millis((theme::DURATION_CLOSE / 2.0) as u64);
+        let open = Duration::from_millis(theme::DURATION_OPEN as u64);
+        app.tap("id:share-view");
+        app.run_for(open).unwrap();
+        watch_key(&mut app, "暂停");
+        until(&mut app, "paused", |a| named(a, "播放").is_some());
+        app.press_at("id:share-view", point(px(0.0), px(0.0)))
+            .unwrap();
+        app.run_for(halfway).unwrap();
+        assert_eq!(app.count("id:watch-chat"), 1);
+        assert!(
+            app.press("id:watch-chat").is_err(),
+            "{os:?}: the key is disabled"
+        );
+        assert_eq!(app.count("id:messages"), 0);
+        app.press_at("id:share-view", point(px(0.0), px(0.0)))
+            .unwrap();
+        app.run_for(open).unwrap();
+        app.tap("id:watch-chat");
+        app.run_for(halfway).unwrap();
+        assert_eq!(app.count("id:watch-chat"), 1);
+        assert!(
+            app.press("id:watch-chat").is_err(),
+            "{os:?}: chat is opening"
+        );
+        app.run_for(open).unwrap();
+        let list = app.screen().id("id:messages").unwrap();
+        app.tap("id:close-chat");
+        app.run_for(halfway).unwrap();
+        app.tap("id:watch-chat");
+        app.run_for(open).unwrap();
+        assert_eq!(app.screen().id("id:messages").unwrap(), list);
+        assert_eq!(video_view(&app), surface);
+        app.set_environment("reduced motion", |e| e.reduce_motion = true)
+            .unwrap();
+        app.tap("id:close-chat");
+        assert_eq!(app.count("id:messages"), 0);
+        assert_eq!(place(&app, "id:share-view").2, 844.0);
+        app.tap("id:watch-chat");
+        assert_eq!(app.count("id:watch-chat"), 0);
+        assert_ne!(app.screen().id("id:messages").unwrap(), list);
+        assert_eq!(video_view(&app), surface);
     });
 }
 
@@ -5725,10 +5878,8 @@ fn a_message_in_the_back_shows_a_note_that_opens_its_chat() {
     });
 }
 
-/// A message in a watched share's channel notifies with the app in front,
-/// as the watch's full page covers the chat. The note's press opens the
-/// chat page over the room page, which sees it, and the watch goes on:
-/// the sharer still counts this user, and back shows it in its tile.
+/// Fullscreen with chat closed permits notifications in the foreground.
+/// Opening the notification must keep the watch alive in its tile.
 #[test]
 fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
     both_os(|os, dir| {

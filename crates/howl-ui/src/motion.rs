@@ -288,15 +288,18 @@ impl<T: Clone + PartialEq + 'static> Presence<T> {
     }
 
     pub fn layer(self, v: View) -> View {
-        self.fade(v)
-            .pointer_events(move || {
-                if self.open.get() {
-                    PointerEvents::Auto
-                } else {
-                    PointerEvents::None
-                }
-            })
-            .accessibility_elements_hidden(move || !self.open.get())
+        self.interactive(self.fade(v))
+    }
+
+    fn interactive(self, v: View) -> View {
+        v.pointer_events(move || {
+            if self.open.get() {
+                PointerEvents::Auto
+            } else {
+                PointerEvents::None
+            }
+        })
+        .accessibility_elements_hidden(move || !self.open.get())
     }
 
     pub fn fade(self, v: View) -> View {
@@ -306,6 +309,37 @@ impl<T: Clone + PartialEq + 'static> Presence<T> {
                 .interpolate(&[0.0, 0.55, 1.0], &[0.0, 0.94, 1.0]),
         )
     }
+}
+
+/// The outgoing face must not push its replacement aside or intercept a second press.
+pub fn crossfade<A: IntoElement, B: IntoElement>(
+    first: impl Fn() -> bool + 'static,
+    a: impl Fn() -> A + 'static,
+    b: impl Fn() -> B + 'static,
+) -> View {
+    fn face<E: IntoElement>(
+        shown: Presence<()>,
+        draw: impl Fn() -> E + 'static,
+    ) -> impl IntoElement {
+        when(
+            move || shown.mounted(),
+            move || {
+                shown
+                    .interactive(view())
+                    .style_with(move |s| if shown.is_open() { s } else { s.absolute() })
+                    .bind_opacity(&shown.progress)
+                    .child(draw())
+            },
+        )
+    }
+    let first = computed(first);
+    view()
+        .relative()
+        .flex_none()
+        .items_start()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(face(Presence::while_open(move || first.get()), a))
+        .child(face(Presence::while_open(move || !first.get()), b))
 }
 
 /// Changing context need not remount a scroll view, its draft or its focus.
