@@ -938,6 +938,10 @@ fn flows(os: Os) -> Vec<&'static str> {
         named(a, "老许的音量").is_none()
     });
 
+    // 老许's tile shows a picture of his share before anyone watches it.
+    covered.push(flows::SHARE_PICTURE);
+    until(&mut app, "the picture", |a| a.count("id:share-still") == 1);
+
     // 观看 on 老许's tile shows his share in place, with the call bar
     // where it was; its close button ends the watch.
     covered.push(flows::WATCH);
@@ -8024,6 +8028,81 @@ fn one_share_is_watched_at_a_time() {
                 && count(a, "id:watch") == 1
                 && a.screen().id("id:share-view").ok() != Some(first)
         });
+    });
+}
+
+/// The tile of a share this user does not watch: its picture fills it,
+/// however the share is shaped, with the sharer where the watched tile
+/// names them, the game under the name, and 观看 beside both. A device
+/// that gives no picture leaves the sharer, what they share, the game and
+/// 观看 on the tile's color. One read says the share and the game.
+#[test]
+fn a_share_shows_its_picture_and_the_game_before_it_is_watched() {
+    both_os(|os, dir| {
+        let long = "战锤40K：星际战士2，一个比这张卡片还要长得多得多得多的名字";
+        for (n, video) in [
+            FakeVideo::phone().with_still(270, 480),
+            FakeVideo::phone().without_still(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pictured = n == 0;
+            let dir = dir.join(n.to_string());
+            let (link, _) = server("杭州");
+            let xu = Peer::sharing_on(&dir.join("xu"), &link, "老许", 0, video);
+            let mut app = launch(os, &dir.join("me"), Some(FakeVideo::phone()));
+            welcome(&mut app, &link);
+            open_my_channel(&mut app);
+            until(&mut app, "the tile", |a| {
+                a.count("id:share-tile") == 1
+                    && a.count("id:share-still") == usize::from(pictured)
+                    && named(a, "老许 正在共享窗口").is_some()
+            });
+            assert_eq!(app.count("id:share-game"), 0, "{os:?}: no game");
+            let tile = place(&app, "id:share-tile");
+            if pictured {
+                assert_eq!(place(&app, "id:share-still"), tile, "{os:?}");
+            }
+
+            xu.client.act(Action::SetShareGame(true));
+            xu.client.act(Action::SetPlaying(Game::new(
+                2183900,
+                "Warhammer 40,000: Space Marine 2",
+                Some(long),
+            )));
+            let label = format!("老许 正在共享窗口，正在玩 {long}");
+            until(&mut app, "the game", |a| {
+                a.count("id:share-game") == 1 && named(a, &label).is_some()
+            });
+            assert_eq!(place(&app, "id:share-tile"), tile, "{os:?}: no higher");
+            let within = |s: &str| {
+                let (x, y, w, h) = place(&app, &format!("id:share-tile >> {s}"));
+                assert!(
+                    x >= tile.0 && y >= tile.1 && x + w <= tile.0 + tile.2,
+                    "{os:?}: {s} in the tile"
+                );
+                assert!(y + h <= tile.1 + tile.3, "{os:?}: {s} in the tile");
+                (x, y, w, h)
+            };
+            let name = if pictured {
+                within("text:老许")
+            } else {
+                within("text:老许 正在共享窗口")
+            };
+            let (game, watch) = (within("id:share-game"), within("id:watch"));
+            assert!(name.1 + name.3 <= game.1, "{os:?}: the game under it");
+            if pictured {
+                assert!(game.0 + game.2 <= watch.0, "{os:?}: 观看 beside it");
+            } else {
+                assert!(game.1 + game.3 <= watch.1, "{os:?}: 观看 under it");
+            }
+
+            app.tap("id:watch");
+            until(&mut app, "the share", |a| {
+                a.count("id:share-view") == 1 && a.count("id:share-still") == 0
+            });
+        }
     });
 }
 

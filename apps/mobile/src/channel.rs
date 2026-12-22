@@ -5,6 +5,7 @@
 //! columns; at the bottom the call bar, or 加入语音 out of voice.
 
 use howl_ui::core::{ChannelId, UserId};
+use howl_ui::images::Face;
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::scene::{self, Mark, Phase, full_name, spoken_person};
@@ -13,7 +14,7 @@ use howl_ui::strings;
 use howl_ui::theme::{PHONE, colors, dimmed, half, weight};
 use nsh_core::prelude::*;
 
-use nsh_core::element::HeaderTitleAlign;
+use nsh_core::element::{HeaderTitleAlign, ImageSrc};
 
 use crate::look::{admin_tag, avatar, dot, icon, label, signal_icon, styled, voice_mark, you_tag};
 use crate::state::{Page, Sheet, Side, State};
@@ -267,7 +268,7 @@ fn tiles(state: State) -> impl IntoElement {
 /// One share: while this user watches it, its picture with the sharer's
 /// name and a close button, and a tap opens its page; this
 /// user's own, its preview with who watches, and a tap fills the page
-/// with that; else the sharer on their color, what they share, and 观看.
+/// with that; else the tile that offers it.
 /// No picture comes for a share this user does not watch.
 fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
     let l = &PHONE;
@@ -279,7 +280,6 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
     };
     let face = move || state.face(user);
     let watched = move || state.live.watch().is_some_and(|w| w.sharer == user);
-    let watchable = move || member().is_some_and(|m| state.live.can_watch(&m));
     let mine = move || state.live.room().is_some_and(|r| r.me == user);
     let base = move || {
         view()
@@ -324,25 +324,11 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
                 },
             ))
             .child(
-                view()
+                name_chip(face, name)
                     .absolute()
                     .left(px(l.tile_inset))
                     .bottom(px(l.tile_inset))
-                    .h(px(l.chip))
-                    .pl(px(l.message_line_gap))
-                    .pr(px(l.tile_inset))
-                    .rounded_full()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(l.tag_gap))
-                    .bg(move || colors().fill_on_picture)
-                    .accessibility_elements_hidden(true)
-                    .child(avatar(face, l.chip_avatar, || false, || None))
-                    .child(
-                        label(name, l.emphasis)
-                            .font_weight(weight(l.semibold))
-                            .text_color(move || colors().text_on_accent),
-                    ),
+                    .accessibility_elements_hidden(true),
             )
             .child(
                 view()
@@ -366,74 +352,211 @@ fn tile(state: State, user: UserId, width: impl Fn() -> f32 + Copy + 'static) ->
             )
     })
     .otherwise(move || {
-        when(mine, move || preview_tile(state, user, width)).otherwise(move || {
-            base()
-                .items_center()
-                .justify_center()
-                .gap(px(l.card_gap))
-                .bg(move || colors().surface_media)
-                .test_id("share-tile")
-                .child(
-                    view()
-                        .rounded_full()
-                        .child(avatar(face, l.tile_avatar, || false, || None)),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(l.tag_gap))
-                        .text_color(move || colors().media_text)
-                        .role(AccessibilityRole::Text)
-                        .label(move || {
-                            member()
-                                .map(|m| share::shares(&name(), &m))
-                                .unwrap_or_default()
-                        })
-                        .child(icon("screen", l.icon_small_key))
-                        .child(
-                            label(
-                                move || {
-                                    member()
-                                        .map(|m| share::shares(&name(), &m))
-                                        .unwrap_or_default()
-                                },
-                                l.emphasis,
-                            )
-                            .font_weight(weight(l.semibold))
-                            .accessibility_elements_hidden(true),
-                        ),
-                )
-                .child(when(watchable, move || {
-                    view()
-                        .h(px(l.watch_button))
-                        .px(px(l.watch_pad))
-                        .rounded_full()
-                        .justify_center()
-                        .bg(move || colors().action)
-                        .hit_slop(crate::look::reach(l.watch_button))
-                        .role(AccessibilityRole::Button)
-                        .label(move || {
-                            member()
-                                .map(|m| share::badge_label(true, &m))
-                                .unwrap_or_default()
-                        })
-                        .key_feedback()
-                        .test_id("watch")
-                        .on_press(move || {
-                            if let Some(m) = member() {
-                                state.watch_share(&m);
-                            }
-                        })
-                        .child(
-                            label(strings::WATCH, l.emphasis)
-                                .font_weight(weight(l.semibold))
-                                .text_color(move || colors().action_on)
-                                .accessibility_elements_hidden(true),
-                        )
-                }))
-        })
+        when(mine, move || preview_tile(state, user, width))
+            .otherwise(move || unwatched(state, user, base()))
     })
+}
+
+/// The sharer's name with their face, on a picture.
+fn name_chip(face: impl Fn() -> Face + 'static, name: impl Fn() -> String + 'static) -> View {
+    let l = &PHONE;
+    view()
+        .h(px(l.chip))
+        .max_w(relative(1.0))
+        .pl(px(l.message_line_gap))
+        .pr(px(l.tile_inset))
+        .rounded_full()
+        .flex_row()
+        .items_center()
+        .gap(px(l.tag_gap))
+        .bg(move || colors().fill_on_picture)
+        .child(avatar(face, l.chip_avatar, || false, || None))
+        .child(
+            label(name, l.emphasis)
+                .font_weight(weight(l.semibold))
+                .text_color(move || colors().text_on_accent)
+                .truncate()
+                .flex_shrink(1.0),
+        )
+}
+
+/// A share this user does not watch, on `tile`. Its newest picture fills
+/// the tile, with the sharer where the watched tile names them, the game
+/// they play and 观看 on a shade. Before there is a picture, the sharer on
+/// the tile's color, what they share, the game and 观看.
+fn unwatched(state: State, user: UserId, tile: View) -> impl IntoElement {
+    let l = &PHONE;
+    let member = move || state.member(user);
+    let name = move || {
+        member()
+            .map(|m| full_name(&m.name, m.suffix.as_deref(), false))
+            .unwrap_or_default()
+    };
+    let face = move || state.face(user);
+    // Each source is an image of its own to the caches, so only a new
+    // picture may make one.
+    let still = computed(move || member().and_then(|m| m.still));
+    let picture = computed(move || {
+        let s = still.get()?;
+        Some(ImageSrc::rgba(s.width, s.height, s.rgba))
+    });
+    let playing = computed(move || {
+        let game = member()?.playing?;
+        Some(scene::game_name(&game).to_owned())
+    });
+    let said = move || {
+        member()
+            .map(|m| share::tile_label(&name(), &m))
+            .unwrap_or_default()
+    };
+    let game = move |color: fn() -> Rgba| {
+        when(
+            move || playing.with(Option::is_some),
+            move || {
+                label(move || playing.get().unwrap_or_default(), l.footnote)
+                    .text_color(color)
+                    .truncate()
+                    .max_w(relative(1.0))
+                    .accessibility_elements_hidden(true)
+                    .test_id("share-game")
+            },
+        )
+    };
+    let shown = move || {
+        view()
+            .absolute()
+            .inset_0()
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .accessibility_elements_hidden(true)
+                    .child(
+                        image(move || picture.get().expect("shown only with a picture"))
+                            .object_fit(ResizeMode::Cover)
+                            .size_full()
+                            .test_id("share-still"),
+                    )
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .bottom(px(0.0))
+                            .h(px(l.tile_shade))
+                            .bg_linear_to_b()
+                            .gradient_from(move || colors().clear)
+                            .gradient_to(move || colors().shade_media),
+                    ),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .left(px(l.tile_inset))
+                    .right(px(l.tile_inset))
+                    .bottom(px(l.tile_inset))
+                    .flex_row()
+                    .items_end()
+                    .gap(px(l.card_gap))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .items_start()
+                            .gap(px(l.tag_gap))
+                            .role(AccessibilityRole::Text)
+                            .label(said)
+                            .child(name_chip(face, name).accessibility_elements_hidden(true))
+                            .child(game(|| colors().text_on_accent)),
+                    )
+                    .child(watch_key(state, user)),
+            )
+    };
+    let waiting = move || {
+        view()
+            .absolute()
+            .inset_0()
+            .px(px(l.tile_inset))
+            .items_center()
+            .justify_center()
+            .gap(px(l.card_gap))
+            .child(
+                view()
+                    .rounded_full()
+                    .child(avatar(face, l.tile_avatar, || false, || None)),
+            )
+            .child(
+                view()
+                    .max_w(relative(1.0))
+                    .items_center()
+                    .gap(px(l.message_line_gap))
+                    .text_color(move || colors().media_text)
+                    .role(AccessibilityRole::Text)
+                    .label(said)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(l.tag_gap))
+                            .child(icon("screen", l.icon_small_key))
+                            .child(
+                                label(
+                                    move || {
+                                        member()
+                                            .map(|m| share::shares(&name(), &m))
+                                            .unwrap_or_default()
+                                    },
+                                    l.emphasis,
+                                )
+                                .font_weight(weight(l.semibold))
+                                .accessibility_elements_hidden(true),
+                            ),
+                    )
+                    .child(game(|| colors().media_text)),
+            )
+            .child(watch_key(state, user))
+    };
+    tile.bg(move || colors().surface_media)
+        .test_id("share-tile")
+        .child(when(move || picture.with(Option::is_some), shown).otherwise(waiting))
+}
+
+/// 观看, where this user may watch `user`'s share.
+fn watch_key(state: State, user: UserId) -> impl IntoElement {
+    let l = &PHONE;
+    let member = move || state.member(user);
+    when(
+        move || member().is_some_and(|m| state.live.can_watch(&m)),
+        move || {
+            view()
+                .h(px(l.watch_button))
+                .px(px(l.watch_pad))
+                .flex_none()
+                .rounded_full()
+                .justify_center()
+                .bg(move || colors().action)
+                .hit_slop(crate::look::reach(l.watch_button))
+                .role(AccessibilityRole::Button)
+                .label(move || {
+                    member()
+                        .map(|m| share::badge_label(true, &m))
+                        .unwrap_or_default()
+                })
+                .key_feedback()
+                .test_id("watch")
+                .on_press(move || {
+                    if let Some(m) = member() {
+                        state.watch_share(&m);
+                    }
+                })
+                .child(
+                    label(strings::WATCH, l.emphasis)
+                        .font_weight(weight(l.semibold))
+                        .text_color(move || colors().action_on)
+                        .accessibility_elements_hidden(true),
+                )
+        },
+    )
 }
 
 /// This user's own share: its preview, as its watchers get it, which a

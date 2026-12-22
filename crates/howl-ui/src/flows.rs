@@ -62,6 +62,9 @@ define_flows! {
     /// (the phone: its tile on the room page, which a tap opens on a page
     /// with the channel's chat), and 停止观看 goes back to the call.
     WATCH = "watch",
+    /// The tile of a share this user does not watch shows its newest
+    /// picture and the game its sharer plays.
+    SHARE_PICTURE = "share_picture",
     /// 移除服务器, confirmed, forgets a saved server on this device; the next
     /// saved server shows, or with none the card that adds one.
     REMOVE_SERVER = "remove_server",
