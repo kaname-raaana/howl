@@ -135,11 +135,12 @@ pub trait Video: Send + Sync + 'static {
     fn most_fps(&self) -> u32 {
         60
     }
-    /// Whether the app lets the user move where a watch plays. Only then
-    /// does a watch keep up to the last minute, and ask for the keyframes
-    /// that bound what a seek decodes.
-    fn rewinds(&self) -> bool {
-        false
+    /// The most bytes a watch keeps to go back in, on an app that lets
+    /// the user move where a watch plays. Only then does a watch keep up
+    /// to the last minute, and ask for the keyframes that bound what a
+    /// seek decodes.
+    fn rewinds(&self) -> Option<usize> {
+        None
     }
     /// Starts capturing `source` and encoding it as `codec` in the layers
     /// of `layout`, until the encoding is dropped. A lower layer that
@@ -231,7 +232,7 @@ pub struct DeviceVideo {
     /// The one codec it encodes with, if it is held to one. It decodes
     /// that one and H.264.
     only: Option<Codec>,
-    rewinds: bool,
+    rewinds: Option<usize>,
 }
 
 impl DeviceVideo {
@@ -245,14 +246,15 @@ impl DeviceVideo {
         Self {
             screens: Screens::new(show, clear),
             only: None,
-            rewinds: false,
+            rewinds: None,
         }
     }
 
-    /// For an app that lets the user move where a watch plays.
-    pub fn rewinding(self) -> Self {
+    /// For an app that lets the user move where a watch plays: a watch
+    /// keeps at most `cap` bytes to go back in.
+    pub fn rewinding(self, cap: usize) -> Self {
         Self {
-            rewinds: true,
+            rewinds: Some(cap),
             ..self
         }
     }
@@ -649,7 +651,7 @@ impl Video for DeviceVideo {
         Box::new(self.decoding(Shows::Watch, failed))
     }
 
-    fn rewinds(&self) -> bool {
+    fn rewinds(&self) -> Option<usize> {
         self.rewinds
     }
 

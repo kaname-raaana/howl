@@ -157,6 +157,7 @@ pub fn room(members: Vec<Member>) -> Room {
         previewing: false,
         watch_layers: Default::default(),
         playback: Default::default(),
+        reach: 0,
         share_problem: None,
     }
 }

@@ -549,6 +549,8 @@ pub struct Watch {
     pub layers: WatchLayers,
     /// Where what it shows plays.
     pub playback: Playback,
+    /// How many whole seconds behind live it can go now.
+    pub reach: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -588,9 +590,7 @@ impl Watch {
     pub fn behind(&self) -> Option<String> {
         match self.playback {
             Playback::Live => None,
-            Playback::Behind { seconds, .. } => {
-                Some(format!("-{}:{:02}", seconds / 60, seconds % 60))
-            }
+            Playback::Behind { seconds, .. } => Some(scrub::label(seconds)),
         }
     }
 
@@ -602,6 +602,31 @@ impl Watch {
             Some(line) if line.get() != title => strings::spoken(&[&title, line.get()]),
             _ => title,
         }
+    }
+}
+
+/// The progress line of a watch: `MAX_REACH` seconds across whatever is
+/// kept, live at its right end.
+pub mod scrub {
+    use howl_client::MAX_REACH;
+
+    /// Where `seconds` behind live is, from 0 at the line's left end to 1
+    /// at its right. The part left of `Watch::reach` is out of reach.
+    pub fn fraction(seconds: u32) -> f64 {
+        1.0 - f64::from(seconds.min(MAX_REACH)) / f64::from(MAX_REACH)
+    }
+
+    /// The seconds behind live of a press or a drag at `fraction` of the
+    /// line, also past its ends, to give `Transport::To`: at most `reach`.
+    pub fn seconds(fraction: f64, reach: u32) -> u32 {
+        let back = (1.0 - fraction.clamp(0.0, 1.0)) * f64::from(MAX_REACH);
+        (back.round() as u32).min(reach)
+    }
+
+    /// `seconds` behind live, as the mark over the picture and a drag's
+    /// target say it: `-0:20`.
+    pub fn label(seconds: u32) -> String {
+        format!("-{}:{:02}", seconds / 60, seconds % 60)
     }
 }
 
@@ -638,6 +663,7 @@ pub fn watch(room: &Room) -> Option<Watch> {
         state,
         layers: room.watch_layers.clone(),
         playback: room.playback,
+        reach: room.reach,
     })
 }
 
@@ -1168,6 +1194,27 @@ mod tests {
             (w(&r).behind().as_deref(), w(&r).paused()),
             (Some("-0:09"), false)
         );
+    }
+
+    /// The watch passes on how far back it can go. Its progress line is a
+    /// minute across, live at its right end, and a drag stops at what is
+    /// kept and at the line's ends.
+    #[test]
+    fn the_progress_line_reaches_back_to_what_is_kept() {
+        let mut r = room(vec![member(1, 1, false), member(2, 1, true)]);
+        r.watch = Some(goal(2, ShareKind::Screen));
+        r.reach = 25;
+        let reach = watch(&r).unwrap().reach;
+        assert_eq!([60, 45, 0].map(scrub::fraction), [0.0, 0.25, 1.0]);
+        for (at, back) in [(1.0, 0), (0.99, 1), (0.75, 15), (0.5, 25), (0.0, 25)] {
+            assert_eq!(scrub::seconds(at, reach), back, "at {at}");
+        }
+        assert_eq!([-0.5, 1.5].map(|f| scrub::seconds(f, 60)), [60, 0]);
+        assert_eq!(scrub::seconds(0.2, 0), 0, "nothing kept");
+        for s in 0..=60 {
+            assert_eq!(scrub::seconds(scrub::fraction(s), 60), s, "round trip");
+        }
+        assert_eq!([7, 60].map(scrub::label), ["-0:07", "-1:00"]);
     }
 
     /// Back after a dropped link, the server has not listed its shares

@@ -1055,6 +1055,7 @@ mod tests {
             previewing: false,
             watch_layers: howl_client::WatchLayers::default(),
             playback: howl_client::Playback::Live,
+            reach: 0,
             share_problem: None,
         }
     }
