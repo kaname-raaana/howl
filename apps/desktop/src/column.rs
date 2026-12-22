@@ -595,11 +595,12 @@ fn group(
 /// One person or bot under their channel or group (28 high, one tree step
 /// in, on the guide line under its icon): the avatar with the speaking
 /// ring, the name, which a speaker shows strong in the accent, 你 after
-/// this user's, 机器人 after a bot's, the game they play in the
-/// room the name leaves, then the 直播 tag and the mic or sound mark. A press or a right click opens their popover beside the
-/// row, or a bot's card; this user's own row opens nothing. On a server
-/// that knows a status, the avatar shows its dot, and the hover the
-/// status, its text and the game whole. A drag takes them to another channel, as `drag` allows.
+/// this user's, 机器人 after a bot's, the game they play in the room these
+/// leave, then the 直播 tag and the mic or sound mark. A press or a right
+/// click opens their popover beside the row, or a bot's card; this user's
+/// own row opens nothing. On a server that knows a status, the avatar
+/// shows its dot, and the hover the status, its text and the game whole.
+/// A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     let status = move || {
