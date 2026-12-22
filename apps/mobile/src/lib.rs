@@ -26,6 +26,7 @@ mod parts;
 mod platform;
 mod preview;
 mod rail;
+mod seek;
 mod server_settings;
 mod settings;
 mod sheets;
@@ -70,6 +71,10 @@ const MENU_VIEW: &str = "howl/menu";
 /// While it is mounted, Android hides its navigation bar until a swipe in
 /// from an edge shows it for a while. NSH hides only the status bar.
 const NAV_BAR_HIDDEN: &str = "howl/nav-bar-hidden";
+
+/// Fills a view `PHONE.hit` high whose drags Android must not take as its
+/// back swipe where the view reaches a side of the screen.
+const EDGE_SWIPES_KEPT: &str = "howl/edge-swipes-kept";
 
 #[native_module("howl/native")]
 fn native(registry: &mut Registry) {

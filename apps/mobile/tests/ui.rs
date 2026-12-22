@@ -3425,6 +3425,118 @@ fn the_watch_keys_pause_step_back_and_go_live() {
     });
 }
 
+/// The keys over the picture stand clear of each other, of the line under
+/// them and of the picture's sides, and the line is high enough for a
+/// finger.
+fn keys_clear(app: &Headless, os: Os) {
+    let of = |id: &str| {
+        let (x, y, w, h) = place(app, id);
+        (x, y, x + w, y + h)
+    };
+    let picture = of("id:share-view");
+    let line = of("id:seek");
+    assert!(line.3 - line.1 >= 44.0, "{os:?}: {line:?}");
+    let at = match app.count("id:at-live") {
+        1 => "id:at-live",
+        _ => "id:to-live",
+    };
+    let corner = [at, "id:share-volume", "id:fullscreen"].map(of);
+    let middle = ["id:back-10", "id:play-pause", "id:forward-10"].map(of);
+    let mut all = vec![line];
+    all.extend(corner);
+    all.extend(middle);
+    for (i, a) in all.iter().enumerate() {
+        assert!(
+            a.0 >= picture.0 && a.1 >= picture.1 && a.2 <= picture.2 && a.3 <= picture.3,
+            "{os:?}: {a:?} in {picture:?}"
+        );
+        for b in &all[i + 1..] {
+            let apart = a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+            assert!(apart, "{os:?}: {a:?} over {b:?}");
+        }
+    }
+}
+
+/// The line under the picture's keys goes back to what is kept. A drag on
+/// it says where it would play and keeps the keys up; the watch goes there
+/// once the finger lifts, a paused one still paused, and at the right end
+/// it is live. The keys and the line fit an upright phone's picture.
+#[test]
+fn a_drag_on_the_line_picks_where_the_watch_plays() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, _xu, video) = watching(os, dir, &link);
+        let off = |a: &Headless| named(a, "前进 10 秒").is_some_and(|n| n.disabled);
+        let thumb = |a: &Headless| {
+            let (x, _, w, _) = place(a, "id:seek-thumb");
+            x + w / 2.0
+        };
+        // 暂停 keeps the keys up, so the line can be read.
+        app.tap("id:share-view");
+        app.wait_id("id:seek");
+        app.tap("role:button[暂停]");
+        until(&mut app, "held, with some seconds kept", |a| {
+            // With nothing kept that part has no width, so no place.
+            named(a, "播放").is_some()
+                && a.count("id:seek-kept") == 1
+                && place(a, "id:seek-kept").2 >= 40.0
+        });
+        keys_clear(&app, os);
+
+        // The finger goes down in the middle, half a minute back.
+        let (x, _, width, _) = place(&app, "id:seek");
+        let minute = width - 20.0;
+        let to = |seconds: f32| point(px(minute * (0.5 - seconds / 60.0)), px(0.0));
+        app.drag_and_hold("id:seek", to(3.0), DragOptions::default())
+            .unwrap();
+        until(&mut app, "the place under the finger", |a| {
+            behind(a) == Some(3)
+        });
+        let finger = x + width / 2.0 + to(3.0).x.0;
+        assert!((thumb(&app) - finger).abs() <= 1.0, "{os:?}");
+        app.drop_held().unwrap();
+        until(&mut app, "there, still held", |a| {
+            named(a, "播放").is_some() && !off(a) && behind(a) >= Some(4)
+        });
+        app.tap("role:button[播放]");
+        until(&mut app, "playing behind", |a| named(a, "暂停").is_some());
+
+        // The drag outlasts the wait that hides the keys.
+        let touched = std::time::Instant::now();
+        app.drag_and_hold("id:seek", to(2.0), DragOptions::default())
+            .unwrap();
+        let hidden = Duration::from_millis(howl_ui::theme::DURATION_CONTROLS as u64 + 500);
+        let decoded = video.decoded();
+        until(&mut app, "the share playing on past that wait", |_| {
+            video.decoded() > decoded && touched.elapsed() > hidden
+        });
+        assert_eq!(behind(&app), Some(2), "{os:?}: the keys and the place stay");
+        app.drop_held().unwrap();
+        until(&mut app, "two seconds behind", |a| {
+            !off(a) && behind(a).is_some_and(|s| (2..=3).contains(&s))
+        });
+        until(&mut app, "the keys gone", |a| a.count("id:watch-keys") == 0);
+        assert_eq!(app.count("id:page-watch"), 1, "{os:?}: no swipe back");
+
+        app.tap("id:share-view");
+        app.wait_id("id:seek");
+        app.drag("id:seek", to(-5.0), DragOptions::default())
+            .unwrap();
+        until(&mut app, "live at the right end", |a| {
+            a.count("id:at-live") == 1 && off(a)
+        });
+
+        watch_key(&mut app, "全屏");
+        app.set_viewport(size(px(844.0), px(390.0))).unwrap();
+        until(&mut app, "the line in fullscreen", |a| {
+            a.count("id:close-chat") == 0
+                && a.count("id:seek") == 1
+                && place(a, "id:seek").2 != width
+        });
+        keys_clear(&app, os);
+    });
+}
+
 /// Back from the watch page while its keys show: their wait to hide
 /// ends with the page, so nothing reads the page's state once it is gone.
 #[test]

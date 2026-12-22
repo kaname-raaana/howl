@@ -429,6 +429,8 @@ words! {
     AT_LIVE: "直播", "Live";
     /// Takes a watch that plays behind back to what comes.
     BACK_TO_LIVE: "回到直播", "Back to live";
+    /// The line over the last minute of a watched share.
+    PLAYBACK_POSITION: "回放位置", "Playback position";
     // Why a share or a watch ended or never began.
     SHARE_TOO_MANY_SHARES: "频道内的共享已满", "Too many shares in this channel";
     SHARE_TOO_MANY_WATCHERS: "观看人数已满", "Too many viewers";

@@ -6,8 +6,8 @@
 //! Back returns to the channel's page, where the watch goes on in its
 //! tile. A tap on the picture shows its keys: 后退 10 秒, 播放 or 暂停,
 //! and 前进 10 秒 in the middle; 直播, or how far behind live it plays and
-//! 回到直播, at the bottom; 共享音量 and 全屏 in the corner. Fullscreen
-//! turns the page to landscape with no system bars or header; the mic key
+//! 回到直播, at the bottom; 共享音量 and 全屏 in the corner; and the line of
+//! the last minute under them. Fullscreen turns the page to landscape with no system bars or header; the mic key
 //! stays over the picture, and 聊天 among the keys opens the chat beside
 //! it. Back or the key turns it back.
 
@@ -19,7 +19,7 @@ use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::media::{Shows, screen_view};
 use howl_ui::motion::{self, Feedback, Presence};
-use howl_ui::share::layer_menu;
+use howl_ui::share::{layer_menu, scrub};
 use howl_ui::task::owned;
 use howl_ui::{stats, strings};
 use nsh_base::MenuButtonItem;
@@ -28,8 +28,9 @@ use nsh_core::prelude::*;
 
 use crate::call::{MicTone, has_mic, mic_glyph, mic_key, mic_tone};
 use crate::chat::{self, Fit};
-use crate::look::{MONO, avatar, dot, icon, ios, label, live_tag, picture_key, reach, square};
+use crate::look::{MONO, avatar, dot, icon, ios, label, live_tag, picture_key, square};
 use crate::parts::menu_key;
+use crate::seek::{self, Seek};
 use crate::state::{Page, Sheet, State};
 use howl_ui::theme::{DURATION_CONTROLS, PHONE, SPACE_3, colors, weight};
 
@@ -309,13 +310,16 @@ fn back_swipe(state: State, fullscreen: bool, v: View) -> View {
 }
 
 /// Whether the keys over the picture show: from a tap on it until
-/// `DURATION_CONTROLS` after the last touch, or on while it holds still.
+/// `DURATION_CONTROLS` after the last touch, or on while it holds still or
+/// a finger is on its line.
 #[derive(Clone, Copy)]
 struct Controls {
     state: State,
     shown: Signal<bool>,
     /// Touches so far, so only the last one's wait hides the keys.
     touches: Signal<u64>,
+    /// The place picked on the line.
+    seek: Seek,
     /// The page's, which owns the signals: the wait to hide the keys
     /// goes with them. A key's own view may go first, as the play key
     /// is made again when it turns to pause.
@@ -328,6 +332,7 @@ impl Controls {
             state,
             shown: signal(false),
             touches: signal(0),
+            seek: Seek::new(state),
             owner: Owner::current(),
         }
     }
@@ -349,7 +354,8 @@ impl Controls {
             owned(async move {
                 timer(Duration::from_millis(DURATION_CONTROLS as u64)).await;
                 let paused = untracked(|| self.state.live.watch()).is_some_and(|w| w.paused());
-                if self.touches.get_untracked() == touch && !paused {
+                let stay = paused || self.seek.held();
+                if self.touches.get_untracked() == touch && !stay {
                     self.shown.set(false);
                 }
             })
@@ -375,24 +381,62 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
     let insets = move || ChatAt::of(state).insets();
     let paused = computed(move || watch().is_some_and(|w| w.paused()));
     let p = visible.progress;
+    let at_live = move || controls.seek.seconds() == 0;
+    let under = computed(move || ChatAt::of(state) == ChatAt::Under);
+    let sized = move |portrait: f32, wide: f32| match under.get_untracked() {
+        true => portrait,
+        false => wide,
+    };
     let step = move |glyph, word: Word, id, transport| {
-        picture_key(glyph, l.step_key, l.step_icon)
+        let size = sized(l.step_key_portrait, l.step_key);
+        picture_key(glyph, size, sized(l.step_icon_portrait, l.step_icon))
             .label(word)
             .test_id(id)
             .on_press(move || controls.send(transport))
     };
-    let play = dynamic(move || {
-        let (glyph, word, transport) = match paused.get() {
-            true => ("play", strings::PLAY, Transport::Play),
-            false => ("pause", strings::PAUSE, Transport::Pause),
-        };
-        view().map(|v| motion::enter(v, 0.0, 0.89)).child(
-            picture_key(glyph, l.play_key, l.play_icon)
-                .label(word)
-                .test_id("play-pause")
-                .on_press(move || controls.send(transport)),
-        )
-    });
+    let play = move || {
+        let size = sized(l.play_key_portrait, l.play_key);
+        let icon = sized(l.play_icon_portrait, l.play_icon);
+        dynamic(move || {
+            let (glyph, word, transport) = match paused.get() {
+                true => ("play", strings::PLAY, Transport::Play),
+                false => ("pause", strings::PAUSE, Transport::Pause),
+            };
+            view().map(|v| motion::enter(v, 0.0, 0.89)).child(
+                picture_key(glyph, size, icon)
+                    .label(word)
+                    .test_id("play-pause")
+                    .on_press(move || controls.send(transport)),
+            )
+        })
+    };
+    let transport = move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(sized(l.transport_gap_portrait, l.transport_gap)))
+            .pointer_events(PointerEvents::BoxNone)
+            .child(step(
+                "back-10",
+                strings::BACK_10,
+                "back-10",
+                Transport::Back,
+            ))
+            .child(play())
+            .child(
+                step(
+                    "forward-10",
+                    strings::FORWARD_10,
+                    "forward-10",
+                    Transport::Forward,
+                )
+                .disabled(live)
+                .opacity(move || if live() { l.disabled } else { 1.0 }),
+            )
+    };
+    // The line is under the keys of the bottom row, whose touches end
+    // where it begins.
+    let row = move || px(insets().2 + l.hit);
     visible
         .fade(fill(view()))
         .test_id("watch-keys")
@@ -416,40 +460,43 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
                 .pointer_events(PointerEvents::BoxNone)
                 .child(
                     view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(l.transport_gap))
+                        // Half of a margin moves what is centered.
+                        .mb(move || match under.get() {
+                            true => px(2.0 * l.transport_lift),
+                            false => px(0.0),
+                        })
                         .bind_scale(&p.interpolate(&[0.0, 0.84, 1.0], &[0.78, 1.016, 1.0]))
                         .pointer_events(PointerEvents::BoxNone)
-                        .child(step(
-                            "back-10",
-                            strings::BACK_10,
-                            "back-10",
-                            Transport::Back,
-                        ))
-                        .child(play)
-                        .child(
-                            step(
-                                "forward-10",
-                                strings::FORWARD_10,
-                                "forward-10",
-                                Transport::Forward,
-                            )
-                            .disabled(live)
-                            .opacity(move || if live() { l.disabled } else { 1.0 }),
-                        ),
+                        // Made again as the phone turns: a key's size is
+                        // its glass's and its glyph's too.
+                        .child(dynamic(move || {
+                            under.get();
+                            untracked(transport)
+                        })),
                 ),
         )
-        // The corner keys stay clear of the home indicator, the navigation
-        // bar, and in landscape the camera housing.
+        // The line and the corner keys stay clear of the home indicator,
+        // the navigation bar, and in landscape the camera housing.
+        .child(
+            seek::line(
+                controls.seek,
+                move || controls.touch(),
+                move |transport| controls.send(transport),
+            )
+            .absolute()
+            .left(move || px(insets().0))
+            .right(move || px(insets().1))
+            .bottom(move || px(insets().2))
+            .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0])),
+        )
         .child(
             view()
                 .absolute()
                 .left(move || px(insets().0 + l.tile_inset))
-                .bottom(move || px(insets().2 + l.tile_inset))
+                .bottom(row)
                 .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .child(
-                    when(live, || {
+                    when(at_live, || {
                         view().test_id("at-live").child(live_tag(strings::AT_LIVE))
                     })
                     .otherwise(move || to_live(controls)),
@@ -459,7 +506,7 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
             view()
                 .absolute()
                 .right(move || px(insets().1 + l.tile_inset))
-                .bottom(move || px(insets().2 + l.tile_inset))
+                .bottom(row)
                 .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .flex_row()
                 .gap(px(l.picture_keys_gap))
@@ -473,8 +520,8 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
 }
 
 /// A small key in the picture's corner, its glyph and name as `face`
-/// gives them. Its touches reach the touch target, half way to the key
-/// beside it.
+/// gives them. Its touches reach the touch target: half way to the key
+/// beside it, and up, away from the line under it.
 fn corner_key(
     controls: Controls,
     face: impl Fn() -> (&'static str, String) + 'static,
@@ -490,7 +537,7 @@ fn corner_key(
             .hit_slop(EdgeInsets {
                 left: side,
                 right: side,
-                ..reach(l.tile_close)
+                ..above(l.tile_close)
             })
             .label(name)
             .test_id(id)
@@ -563,21 +610,24 @@ fn fullscreen_key(controls: Controls) -> impl IntoElement {
     )
 }
 
+/// What a key `size` high adds above it to reach the touch target.
+fn above(size: f32) -> EdgeInsets {
+    EdgeInsets {
+        top: Points((PHONE.touch - size).max(0.0)),
+        ..EdgeInsets::default()
+    }
+}
+
 /// How far behind live the watch plays, on a key that goes back to live.
+/// While a finger is on the line, how far behind it would play.
 fn to_live(controls: Controls) -> impl IntoElement {
     let l = &PHONE;
-    let state = controls.state;
-    let playback = move || state.live.watch().map(|w| w.playback);
-    let behind = move || {
-        let watch = state.live.watch();
-        watch.and_then(|w| w.behind()).unwrap_or_default()
-    };
+    let seconds = move || controls.seek.seconds();
     let spoken = move || {
-        let seconds = match playback() {
-            Some(howl_ui::core::Playback::Behind { seconds, .. }) => seconds,
-            _ => 0,
-        };
-        strings::spoken(&[strings::BACK_TO_LIVE.get(), &strings::behind_live(seconds)])
+        strings::spoken(&[
+            strings::BACK_TO_LIVE.get(),
+            &strings::behind_live(seconds()),
+        ])
     };
     view()
         .h(px(l.chip))
@@ -590,10 +640,11 @@ fn to_live(controls: Controls) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(spoken)
         .test_id("to-live")
+        .hit_slop(above(l.chip))
         .tile_feedback()
         .on_press(move || controls.send(Transport::Live))
         .child(
-            label(behind, l.emphasis)
+            label(move || scrub::label(seconds()), l.emphasis)
                 .font_family(MONO)
                 .text_color(move || colors().text_on_accent),
         )
