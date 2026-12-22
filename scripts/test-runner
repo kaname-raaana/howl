@@ -1,0 +1,112 @@
+#!/usr/bin/env perl
+# Starts one test executable, for cargo on macOS (.cargo/config.toml) and for
+# gate.sh. macOS 27.3 went down twice while a Screen Sharing session, which
+# encodes the screen in hardware, ran beside Howl's video tests and UI tests.
+# To keep that mix from coming back, on a Mac:
+# 1. While someone views its screen, the tests that open a video codec or
+#    capture a window do not run, which stderr says as "NOT RUN", and every
+#    other executable runs alone.
+# 2. Otherwise an executable with such tests runs alone, the rest together.
+# "Alone" holds for the whole machine: every worktree and session takes one
+# lock. A viewer who connects while a test runs is not seen.
+# Usage: CARGO_MANIFEST_DIR=<the test's package> scripts/test-runner EXECUTABLE [ARG...]
+use strict;
+use warnings;
+use Errno qw(EINTR);
+use Fcntl qw(:flock);
+use File::Basename qw(basename);
+
+my ($exe, @args) = @ARGV;
+$| = 1;
+
+# `cargo run` and doc tests come here too: only a test executable has cargo's
+# hash in its name.
+my ($name) = basename($exe) =~ /^(.+)-[0-9a-f]{16}$/;
+unless ($^O eq 'darwin' && defined $name) {
+    exec { $exe } $exe, @args or die "test-runner: $exe: $!\n";
+}
+my $package = basename($ENV{CARGO_MANIFEST_DIR} // die "test-runner: CARGO_MANIFEST_DIR is not set\n");
+my $test = "$package/$name";
+
+# The tests that open a video codec or capture: all of a package, or in one
+# executable those whose names start so, and how many there are at least.
+my %some = (
+    'howl-client/cli' => ['share::', 3],
+    'howl-client/howl_client' => ['video::tests::a_device_', 2],
+);
+my $all = $package eq 'howl-video';
+my ($prefix, $least) = @{ $some{$test} // [] };
+if ($prefix) {
+    open(my $out, '-|', $exe, '--list') or die "test-runner: $exe: $!\n";
+    my @tests = <$out>;
+    close $out or die "test-runner: $test does not list its tests\n";
+    # The command-line program of howl-client builds a howl_client as its
+    # library does, and has no video module.
+    if ($name eq 'howl_client' && !grep { /^video::/ } @tests) {
+        undef $prefix;
+    } elsif ((grep { /^\Q$prefix\E.*: test$/ } @tests) < $least) {
+        # A renamed test must not slip past the list above.
+        die "test-runner: $test has fewer than $least tests named $prefix*: update scripts/test-runner\n";
+    }
+}
+
+# screensharingd holds a power assertion while a viewer is connected. Not
+# netstat: under cargo macOS shows it an empty table and no error. An answer
+# that is not whole counts as a viewer.
+sub viewed {
+    my $list = `pmset -g assertions 2>/dev/null`;
+    return $? != 0 || $list !~ /Assertion status system-wide/ || $list =~ /\(screensharingd\)/;
+}
+
+my $umask = umask 0;
+open(my $lock, '>>', '/tmp/howl-tests.lock') or die "test-runner: /tmp/howl-tests.lock: $!\n";
+umask $umask;
+# A viewer may connect during the wait, so the answer that counts is the one
+# after it; it may ask for the lock alone.
+my $viewed = viewed();
+while (1) {
+    my $alone = $viewed || $all || $prefix;
+    my $mode = $alone ? LOCK_EX : LOCK_SH;
+    unless (flock($lock, $mode | LOCK_NB)) {
+        print STDERR "test-runner: waiting for other Howl tests on this Mac\n";
+        1 until flock($lock, $mode) || !$!{EINTR};
+    }
+    $viewed = viewed();
+    last if $alone || !$viewed;
+    flock($lock, LOCK_UN);
+}
+if ($viewed && ($all || $prefix)) {
+    # With --exact, --skip needs a whole name, so nothing of it runs.
+    my $none = $all || grep { $_ eq '--exact' } @args;
+    print STDERR "test-runner: NOT RUN: $test", $none ? '' : " $prefix*", ": this Mac's screen is shared\n";
+    exit 0 if $none;
+    push @args, '--skip', $prefix;
+}
+
+# macOS drops DYLD_* from what its own perl starts, so it is set again: a
+# proc-macro crate's unit tests link libstd from there.
+my $rustc = $ENV{RUSTC} // 'rustc';
+chomp(my $libs = `"$rustc" --print target-libdir`);
+die "test-runner: $rustc names no library directory\n" if $? != 0;
+$ENV{DYLD_FALLBACK_LIBRARY_PATH} = "$libs:$ENV{HOME}/lib:/usr/local/lib:/usr/lib";
+
+# This process holds the lock and not the test: what a test leaves running,
+# as Xcode's ibtoold after actool, would hold it for minutes.
+my @signals = qw(INT TERM HUP);
+my $pid;
+for my $signal (@signals) {
+    $SIG{$signal} = sub { kill $signal, $pid if $pid };
+}
+$pid = fork // die "test-runner: fork: $!\n";
+unless ($pid) {
+    $SIG{$_} = 'DEFAULT' for @signals;
+    exec { $exe } $exe, @args or die "test-runner: $exe: $!\n";
+}
+1 while waitpid($pid, 0) == -1 && $!{EINTR};
+# Ends as the test did, by its signal or with its code.
+if (my $signal = $? & 127) {
+    $SIG{$_} = 'DEFAULT' for @signals;
+    kill $signal, $$;
+    exit 128 + $signal;
+}
+exit($? >> 8);
