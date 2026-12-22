@@ -6,10 +6,11 @@ use howl_proto::{
     Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
     ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, Invoke, KEPT_MENTIONS, KEPT_SAYS,
-    LaneId, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE, PRESENCE_LINES,
-    PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose, RELAY_BITRATES, SayId,
-    Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId,
-    VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
+    LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
+    PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose,
+    RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token,
+    UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants,
+    invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -44,8 +45,9 @@ pub(crate) const WRITES: usize = OUTBOX / 2;
 
 /// The answers one session may have waiting for the disk. One that asks
 /// for more is dropped as too slow, so a disk that refuses writes holds at
-/// most `MAX_ONLINE` times this.
-const HELD: usize = 16;
+/// most `MAX_ONLINE` times this. Twice what a link may ask at once, so a
+/// burst of invites drops no one while the disk works.
+const HELD: usize = 2 * MANAGE_BURST;
 
 /// How long the history and the extensions still count a user as where
 /// they were after their link was lost. A phone's link drops as it changes
@@ -2447,7 +2449,7 @@ mod tests {
                 admin: false,
             })
         };
-        for _ in 0..64 {
+        for _ in 0..=HELD {
             hub.act(ann.id, 1, ask());
             hub.settle();
         }

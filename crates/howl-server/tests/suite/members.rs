@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::common::{Session, bind, handshake, held, id, open, run, serve, start, start_running};
 use howl_proto::{
     ChannelId, ChannelInfo, ClientMsg, CloseReason, DEFAULT_RELAY_BITRATE, Denied, Keypair,
-    MAX_FILE, ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
+    MAX_FILE, RATE_BURST, ServerInfo, ServerMsg, Token, UserId, VoiceQuality,
 };
 use tokio::time::timeout;
 
@@ -442,6 +442,34 @@ async fn an_invite_is_answered_only_once_the_disk_keeps_it() {
     let found = "SELECT count(*) FROM invite WHERE token = ?1";
     let kept: i64 = side.query_row(found, [token.0], |row| row.get(0)).unwrap();
     assert_eq!(kept, 1);
+}
+
+/// As many invites as a link reads in a second wait for a slow disk, and
+/// each has its answer.
+#[tokio::test]
+async fn a_burst_of_invites_waits_for_the_disk_and_drops_no_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("server.db");
+    let (addr, key, admin, _running) = start_running(&["Lobby"], &db).await;
+    let mut ann = Session::join(addr, &key, "Ann", admin).await;
+    let side = rusqlite::Connection::open(&db).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON invite
+         BEGIN SELECT RAISE(ABORT, 'disk error'); END;";
+    side.execute_batch(refuse).unwrap();
+    for _ in 0..RATE_BURST {
+        ann.send(ClientMsg::Invite {
+            days: 1,
+            admin: false,
+        })
+        .await;
+    }
+    let early = timeout(Duration::from_millis(1500), ann.answer()).await;
+    assert!(early.is_err(), "{early:?}");
+    side.execute_batch("DROP TRIGGER refuse").unwrap();
+    for _ in 0..RATE_BURST {
+        let answer = timeout(Duration::from_secs(5), ann.answer()).await;
+        assert!(matches!(answer, Ok(ServerMsg::Invite { .. })), "{answer:?}");
+    }
 }
 
 /// One admin's invite that waits for the disk holds no one else's answer,

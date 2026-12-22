@@ -299,7 +299,7 @@ async fn every_move_is_answered_and_the_newest_wins() {
 }
 
 /// The channel of the next answer to a move of `who`.
-async fn moved(who: &mut Session) -> ChannelId {
+pub async fn moved(who: &mut Session) -> ChannelId {
     loop {
         if let ServerMsg::Moved {
             id,

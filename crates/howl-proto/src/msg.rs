@@ -84,10 +84,11 @@ pub const RATE_WINDOW: Duration = Duration::from_secs(1);
 /// `MOVE_BURST` and refills one in each `MOVE_REFILL`, as each move costs a
 /// `History` of up to about 64 KB. A move to the user's own channel does not
 /// count. A move beyond that waits until the budget has refilled one, and so
-/// does a later request that acts in the user's channel: a `Say` that names
-/// none, a `Share`, a `Watch`, or a `SetState` back into voice. A newer move
-/// replaces the one that waits, unless such a request waits behind it. Every
-/// other request goes at once. The budgets below refill the same way.
+/// does a later request that moves the user, as an admin's `MoveUser` of
+/// themselves, or acts in the user's channel: a `Say` that names none, a
+/// `Share`, a `Watch`, or a `SetState` back into voice. A newer move replaces
+/// the one that waits, unless such a request waits behind it. No other
+/// request waits for a move. The budgets below refill the same way.
 pub const MOVE_BURST: usize = 20;
 pub const MOVE_REFILL: Duration = Duration::from_millis(500);
 /// The budget of one link's renames and avatars, as each one goes to every

@@ -296,6 +296,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     let old = waiting.remove(old).unwrap();
                     // A client counts the answers to its moves.
                     if matches!(old, Request::Hub(Act::Msg(ClientMsg::Move(_)))) {
+                        budgets.unanswered += 1;
                         let act = Act::Stay;
                         if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
                             break Ending::Lost;
@@ -480,6 +481,9 @@ struct Budgets {
     /// them, and the channel follows the hub's word too, as an admin may
     /// move the user.
     channel: Option<ChannelId>,
+    /// The moves the hub has and has not answered: until it has, its word
+    /// on the channel is older than the last of them.
+    unanswered: usize,
     name: String,
     avatar: Option<Hash>,
     availability: (Availability, Option<String>),
@@ -503,6 +507,7 @@ impl Budgets {
             me,
             off,
             channel: None,
+            unanswered: 0,
             name,
             avatar,
             availability: (Availability::Online, None),
@@ -650,7 +655,10 @@ impl Budgets {
             _ => return,
         };
         match msg {
-            ClientMsg::Move(channel) => self.channel = Some(*channel),
+            ClientMsg::Move(channel) => {
+                self.channel = Some(*channel);
+                self.unanswered += 1;
+            }
             ClientMsg::SetState(state) => self.off = state.off,
             ClientMsg::Rename(name) => self.name.clone_from(name),
             ClientMsg::SetAvatar(avatar) => self.avatar = *avatar,
@@ -666,15 +674,21 @@ impl Budgets {
     /// Follows where the hub puts this user, as it tells the link.
     fn heard(&mut self, msg: &ServerMsg) {
         let me = self.me;
-        match msg {
+        let at = match msg {
             // A split Welcome may carry the user in an `Online` after it.
             ServerMsg::Welcome { users, .. } | ServerMsg::Online(users) => {
-                if let Some(mine) = users.iter().find(|u| u.id == me) {
-                    self.channel = Some(mine.channel);
-                }
+                users.iter().find(|u| u.id == me).map(|u| u.channel)
             }
-            ServerMsg::Moved { id, channel, .. } if *id == me => self.channel = Some(*channel),
-            _ => {}
+            ServerMsg::Moved { id, channel, by } if *id == me => {
+                if by.is_none() {
+                    self.unanswered = self.unanswered.saturating_sub(1);
+                }
+                Some(*channel)
+            }
+            _ => None,
+        };
+        if at.is_some() && self.unanswered == 0 {
+            self.channel = at;
         }
     }
 }
@@ -989,6 +1003,33 @@ mod tests {
             muted,
             ..Default::default()
         })
+    }
+
+    /// The answer to a move is older than the moves sent after it, so it
+    /// does not say where the user is, and no move back there goes free.
+    #[test]
+    fn an_answer_that_newer_moves_follow_leaves_the_channel() {
+        let me = UserId([2; 32]);
+        let now = Instant::now();
+        let mut budgets = Budgets::new(me, "Ann".into(), None, false);
+        let asks = |n| Request::Hub(Act::Msg(ClientMsg::Move(ChannelId(n))));
+        let moved = |n, by| ServerMsg::Moved {
+            id: me,
+            channel: ChannelId(n),
+            by,
+        };
+        budgets.spend(&asks(3), now);
+        budgets.spend(&asks(1), now);
+        budgets.heard(&moved(3, None));
+        assert_eq!(budgets.channel, Some(ChannelId(1)));
+        // An admin moves the user before the hub takes the second.
+        budgets.heard(&moved(2, Some(UserId([1; 32]))));
+        assert_eq!(budgets.channel, Some(ChannelId(1)));
+        // Channel 1 is gone, so the user stays where the admin put them.
+        budgets.heard(&moved(2, None));
+        assert_eq!(budgets.channel, Some(ChannelId(2)));
+        budgets.heard(&moved(3, Some(UserId([1; 32]))));
+        assert_eq!(budgets.channel, Some(ChannelId(3)));
     }
 
     /// The user's channel comes from whichever part of a split Welcome

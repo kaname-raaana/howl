@@ -40,11 +40,11 @@ const DISABLED_RETRY: Duration = Duration::from_secs(60);
 const RESTART_MIN: Duration = Duration::from_secs(1);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 /// One action per this, and one move per `MOVE_SPACING`, never more than
-/// any server takes: so the server holds none, and the socket never fills
-/// while the runner has events to read. Servers up to 0.1.7 take the
+/// any server takes: so the server holds none that comes as it was sent,
+/// and the socket does not fill while the runner has events to read. Servers up to 0.1.7 take the
 /// least: they read 10 actions in any second and pass on 4 moves in any
-/// 10 s, and there a move that waits holds back all the bot sends after
-/// it.
+/// 10 s. On any server a move that waits holds back all the bot sends
+/// after it.
 const ACT_SPACING: Duration = Duration::from_millis(100);
 const MOVE_SPACING: Duration = Duration::from_millis(2_500);
 /// A `say` the server could not queue, its database behind, goes again

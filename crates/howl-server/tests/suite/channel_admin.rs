@@ -1,6 +1,7 @@
 //! An admin's changes to the channels and moves of other users, seen from
 //! real sessions.
 
+use crate::channels::moved;
 use crate::common::{Session, held, start_at, start_running, start_with, wait_for};
 use howl_proto::{
     ChannelId, ChannelInfo, ClientMsg, Codec, Denied, Keypair, MANAGE_REFILL, MAX_CHANNELS,
@@ -229,8 +230,9 @@ async fn an_admin_whose_move_waits_deletes_a_channel_at_once() {
         let (addr, key, admin) = start_with(&["Lobby", "Side", "Back"]).await;
         let mut ann = Session::join(addr, &key, "Ann", admin).await;
         for n in 0..MOVE_BURST {
-            ann.send(ClientMsg::Move([SIDE, LOBBY][n % 2])).await;
-            ann.answer().await;
+            let channel = [SIDE, LOBBY][n % 2];
+            ann.send(ClientMsg::Move(channel)).await;
+            assert_eq!(moved(&mut ann).await, channel);
         }
         // They spent the second's reads too, and two moves are back by the
         // time the server reads on.

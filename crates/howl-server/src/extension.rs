@@ -21,9 +21,9 @@ use crate::{HandshakePermit, WRITE_TIMEOUT};
 
 /// The read and move budgets of each extension, by its key. They outlast
 /// its links, so a link that follows or replaces another starts with what
-/// the last one left: linking again buys no reads. Only a key the hub let
-/// in gets budgets, so they number at most the extensions registered
-/// while the server runs.
+/// the last one left: linking again buys no more than the one read that
+/// waits for the login. Only a key the hub let in gets budgets, so they
+/// number at most the extensions registered while the server runs.
 #[derive(Clone, Default)]
 pub struct Paces(Arc<Mutex<HashMap<UserId, Pace>>>);
 
