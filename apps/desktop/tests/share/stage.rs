@@ -21,7 +21,7 @@ fn shows(app: &Headless, selector: &str) -> bool {
     app.screen().layout(selector).unwrap().is_some()
 }
 
-fn track_layout_motion(app: &mut Headless, selector: &str) -> Arc<AtomicBool> {
+pub(super) fn track_layout_motion(app: &mut Headless, selector: &str) -> Arc<AtomicBool> {
     let target = app.screen().id(selector).unwrap();
     let moved = Arc::new(AtomicBool::new(false));
     let seen = moved.clone();
