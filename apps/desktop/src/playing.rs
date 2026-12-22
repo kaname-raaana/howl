@@ -81,7 +81,8 @@ pub fn watch(state: State) {
 }
 
 /// Keeps what the last look-up found, so Steam's files are read once for
-/// each game started.
+/// each game started. One that found nothing runs again at the next poll:
+/// Steam may be writing the files, or add a game just installed.
 #[derive(Default)]
 struct Finder {
     looked_up: Option<(u32, Option<AppInfo>)>,
@@ -93,12 +94,15 @@ impl Finder {
             self.looked_up = None;
             return None;
         };
-        if self.looked_up.as_ref().is_none_or(|(of, _)| *of != app) {
+        let new = self.looked_up.as_ref().is_none_or(|(of, _)| *of != app);
+        if new || matches!(self.looked_up, Some((_, None))) {
             let found = appinfo::look_up(&steam.dir, app);
             match &found {
-                Ok(Some(_)) => {}
-                Ok(None) => eprintln!("howl: Steam's files hold no data of app {app}"),
-                Err(e) => eprintln!("howl: Steam's data of app {app} does not read: {e}"),
+                Ok(None) if new => eprintln!("howl: Steam's files hold no data of app {app}"),
+                Err(e) if new => {
+                    eprintln!("howl: Steam's data of app {app} does not read: {e}");
+                }
+                _ => {}
             }
             self.looked_up = Some((app, found.ok().flatten()));
         }

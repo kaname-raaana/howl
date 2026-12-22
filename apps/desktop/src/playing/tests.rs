@@ -58,9 +58,10 @@ fn only_a_game_steam_vouches_for_is_played() {
     }
 }
 
-/// Steam's files are read as a game starts, and not again while it runs.
+/// Steam's files are read until they tell of the game, and not again while
+/// it runs.
 #[test]
-fn a_game_is_looked_up_once_each_time_it_starts() {
+fn a_game_is_looked_up_until_steams_data_tells_of_it() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("appcache");
     std::fs::create_dir_all(&cache).unwrap();
@@ -72,11 +73,14 @@ fn a_game_is_looked_up_once_each_time_it_starts() {
     };
     let mut finder = Finder::default();
     assert_eq!(finder.game(&steam), None, "Steam has no data of it");
-    std::fs::write(cache.join("appinfo.vdf"), v41(&[DOTA])).unwrap();
-    assert_eq!(finder.game(&steam), None, "not read again");
-    assert_eq!(finder.game(&Steam::default()), None, "the game ended");
+    let file = v41(&[DOTA]);
+    std::fs::write(cache.join("appinfo.vdf"), &file[..file.len() / 2]).unwrap();
+    assert_eq!(finder.game(&steam), None, "Steam is writing it");
+    std::fs::write(cache.join("appinfo.vdf"), &file).unwrap();
     let game = Game::new(570, "Dota 2", Some("刀塔 2"));
-    assert_eq!(finder.game(&steam), game, "started again");
+    assert_eq!(finder.game(&steam), game, "written");
     std::fs::remove_file(cache.join("appinfo.vdf")).unwrap();
     assert_eq!(finder.game(&steam), game, "kept while it runs");
+    assert_eq!(finder.game(&Steam::default()), None, "the game ended");
+    assert_eq!(finder.game(&steam), None, "looked up again");
 }
