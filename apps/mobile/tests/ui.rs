@@ -1721,8 +1721,8 @@ fn close_sheet(app: &mut Headless, depth: usize, root: &str) {
 /// and 添加扩展 shows a link with what it is for and copies it. The
 /// program that registers with it waits for an admin, marked so; its page
 /// starts the switches at what it asks for, and 批准 lets it in, where the
-/// server marks it 机器人 after the people of its channel and on its
-/// messages. 停用 and 启用 follow, and 移除扩展 once confirmed. As a member
+/// server marks it 机器人 in the tree's group of bots, after the people,
+/// and on its messages. 停用 and 启用 follow, and 移除扩展 once confirmed. As a member
 /// of another server: the members page lists an extension apart from the
 /// members, and it opens the bot's card, with nothing to manage.
 fn extensions(app: &mut Headless, os: Os) {
@@ -1768,7 +1768,7 @@ fn extensions(app: &mut Headless, os: Os) {
 
     app.tap(waiting);
     until(app, "the switches at what Dice asks for", |a| {
-        switch(a, "出现在频道") == Some(Checked::True)
+        switch(a, "显示在机器人列表") == Some(Checked::True)
             && switch(a, "发消息") == Some(Checked::True)
             && named(a, "批准").is_some()
             && named(a, "移除扩展").is_some()
@@ -1819,8 +1819,10 @@ fn extensions(app: &mut Headless, os: Os) {
     close_sheet(app, 2, "id:settings-extensions");
 
     let bot = "role:button[Dice，机器人]";
-    until(app, "Dice in the channel, marked", |a| {
-        a.count(bot) == 1 && a.count("text:机器人") == 1
+    until(app, "Dice in the bots' group alone, marked", |a| {
+        a.count(bot) == 1
+            && a.count(&format!("id:bots >> {bot}")) == 1
+            && a.count("id:bots >> text:机器人") == 2
     });
     assert!(
         place(app, me).1 < place(app, bot).1,
@@ -1881,7 +1883,7 @@ fn extensions(app: &mut Headless, os: Os) {
         a.count("role:header[Echo，机器人，离线]") == 1
     });
     assert!(
-        named(app, "管理扩展").is_none() && named(app, "出现在频道").is_none(),
+        named(app, "管理扩展").is_none() && named(app, "显示在机器人列表").is_none(),
         "{os:?}: a member reads the card, with nothing to manage"
     );
     close_sheet(app, 1, echo);

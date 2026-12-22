@@ -621,7 +621,7 @@ mod tests {
     }
 
     /// A bot that asks to hear its commands shows that ask right after
-    /// appearing in channels.
+    /// appearing in the bot list.
     #[test]
     fn the_sheet_lists_the_commands_scope_after_presence() {
         let e = ExtensionInfo {
@@ -630,7 +630,7 @@ mod tests {
         };
         let sheet = extension_sheet(&server(true), std::slice::from_ref(&e), e.id).unwrap();
         let labels: Vec<_> = sheet.scopes.iter().map(|s| s.label.get()).collect();
-        assert_eq!(labels[..2], ["出现在频道", "接收发给它的命令"]);
+        assert_eq!(labels[..2], ["显示在机器人列表", "接收发给它的命令"]);
         assert_eq!(labels.len(), 6);
         assert_eq!(labels[5], "读取成员上下线和语音状态");
     }
@@ -654,7 +654,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("出现在频道", true, false, false),
+                ("显示在机器人列表", true, false, false),
                 ("读取提到它的消息", true, false, false),
                 ("发消息", true, false, false),
             ]
@@ -691,7 +691,10 @@ mod tests {
             .collect();
         assert_eq!(
             held,
-            [("出现在频道", true, true), ("读取所有消息", false, true)]
+            [
+                ("显示在机器人列表", true, true),
+                ("读取所有消息", false, true)
+            ]
         );
         assert_eq!(active.chosen, Scopes::PRESENCE | Scopes::CHAT_READ);
         assert_eq!(active.buttons, [Disable, Remove]);

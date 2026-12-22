@@ -49,7 +49,7 @@ fn field(app: &Headless) -> String {
     text.unwrap_or_default().to_owned()
 }
 
-/// A bot that shows in its channel, hears its commands and says, and
+/// A bot that shows in the tree, hears its commands and says, and
 /// declares `commands`.
 fn wants(commands: &[(&str, &str, &str)]) -> Wants {
     let commands = (commands.iter())

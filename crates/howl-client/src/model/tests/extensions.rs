@@ -62,7 +62,8 @@ fn answers(t: &mut T) -> Vec<Update> {
 }
 
 /// The server marks a bot, and the mark stays with its member and its
-/// messages, also those the store kept for the next start.
+/// messages, also those the store kept for the next start. The bot is in
+/// no voice, though its wire state is a person's in voice.
 #[test]
 fn a_bot_shows_its_mark_on_its_member_and_its_messages() {
     let dir = tempfile::tempdir().unwrap();
@@ -74,10 +75,16 @@ fn a_bot_shows_its_mark_on_its_member_and_its_messages() {
     };
     let link = t.online(A, vec![dice.clone(), user(2, 1)]);
     let room = t.room(A);
-    let bots: Vec<_> = (room.members.iter()).map(|m| (m.id, m.bot)).collect();
+    let marks: Vec<_> = (room.members.iter())
+        .map(|m| (m.id, m.bot, m.in_voice))
+        .collect();
     assert_eq!(
-        bots,
-        [(dice.id, true), (UserId([2; 32]), false), (ME, false)]
+        marks,
+        [
+            (dice.id, true, false),
+            (UserId([2; 32]), false, true),
+            (ME, false, true)
+        ]
     );
     let said = howl_proto::Chat {
         bot: true,

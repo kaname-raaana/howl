@@ -78,6 +78,7 @@ pub fn bot(n: u8, channel: u32) -> Member {
     Member {
         name: format!("b{n}"),
         bot: true,
+        in_voice: false,
         ..member(n, channel)
     }
 }

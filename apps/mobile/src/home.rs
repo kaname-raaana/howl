@@ -1,14 +1,15 @@
 //! The root page: the server rail on the left, and beside it the card of
 //! the server in view. The card's bar holds the server's name, whose menu
 //! has the server's own items, and the invite key; under it the channel
-//! tree with the people in each channel's voice, then those out of voice.
+//! tree with the people in each channel's voice, then those out of
+//! voice, then the bots.
 //! A tap on a channel joins its voice and opens its room page, out of
 //! voice too; a long press offers 查看消息. A tap on a person
 //! opens their volume, a long press an admin's menu, and a tap on the
 //! LIVE tag of a person who shares watches them. Without a room it says
 //! why, with the one thing to do.
 
-use howl_ui::core::{Card, ChannelId, UserId};
+use howl_ui::core::{Card, ChannelId, Member, Room, UserId};
 use howl_ui::language::Word;
 use howl_ui::live::{self, core};
 use howl_ui::motion::{self, Feedback, Highlight};
@@ -320,24 +321,43 @@ fn list(state: State) -> impl IntoElement {
                                 |c| *c,
                                 move |c, _| channel(state, c.get_untracked(), current),
                             ))
-                            .child(out_of_voice(state)),
+                            .child(out_of_voice(state))
+                            .child(bots(state)),
                     ),
             )
         }))
 }
 
-/// The last group of the tree: the people online on the server who are in
-/// no voice, under 不在语音, as a channel lists its people.
+/// 不在语音, after the channels while anyone online is in no voice.
 fn out_of_voice(state: State) -> impl IntoElement {
+    group(
+        state,
+        "not-in-voice",
+        "headphones-off",
+        strings::NOT_IN_VOICE,
+        scene::out_of_voice,
+    )
+}
+
+/// 机器人, last in the tree while a bot is online.
+fn bots(state: State) -> impl IntoElement {
+    group(state, "bots", "plug", strings::BOTS, scene::bots)
+}
+
+/// A group of the tree that is no channel, while `of` lists anyone: its
+/// heading with their count, then each of them, as a channel lists its
+/// people.
+fn group(
+    state: State,
+    id: &'static str,
+    mark: &'static str,
+    title: Word,
+    of: fn(&Room) -> Vec<Member>,
+) -> impl IntoElement {
     let l = &PHONE;
     let people = move || {
         (state.live.room())
-            .map(|r| {
-                scene::out_of_voice(&r)
-                    .into_iter()
-                    .map(|m| m.id)
-                    .collect::<Vec<_>>()
-            })
+            .map(|r| of(&r).into_iter().map(|m| m.id).collect::<Vec<_>>())
             .unwrap_or_default()
     };
     let count = move || people().len().to_string();
@@ -345,7 +365,7 @@ fn out_of_voice(state: State) -> impl IntoElement {
         move || !people().is_empty(),
         move || {
             view()
-                .test_id("not-in-voice")
+                .test_id(id)
                 .child(
                     view()
                         .h(px(styled(l.row, l.material_row)))
@@ -355,7 +375,7 @@ fn out_of_voice(state: State) -> impl IntoElement {
                         .items_center()
                         .gap(px(l.icon_text))
                         .role(AccessibilityRole::Header)
-                        .label(move || strings::spoken(&[strings::NOT_IN_VOICE.get(), &count()]))
+                        .label(move || strings::spoken(&[title.get(), &count()]))
                         .child(
                             view()
                                 .w(px(l.icon_row))
@@ -363,10 +383,10 @@ fn out_of_voice(state: State) -> impl IntoElement {
                                 .items_center()
                                 .justify_center()
                                 .text_color(move || colors().text_tertiary)
-                                .child(icon("headphones-off", l.icon_row)),
+                                .child(icon(mark, l.icon_row)),
                         )
                         .child(
-                            label(strings::NOT_IN_VOICE, l.row_title)
+                            label(title, l.row_title)
                                 .font_weight(weight(l.medium))
                                 .text_color(move || colors().text_tertiary)
                                 .truncate()
