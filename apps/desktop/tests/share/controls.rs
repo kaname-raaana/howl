@@ -4,14 +4,19 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use crate::support::drive::{Driver, engine, named, open_chat, point_at_picture, until};
+use crate::support::drive::{
+    CHINESE, Driver, engine, named, nodes, open_chat, place, point_at_picture, start_speaking,
+    until,
+};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::{ServerKey, ShareSource};
 use nsh_core::desktop::WindowMode;
 use nsh_core::platform::Os;
+use nsh_core::prelude::{px, size};
 use nsh_core::time::Clock;
-use nsh_testing::Headless;
+use nsh_core::{Point, Points};
+use nsh_testing::{DragOptions, Headless};
 
 fn count(app: &Headless, id: &str) -> usize {
     app.screen().count(&format!("id:{id}")).unwrap()
@@ -81,33 +86,35 @@ fn the_controls_hide_once_the_pointer_rests_or_leaves() {
 }
 
 /// Tab reaches the keys out of sight and shows them for as long as it is
-/// on one.
+/// on one, and Space presses the one it is on: 停止观看, the first.
 #[test]
 fn the_keyboard_on_a_control_keeps_them_all() {
     let dirs = tempfile::tempdir().unwrap();
     let (mut app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
     run(&mut app, 4_000);
     assert!(!shown(&app));
-    let focused = |a: &Headless| {
-        a.screen()
-            .count("id:watch-controls >> focused")
-            .unwrap_or(0)
-    };
-    let _ = focused;
-    let mut on = false;
-    for _ in 0..80 {
-        app.press_key("tab").unwrap();
-        if shown(&app) {
-            on = true;
-            break;
+    let tab_to_a_control = |app: &mut Driver| {
+        for _ in 0..80 {
+            app.press_key("tab").unwrap();
+            if shown(app) {
+                return;
+            }
         }
-    }
-    assert!(on, "Tab came to a control");
+        panic!("Tab came to no control");
+    };
+    tab_to_a_control(&mut app);
     run(&mut app, 10_000);
     assert!(shown(&app));
     app.press("id:mic").unwrap();
     run(&mut app, 4_000);
     assert!(!shown(&app), "the focus left them");
+    tab_to_a_control(&mut app);
+    app.press_key("space").unwrap();
+    until(
+        &mut app,
+        "停止观看 pressed, not the picture held",
+        |a| count(a, "share-view") == 0,
+    );
 }
 
 /// 更多 keeps the bar under it while it is open.
@@ -148,4 +155,199 @@ fn m_mutes_the_share_but_not_from_a_field() {
     assert!(named(&app, "静音").is_some());
     let main = app.window_state("main").unwrap().unwrap();
     assert_eq!(main.mode, WindowMode::Normal);
+}
+
+/// The seconds behind live 回到直播 says; `None` live.
+fn behind(app: &Headless) -> Option<u32> {
+    let to_live = nodes(app)
+        .into_iter()
+        .find(|n| n.name.starts_with("回到直播，"))?;
+    let seconds = to_live.name.trim_start_matches("回到直播，比直播晚 ");
+    seconds.trim_end_matches(" 秒").parse().ok()
+}
+
+/// How far back the line's bright part goes, in seconds, and its left end.
+fn kept(app: &Headless) -> (f32, f32) {
+    // No layout yet right after the watch shows.
+    let of = |id| {
+        let layout = app.screen().layout(id).unwrap();
+        layout.map_or((0.0, 0.0), |l| (l.bounds.origin.x.0, l.bounds.size.width.0))
+    };
+    let ((x, kept), (_, lost)) = (of("id:watch-line"), of("id:watch-lost"));
+    (kept / (kept + lost).max(1.0) * 60.0, x)
+}
+
+/// The middle of the line's thumb, which its layout starts at and its
+/// drawing moves to.
+fn thumb(app: &Headless) -> f32 {
+    place(app, LINE).0
+}
+
+const LINE: &str = "role:adjustable[回放位置]";
+
+/// The line is a minute wide with live at its right end. Its thumb goes
+/// back with the pointer as far as the share is kept, 回到直播 says where
+/// to, and the watch goes there once the user lets go: the ends of the
+/// line hold still under the thumb while more is kept. What is not kept
+/// goes to the oldest place there is.
+#[test]
+fn the_line_takes_the_watch_back() {
+    let dirs = tempfile::tempdir().unwrap();
+    let video = FakeVideo::default();
+    let (mut app, _xu, _) = watching(dirs.path(), &video);
+    app.resume_clock().unwrap();
+    until(&mut app, "five seconds kept", |a| kept(a).0 >= 4.9);
+    point_at_picture(&mut app);
+    assert_eq!(behind(&app), None);
+    let (x, _, w, _) = place(&app, "id:watch-line");
+    let live = x + w;
+    assert!((thumb(&app) - live).abs() < 1.0, "live is the right end");
+    let line = place(&app, "id:watch-lost").2 + w;
+
+    let by = -3.0 / 60.0 * line;
+    let far = Point::new(Points(by), Points(0.0));
+    app.drag_and_hold(LINE, far, DragOptions::default())
+        .unwrap();
+    assert_eq!(behind(&app), Some(3), "the label says where to");
+    let (reach, at) = (kept(&app), thumb(&app));
+    assert!((at - (live + by)).abs() < line / 60.0, "under the pointer");
+    // More is kept meanwhile.
+    let frames = video.decoded();
+    until(&mut app, "two seconds on", |_| {
+        video.decoded() >= frames + 60
+    });
+    assert_eq!((kept(&app), thumb(&app)), (reach, at), "all holds still");
+    assert!(shown(&app));
+    app.drop_held().unwrap();
+    until(&mut app, "it plays there, with more kept", |a| {
+        behind(a).is_some_and(|s| (2..=4).contains(&s)) && kept(a).0 > reach.0
+    });
+    assert!((thumb(&app) - at).abs() <= line / 60.0 + 1.0);
+
+    app.drag(
+        LINE,
+        Point::new(Points(-2.0 * line), Points(0.0)),
+        DragOptions::default(),
+    )
+    .unwrap();
+    app.settle();
+    let (_, left) = kept(&app);
+    assert!(thumb(&app) >= left - 1.0, "no farther than what is kept");
+    until(&mut app, "the oldest place", |a| behind(a) >= Some(5));
+
+    app.press("id:to-live").unwrap();
+    until(&mut app, "live", |a| behind(a).is_none());
+    app.press("id:watch-lost").unwrap();
+    until(&mut app, "the oldest place again", |a| behind(a) >= Some(5));
+}
+
+/// Space holds the picture, and the controls with it, and plays on. After
+/// a click on a key it is still the picture's. 前进 10 秒 is off while live.
+#[test]
+fn space_holds_the_picture_and_plays_on() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
+    app.resume_clock().unwrap();
+    until(&mut app, "two seconds kept", |a| kept(a).0 >= 1.9);
+    let off = |a: &Headless| named(a, "前进 10 秒").unwrap().disabled;
+    assert!(off(&app));
+    point_at_picture(&mut app);
+    app.press("id:share-mute").unwrap();
+    until(&mut app, "muted", |a| named(a, "取消静音").is_some());
+    app.press_key("space").unwrap();
+    until(&mut app, "held", |a| named(a, "播放").is_some());
+    assert!(
+        named(&app, "取消静音").is_some(),
+        "the mute key had no press"
+    );
+    app.pause_clock().unwrap();
+    app.hover("id:mic").unwrap();
+    run(&mut app, 10_000);
+    assert!(shown(&app), "a held picture keeps them");
+    app.resume_clock().unwrap();
+    until(&mut app, "behind", |a| behind(a) >= Some(3));
+    assert!(!off(&app));
+    app.press_key("space").unwrap();
+    until(&mut app, "playing behind", |a| {
+        named(a, "暂停").is_some() && behind(a).is_some()
+    });
+    app.press("id:to-live").unwrap();
+    until(&mut app, "live", |a| {
+        behind(a).is_none() && named(a, "暂停").is_some()
+    });
+}
+
+/// Whatever the picture's width and the language, the bar's keys stand
+/// apart and end within it, on the stage and in the share's own window;
+/// the level and the 10 s keys go first. In a low picture 停止观看 is on
+/// the bar.
+#[test]
+fn the_bar_gives_way_to_the_pictures_width() {
+    use howl_ui::theme;
+    let fits = |app: &Headless, what: &str| {
+        let of = |id: &str| place(app, &format!("id:watch-bar >> id:{id}"));
+        let (_, _, picture, _) = place(app, "id:player");
+        let (x, _, w, _) = of("to-live");
+        let (more, ..) = of("more");
+        assert!(x + w <= more, "{what}, {picture}: {} into {more}", x + w);
+        let (left, ..) = place(app, "id:player");
+        let low = app.screen().count("id:watch-bar >> id:stop-watching") == Ok(1);
+        let (x, _, w, _) = of(if low {
+            "stop-watching"
+        } else {
+            "fullscreen-key"
+        });
+        assert!(x + w <= left + picture, "{what}, {picture}: off its end");
+        (["volume", "back-10"].map(|id| count(app, id) == 1), low)
+    };
+    for language in [CHINESE, "en"] {
+        let dirs = tempfile::tempdir().unwrap();
+        let (addr, key) = server();
+        let _xu = Peer::sharing(
+            &dirs.path().join("xu"),
+            addr,
+            key,
+            "老许",
+            0,
+            FakeVideo::default(),
+            ShareSource::Window(7),
+        );
+        let me = config(dirs.path(), addr, key, &FakeVideo::default());
+        let mut app = start_speaking(language, me);
+        until(&mut app, "老许's tile", |a| count(a, "watch") == 1);
+        app.press("id:watch").unwrap();
+        until(&mut app, "two seconds kept", |a| kept(a).0 >= 1.9);
+        app.press_key("space").unwrap();
+        until(&mut app, "behind", |a| count(a, "to-live") == 1);
+        assert_eq!(
+            fits(&app, language),
+            ([true, true], false),
+            "the first window"
+        );
+        open_chat(&mut app);
+        app.settle();
+        assert_eq!(fits(&app, language), ([true, true], false), "with the chat");
+        let least = theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET;
+        let mut width = 1280.0;
+        while width >= least {
+            app.set_viewport(size(px(width), px(800.0))).unwrap();
+            app.settle();
+            fits(&app, language);
+            width -= 20.0;
+        }
+        app.set_viewport(size(px(least), px(theme::WINDOW_MIN_HEIGHT)))
+            .unwrap();
+        app.settle();
+        assert!(!fits(&app, language).1);
+        // As low as other shares' tiles make it.
+        app.set_viewport(size(px(least), px(380.0))).unwrap();
+        app.settle();
+        assert_eq!(fits(&app, language), ([false, false], true));
+        app.set_viewport(size(px(1280.0), px(800.0))).unwrap();
+        point_at_picture(&mut app);
+        app.press("id:pop-out").unwrap();
+        until(&mut app, "its own window", |a| count(a, "popped") == 1);
+        app.settle();
+        fits(&app, language);
+    }
 }

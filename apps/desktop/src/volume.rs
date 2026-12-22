@@ -3,9 +3,8 @@
 //! this user hears, and the admin actions this user may take on them. It
 //! opens at the row the user clicked, or where they right-clicked it; for
 //! an admin, a right-click opens a menu of the same items first, with
-//! 移动到 and its submenu of channels, as a submenu needs a menu. A
-//! watched share's sound has the same level and mute, at 共享音量 over the
-//! share.
+//! 移动到 and its submenu of channels, as a submenu needs a menu. The bar
+//! over a watched share has the same level.
 
 use std::cell::Cell;
 use std::rc::Rc;

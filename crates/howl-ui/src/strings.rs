@@ -505,6 +505,8 @@ words! {
     MORE: "更多", "More";
     /// How loud a watched share's sound plays, for this user only.
     SHARE_VOLUME: "共享音量", "Share volume";
+    /// The progress line of a watch, on the desktop.
+    WATCH_PLACE: "回放位置", "Playback position";
     /// The mute key of the watched share, on the desktop's bar.
     MUTE_SHARE: "静音", "Mute share";
     UNMUTE_SHARE: "取消静音", "Unmute share";

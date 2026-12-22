@@ -329,6 +329,15 @@ mod macos {
         share_window(mtm).is_some_and(|w| click_in(&w, id))
     }
 
+    /// [`press`] in the share's own window: a picture's keys take a click
+    /// only for a while after the pointer moved over it.
+    fn press_share(id: &'static str) -> bool {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        share_window(mtm)
+            .and_then(|w| find(&*w.contentView()?, id))
+            .is_some_and(|v| v.accessibilityPerformPress())
+    }
+
     /// How far below the content's top edge the view with this identifier
     /// starts, in points.
     fn top_of(id: &'static str) -> Option<f64> {
@@ -574,7 +583,7 @@ mod macos {
         until("the share", |t| has(t, "AXButton", "停止观看")).await;
         shot("watch").await;
         // In the share's own window, a click on 总在最前 floats the window
-        // over other apps' at once and reads as pressed; a second click
+        // over other apps' at once and reads as pressed; a second press
         // takes it back.
         assert!(
             on_main(|| press("pop-out")).await,
@@ -588,13 +597,13 @@ mod macos {
         until_on_top("on top", FLOATING, "1").await;
         shot_of(share_window, "on-top").await;
         assert!(
-            on_main(|| click_share("on-top")).await,
-            "a click on 总在最前"
+            on_main(|| press_share("on-top")).await,
+            "AXPress on 总在最前"
         );
         until_on_top("no longer on top", NORMAL, "0").await;
         assert!(
-            on_main(|| click_share("pop-in-window")).await,
-            "a click on 收回"
+            on_main(|| press_share("pop-in-window")).await,
+            "AXPress on 收回"
         );
         until("the share back on the stage", |t| {
             has(t, "AXButton", "停止观看")

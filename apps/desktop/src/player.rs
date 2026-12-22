@@ -12,18 +12,19 @@ use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
-use howl_ui::share::{self, Watch};
+use howl_ui::share::{self, Watch, scrub};
 use howl_ui::stats;
 use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use howl_ui::{scene, strings};
+use nsh_base::SliderValue;
 use nsh_core::Checked;
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::keymap::{OverFocused, When};
 use nsh_core::platform::InputModality;
 use nsh_core::prelude::*;
 
-use crate::controls::Rail;
+use crate::controls::{self, Rail};
 use crate::parts::{Typeset, avatar, blank, face_of, live_tag, screen, tip, tip_of};
 use crate::picture::{chip, picture_key, picture_menu, plate};
 use crate::state::State;
@@ -56,6 +57,11 @@ struct Controls {
     keyed: Signal<bool>,
     /// 更多 is open.
     menu: Signal<bool>,
+    /// The user moves the progress line's thumb.
+    seeking: Signal<bool>,
+    /// The seconds behind live the thumb is at while it moves, and after
+    /// that until the core plays there.
+    target: Signal<Option<u32>>,
     /// The picture's size, by which the bar gives way.
     size: Signal<Size<Points>>,
 }
@@ -72,6 +78,8 @@ impl Controls {
             over: signal(false),
             keyed: signal(false),
             menu: signal(false),
+            seeking: signal(false),
+            target: signal(None),
             size: signal(size(px(0.0), px(0.0))),
         };
         effect(move || {
@@ -110,8 +118,27 @@ impl Controls {
         self.watch().is_none_or(|w| w.behind().is_none())
     }
 
+    /// The seconds behind live it plays.
+    fn behind(self) -> u32 {
+        match self.watch().map(|w| w.playback) {
+            Some(Playback::Behind { seconds, .. }) => seconds,
+            _ => 0,
+        }
+    }
+
+    /// The seconds behind live to show: where the user takes it, or where
+    /// it plays.
+    fn seconds(self) -> u32 {
+        self.target.get().unwrap_or_else(|| self.behind())
+    }
+
     fn shown(self) -> bool {
-        self.moved.get() || self.over.get() || self.keyed.get() || self.menu.get() || self.paused()
+        self.moved.get()
+            || self.over.get()
+            || self.keyed.get()
+            || self.menu.get()
+            || self.seeking.get()
+            || self.paused()
     }
 
     fn send(self, transport: Transport) {
@@ -141,9 +168,17 @@ impl Controls {
         });
     }
 
-    /// The bar's width takes what needs `least`.
+    /// The bar takes what needs a picture `least` wide on the stage. The
+    /// other places have more keys.
     fn fits(self, least: f32) -> bool {
-        self.size.with(|s| s.width.0 >= least)
+        let more = match self.place {
+            Place::Stage => 0.0,
+            Place::Window => 1.0,
+            Place::Full if self.state.call_here() => 2.0,
+            Place::Full => 0.0,
+        };
+        let width = self.size.with(|s| s.width.0);
+        width - more * (theme::WATCH_KEY + theme::SPACE_4) >= least
     }
 
     /// The picture is too low for a line of controls over the bar's.
@@ -159,7 +194,7 @@ pub fn player(state: State, place: Place) -> View {
     let window = current_window();
     keys(c, window.clone());
     let hides = move || state.full() && !c.shown();
-    let titled = move || place != Place::Window || state.full();
+    let titled = move || (place != Place::Window || state.full()) && !c.low();
     let controls = element_ref();
     let by_keyboard = || untracked(input_modality).is_some_and(|by| by == InputModality::Keyboard);
     controls.on_focus_in(move || c.keyed.set(by_keyboard()));
@@ -387,6 +422,7 @@ fn foot(c: Controls) -> impl IntoElement {
                 .on_mouse_enter(move |_: &MouseEvent| c.over.set(true))
                 .on_mouse_leave(move |_: &MouseEvent| c.over.set(false))
                 .test_id("watch-bar")
+                .child(line(c))
                 .child(
                     view()
                         .h(px(theme::WATCH_ROW))
@@ -411,6 +447,85 @@ fn foot(c: Controls) -> impl IntoElement {
         )
 }
 
+/// The last minute of the share, live at its right end, with a thumb where
+/// it plays. What is not kept is faint, and the thumb stops there. A move
+/// asks the core once, as it ends.
+fn line(c: Controls) -> impl IntoElement {
+    // The core rounds the place up and the reach down, so the place may be
+    // the farther of the two. The line keeps its ends under a moving thumb.
+    let reach = signal(0);
+    effect(move || {
+        if !c.seeking.get() {
+            let kept = c.watch().map_or(0, |w| w.reach);
+            reach.set(kept.max(c.behind()));
+        }
+    });
+    // After a move the thumb stays where the user left it until the core
+    // says where it plays. Of a place it is at already it says nothing.
+    let playback = computed(move || c.watch().map(|w| w.playback));
+    effect(move || {
+        playback.get();
+        if !c.seeking.get_untracked() {
+            c.target.set(None);
+        }
+    });
+    effect(move || {
+        if !c.seeking.get() && c.target.get().is_some() {
+            owned(async move {
+                timer(ANSWER).await;
+                c.target.set(None);
+            });
+        }
+    });
+    let seek = move |seconds: u32| {
+        c.target.set(Some(seconds));
+        c.seeking.set(false);
+        c.send(Transport::To(seconds));
+    };
+    let lost = move || scrub::fraction(reach.get()) as f32;
+    let seconds = |v: f64| (-v).round() as u32;
+    view()
+        .h(px(theme::SLIDER))
+        .flex_row()
+        .items_center()
+        .child(
+            view()
+                .w(move || relative(lost()))
+                .h(px(theme::SLIDER))
+                .justify_center()
+                .focusable(false)
+                .accessibility_elements_hidden(true)
+                .on_press(move || seek(reach.get_untracked()))
+                .test_id("watch-lost")
+                .child(
+                    view()
+                        .h(px(theme::TRACK))
+                        .rounded_full()
+                        .opacity(0.5)
+                        .bg(move || colors().fill_media),
+                ),
+        )
+        .child(
+            view().flex_1().min_w(px(0.0)).test_id("watch-line").child(
+                controls::slider(
+                    || strings::WATCH_PLACE.get().to_owned(),
+                    ON_PICTURE,
+                    (0.0, 0.0, 1.0),
+                    move || -f64::from(c.seconds()),
+                    move |v| {
+                        c.seeking.set(true);
+                        c.target.set(Some(seconds(v)));
+                    },
+                )
+                .min(move || -f64::from(reach.get()))
+                .on_change_end(move |v: &SliderValue| seek(seconds(v.end()))),
+            ),
+        )
+}
+
+/// How long the thumb waits for the core to play where the user left it.
+const ANSWER: Duration = Duration::from_millis(500);
+
 /// The bar's left end: where the share plays and how loud.
 fn playing(c: Controls) -> impl IntoElement {
     let paused = move || c.paused();
@@ -418,9 +533,9 @@ fn playing(c: Controls) -> impl IntoElement {
         bar_key(move || glyph, move || label, None, id).on_press(move || c.send(transport))
     };
     view()
+        // As wide as `going`, so what is between them is in the middle,
+        // and never less than its keys.
         .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_2))
@@ -465,10 +580,14 @@ fn playing(c: Controls) -> impl IntoElement {
                     )
             },
         ))
-        .child(sound(c))
+        // 停止观看 takes its place on the shortest bar; M still mutes.
+        .child(when(
+            move || !c.low() || c.fits(theme::WATCH_NARROW),
+            move || sound(c),
+        ))
         .child(
             when(
-                move || c.live(),
+                move || c.seconds() == 0,
                 || view().test_id("at-live").child(live_tag()),
             )
             .otherwise(move || to_live(c)),
@@ -503,7 +622,7 @@ fn sound(c: Controls) -> impl IntoElement {
             .on_press(move || c.mute()),
         )
         .child(when(
-            move || c.fits(theme::WATCH_NARROW + theme::WATCH_LEVEL),
+            move || c.fits(theme::WATCH_WIDE),
             move || {
                 view()
                     .mr(px(theme::SPACE_5))
@@ -525,13 +644,12 @@ fn sound(c: Controls) -> impl IntoElement {
 
 /// How far behind live it plays, on a key that goes back to live.
 fn to_live(c: Controls) -> impl IntoElement {
-    let behind = move || c.watch().and_then(|w| w.behind()).unwrap_or_default();
+    let behind = move || scrub::label(c.seconds());
     let spoken = move || {
-        let seconds = match c.watch().map(|w| w.playback) {
-            Some(Playback::Behind { seconds, .. }) => seconds,
-            _ => 0,
-        };
-        strings::spoken(&[strings::BACK_TO_LIVE.get(), &strings::behind_live(seconds)])
+        strings::spoken(&[
+            strings::BACK_TO_LIVE.get(),
+            &strings::behind_live(c.seconds()),
+        ])
     };
     view()
         .h(px(theme::HIT_MIN))

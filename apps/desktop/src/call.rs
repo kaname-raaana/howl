@@ -6,6 +6,9 @@
 //! key; a share that failed; and 正在观看 while a watch runs elsewhere.
 //! 共享屏幕 opens the sharing options. A running share opens 我的直播.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use howl_ui::core::{Server, ServerKey, Talk};
 use howl_ui::language::Word;
 use howl_ui::live::core;
@@ -471,12 +474,15 @@ pub fn mic_key(state: State, look: KeyLook) -> impl IntoElement {
     };
     // A key that goes, as the full-screen picture's does, ends the talk it
     // began, and no other's.
-    let began = stored(false);
+    let began = Rc::new(Cell::new(false));
+    let pressed = began.clone();
     cleanup(move || {
-        if began.get() {
+        // A signal is gone by now.
+        if pressed.get() {
             hold(false);
         }
     });
+    let released = began.clone();
     let fill = move || match mic() {
         MicButton::Toggle { muted: true } | MicButton::Error(_) => {
             (colors().danger, colors().danger_on)
@@ -531,12 +537,12 @@ pub fn mic_key(state: State, look: KeyLook) -> impl IntoElement {
         .test_id("mic")
         .on_press_down(move || {
             if by_key() {
-                began.replace(true);
+                began.set(true);
                 hold(true);
             }
         })
         .on_press_up(move || {
-            began.replace(false);
+            released.set(false);
             if untracked(held) {
                 hold(false);
             }
