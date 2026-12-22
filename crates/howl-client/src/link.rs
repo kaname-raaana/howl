@@ -17,7 +17,7 @@ use howl_proto::{
     MAX_MEMBERS, MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PRESENCE_LINES,
     Presence, PublicKey, Purpose, Sealer, ServerInfo, ServerMsg, ShareRefusal, Token,
     UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup, benchmarking_v4, datagram_seq, global_v6,
-    host_of, parse_downlink, uplink, valid_mentions, valid_name, valid_say,
+    host_of, parse_downlink, uplink, valid_mentions, valid_name, valid_say, valid_still,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -401,6 +401,7 @@ impl Rules {
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
             ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
             ServerMsg::Playing { playing, .. } => playing.as_ref().is_none_or(Game::valid),
+            ServerMsg::Still { jpeg, .. } => jpeg.as_deref().is_none_or(valid_still),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
             ServerMsg::History {
                 channel,
@@ -607,7 +608,7 @@ impl Online {
                 () = sleep_until(lanes.unwrap_or_else(Instant::now)), if lanes.is_some() => {
                     self.plane.tick(Instant::now());
                 }
-                () = self.plane.decode_failed.notified() => self.plane.tick(Instant::now()),
+                () = self.plane.wake.notified() => self.plane.tick(Instant::now()),
                 Some((frame, packet)) = self.queues.voice.recv() => {
                     // Empty voice is no voice: the server relays none. A
                     // packet the socket cannot take now is late anyway.

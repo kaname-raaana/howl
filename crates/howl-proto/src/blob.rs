@@ -23,6 +23,11 @@ pub const MAX_SIDE: u16 = 2048;
 pub const THUMB_SIDE: u16 = 480;
 /// The width and the height of an avatar or icon.
 pub const AVATAR_SIDE: u16 = 256;
+/// The longest side of a share's still.
+pub const STILL_SIDE: u16 = 480;
+/// The largest JPEG of a share's still. It goes on the control link, which
+/// carries every message, so it is half what a blob's thumbnail may be.
+pub const MAX_STILL: usize = 32 * 1024;
 /// The largest thumbnail, avatar or icon: about 3 times the measured ones.
 pub const MAX_SMALL: usize = 64 * 1024;
 /// The bytes in one `Data`, which must fit one message.
@@ -284,6 +289,12 @@ pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
     }
 }
 
+/// Whether these bytes may be a share's still: a JPEG within `STILL_SIDE`
+/// and `MAX_STILL`.
+pub fn valid_still(jpeg: &[u8]) -> bool {
+    jpeg.len() <= MAX_STILL && jpeg_dimensions(jpeg).is_some_and(|(w, h)| w.max(h) <= STILL_SIDE)
+}
+
 /// The start-of-frame markers, which give the image's sides: SOF0-SOF15
 /// but DHT, JPG and DAC, which share the range.
 fn is_frame(marker: u8) -> bool {
@@ -368,6 +379,20 @@ mod tests {
         ] {
             assert_eq!(jpeg_dimensions(bad), None, "{bad:02x?}");
         }
+    }
+
+    #[test]
+    fn a_still_is_a_jpeg_within_its_sides_and_size() {
+        assert!(valid_still(&jpeg(STILL_SIDE, 270)));
+        assert!(valid_still(&jpeg(222, STILL_SIDE)));
+        assert!(!valid_still(&jpeg(STILL_SIDE + 1, 270)));
+        assert!(!valid_still(&jpeg(222, STILL_SIDE + 1)));
+        assert!(!valid_still(b"\x89PNG\r\n\x1a\n"));
+        let mut full = jpeg(STILL_SIDE, 270);
+        full.resize(MAX_STILL, 0);
+        assert!(valid_still(&full));
+        full.push(0);
+        assert!(!valid_still(&full));
     }
 
     /// A decoder needs a quantization table, one frame of gray or color,

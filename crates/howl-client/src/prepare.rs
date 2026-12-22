@@ -1,5 +1,6 @@
-//! Turns an image the user picked into the JPEGs a server keeps, and names
-//! a file the user picked by its hash. It runs once, when the user sends,
+//! Turns an image the user picked into the JPEGs a server keeps, names a
+//! file the user picked by its hash, and turns a share's still into its JPEG
+//! and back. The first two run once, when the user sends,
 //! on a blocking thread, as a phone photo takes about 0.1 s, the hash of a
 //! whole chat file up to a second, and the core's thread carries the
 //! voice. Decoding and encoding again drops the EXIF, and with it a
@@ -11,7 +12,8 @@ use std::io::{Cursor, Read, Seek as _};
 use std::path::{Path, PathBuf};
 
 use howl_proto::{
-    AVATAR_SIDE, Hash, MAX_FILE, MAX_PICTURE, MAX_SIDE, MAX_SMALL, Picture, THUMB_SIDE,
+    AVATAR_SIDE, Hash, MAX_FILE, MAX_PICTURE, MAX_SIDE, MAX_SMALL, MAX_STILL, Picture, STILL_SIDE,
+    THUMB_SIDE,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
@@ -19,7 +21,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Rgb, RgbImage};
 
 use crate::cache::{Content, PartWriter};
-use crate::view::ImageError;
+use crate::view::{ImageError, Still};
 
 /// The most pixels the core decodes, as a 50 MP photo takes 200 MB.
 pub const MAX_PIXELS: u64 = 50_000_000;
@@ -226,6 +228,32 @@ pub fn avatar(bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
     let out = u32::from(AVATAR_SIDE);
     let small = imageops::resize(&square, out, out, FilterType::Triangle);
     encode(&small, AVATAR, MAX_SMALL, icc.as_deref()).ok_or(ImageError::TooLarge)
+}
+
+/// The JPEG of a share's still, as a server takes it. `None` for a picture
+/// of no pixels or fewer than its sides say.
+pub fn still(still: &Still) -> Option<Vec<u8>> {
+    let (pixels, _) = still.rgba.as_chunks::<4>();
+    let pixels = pixels.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]);
+    let image = RgbImage::from_raw(still.width, still.height, pixels.collect())?;
+    if image.is_empty() {
+        return None;
+    }
+    let image = fit(image, u32::from(STILL_SIDE));
+    Some(shrink_to(image, THUMB, MAX_STILL, None).0)
+}
+
+/// The picture of a share's still that `valid_still` passed.
+pub fn shown(jpeg: &[u8]) -> Option<Still> {
+    let (image, _) = decode(jpeg).ok()?;
+    let (width, height) = image.dimensions();
+    let rgba = (image.pixels()).flat_map(|Rgb([r, g, b])| [*r, *g, *b, 255]);
+    let rgba = rgba.collect();
+    Some(Still {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// The pixels as the EXIF says to show them, on white where they were
@@ -436,16 +464,20 @@ mod tests {
         assert!(near(*decoded(&full).get_pixel(16, 16), RED));
     }
 
-    #[test]
-    fn noise_takes_a_lower_quality_or_fewer_pixels_to_fit() {
+    fn noise(width: u32, height: u32) -> RgbImage {
         let mut n = 0x9E37_79B9_u32;
-        let noise = RgbImage::from_fn(2048, 2048, |_, _| {
+        RgbImage::from_fn(width, height, |_, _| {
             n ^= n << 13;
             n ^= n >> 17;
             n ^= n << 5;
             let [r, g, b, _] = n.to_le_bytes();
             Rgb([r, g, b])
-        });
+        })
+    }
+
+    #[test]
+    fn noise_takes_a_lower_quality_or_fewer_pixels_to_fit() {
+        let noise = noise(2048, 2048);
         let (p, [full, thumb]) = picture(&jpeg(&noise)).unwrap();
         assert!(p.width < 2048);
         assert_eq!(jpeg_dimensions(&full), Some((p.width, p.height)));
@@ -454,6 +486,37 @@ mod tests {
         assert!(Purpose::Thumb.allows(w, h, thumb.len()));
         let face = imageops::resize(&noise, 256, 256, FilterType::Nearest);
         assert!(Purpose::Avatar.allows(256, 256, avatar(&jpeg(&face)).unwrap().len()));
+    }
+
+    #[test]
+    fn a_still_becomes_a_jpeg_a_server_takes_and_back() {
+        let of = |image: &RgbImage| Still {
+            width: image.width(),
+            height: image.height(),
+            rgba: (image.pixels())
+                .flat_map(|p| [p.0[0], p.0[1], p.0[2], 255])
+                .collect(),
+        };
+        let jpeg = still(&of(&halves(1920, 1080))).unwrap();
+        assert!(howl_proto::valid_still(&jpeg));
+        let back = shown(&jpeg).unwrap();
+        assert_eq!((back.width, back.height), (480, 270));
+        assert_eq!(back.rgba.len(), 480 * 270 * 4);
+        let first: [u8; 4] = back.rgba[..4].try_into().unwrap();
+        assert!(near(Rgb([first[0], first[1], first[2]]), RED));
+        assert_eq!(first[3], 255);
+
+        let jpeg = still(&of(&noise(480, 480))).unwrap();
+        assert!(howl_proto::valid_still(&jpeg), "noise too");
+        for (width, height, len) in [(0, 0, 0), (0, 4, 0), (4, 4, 12)] {
+            let rgba = vec![0; len].into();
+            let bad = Still {
+                width,
+                height,
+                rgba,
+            };
+            assert_eq!(still(&bad), None);
+        }
     }
 
     #[test]

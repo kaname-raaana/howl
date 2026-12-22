@@ -40,6 +40,10 @@
 //! lane gets pauses. A lane numbers the frames it carries on from layer
 //! to layer, and moves at a keyframe of the new one.
 //!
+//! Members who do not watch the share see a still of it (`still`). While no
+//! one watches and no preview runs, the encoder runs for one keyframe for
+//! that alone, silent, and a watcher that comes meanwhile keeps it.
+//!
 //! While the user previews their own share, the plane decodes its frames
 //! on this device as a watcher would, and keeps the encoder and its top
 //! layer running for it as for a watcher.
@@ -62,7 +66,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame};
+use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame, size_of};
 use crate::view::{
     LayerStats, MAX_REACH, Playback, SendStats, ShareBitrate, ShareFps, ShareLayer, ShareProblem,
     ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats,
@@ -79,6 +83,7 @@ mod send;
 #[cfg(test)]
 mod sim_tests;
 mod stats;
+mod still;
 mod worker;
 
 use layer::{Choice, Weighed};
@@ -87,6 +92,7 @@ use rewind::{Playhead, Rewind};
 use route::{Act, Route};
 use send::Sending;
 use stats::{History, Meter, permille};
+use still::Stills;
 pub use worker::{Captured, Item};
 use worker::{Frames, Numbers, Worker, queue};
 
@@ -175,6 +181,10 @@ const KEY_GAP: Duration = Duration::from_millis(500);
 /// that comes back, or the next one, finds it running, and a capture is
 /// slow to start.
 const LINGER: Duration = Duration::from_secs(2);
+/// How long the encoder of a share that no one watches runs for a keyframe
+/// at most: a capture may take seconds to start, and a hidden window may
+/// give no frame at all.
+const GLIMPSE: Duration = Duration::from_secs(10);
 /// A watcher lane and one to each watcher of this user's share.
 const MAX_LANES: usize = MAX_WATCHERS + 1;
 /// The lowest budget a layer gets, however slow a watcher's path, unless
@@ -229,6 +239,9 @@ pub enum ToPlane {
         watch: Option<Target>,
         request: u64,
     },
+    /// The members in the share's channel besides this user, who see
+    /// pictures of it; none on a server that takes none.
+    Viewers(Vec<UserId>),
     /// Whether the share carries its sound, now and from its next start.
     Sound(bool),
     /// Whether this user's own share shows on the device's screen, as it
@@ -295,6 +308,9 @@ pub enum PlaneEvent {
     Playback(Playback),
     /// How many whole seconds behind live the watch can go now.
     Reach(u32),
+    /// The size of the picture the watch shows, once its shape is known
+    /// and each time that changes.
+    Size(u32, u32),
 }
 
 pub struct Plane {
@@ -306,9 +322,10 @@ pub struct Plane {
     pub msgs: Vec<ClientMsg>,
     /// The watched share's sound, for the client's media, oldest first.
     pub heard: Vec<SoundPacket>,
-    /// Wakes the link's task to `tick` when the watch's decoder needs a
-    /// keyframe on a thread of its own: a still window sends no next frame.
-    pub decode_failed: Arc<Notify>,
+    /// Wakes the link's task to `tick` from another thread: when a decoder
+    /// needs a keyframe, as a still window sends no next frame, and when a
+    /// picture of the share is made.
+    pub wake: Arc<Notify>,
     wire: Wire,
     /// The server's UDP port, which relays a lane on which no path opened.
     server: SocketAddr,
@@ -340,6 +357,10 @@ pub struct Plane {
     watchers: Vec<UserId>,
     /// When the encoder stops, as no one watches.
     linger: Option<Instant>,
+    /// While the encoder runs for a picture alone, with no sound: when it
+    /// stops, with or without one.
+    glimpse: Option<Instant>,
+    stills: Stills,
     /// Every encoder of the share numbers its frames and sound on from
     /// here.
     numbers: Numbers,
@@ -539,6 +560,19 @@ struct Watch {
     /// live it can go.
     told: Playback,
     told_reach: u32,
+    /// The size of the picture the decoder shows, as its keyframes name
+    /// it, and what the core last heard of it. The frames say it, not the
+    /// sharer's offer: a watch behind live shows what came before a turn.
+    size: Option<(u32, u32)>,
+    told_size: Option<(u32, u32)>,
+}
+
+/// Whether two sizes are of one picture, scaled: the layers of a share
+/// shrink it to whole even pixels, so each side is up to 2 off.
+fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    let across = |(w, _): (u32, u32), (_, h): (u32, u32)| u64::from(w) * u64::from(h);
+    let sides = |(w, h): (u32, u32)| u64::from(w) + u64::from(h);
+    across(a, b).abs_diff(across(b, a)) <= 2 * sides(a).max(sides(b))
 }
 
 /// Numbers the sound the client plays as one stream that goes on in time
@@ -561,7 +595,7 @@ impl Plane {
             events: Vec::new(),
             msgs: Vec::new(),
             heard: Vec::new(),
-            decode_failed: Arc::default(),
+            wake: Arc::default(),
             wire: Wire {
                 plain: Vec::new(),
                 out: Vec::new(),
@@ -581,6 +615,8 @@ impl Plane {
             watching: None,
             watchers: Vec::new(),
             linger: None,
+            glimpse: None,
+            stills: Stills::new(),
             numbers: Numbers::default(),
             sound: true,
             preview: false,
@@ -614,6 +650,10 @@ impl Plane {
                     self.stop_encoder();
                     self.ran = None;
                 }
+                let mut stale = None;
+                if self.source.as_ref() != Some(&source) || self.stills.share() != Some(id) {
+                    stale = self.stills.restart(Some(id), Instant::now());
+                }
                 self.shape = shape;
                 let kind = source.kind();
                 self.source = Some(source);
@@ -626,6 +666,7 @@ impl Plane {
                     encodes: self.video.encodes(),
                     paused,
                 });
+                self.msgs.extend(stale);
             }
             ToPlane::Share {
                 share: None,
@@ -633,6 +674,7 @@ impl Plane {
                 ..
             } => {
                 self.source = None;
+                self.stills.restart(None, Instant::now());
                 self.paused = false;
                 self.ran = None;
                 self.share_request = request;
@@ -651,10 +693,11 @@ impl Plane {
                 self.tell_watching();
                 self.ask();
             }
+            ToPlane::Viewers(viewers) => self.stills.viewers(viewers, Instant::now()),
             ToPlane::Sound(on) => {
                 if self.sound != on {
                     self.sound = on;
-                    if self.encoder.is_some() {
+                    if self.encoder.is_some() && self.glimpse.is_none() {
                         self.worker.sound(on);
                     }
                 }
@@ -711,6 +754,11 @@ impl Plane {
                 if reach != watch.told_reach {
                     watch.told_reach = reach;
                     self.events.push(PlaneEvent::Reach(reach));
+                }
+                if watch.size != watch.told_size {
+                    watch.told_size = watch.size;
+                    self.events
+                        .extend(watch.size.map(|(w, h)| PlaneEvent::Size(w, h)));
                 }
             }
         }
@@ -813,7 +861,7 @@ impl Plane {
             Role::Watcher => End::Watcher(Box::new(Watch::new(
                 self.video.as_ref(),
                 peer,
-                &self.decode_failed,
+                &self.wake,
                 now,
             ))),
         };
@@ -938,8 +986,9 @@ impl Plane {
     }
 
     /// Runs the encoder while this user shares, not paused, and someone
-    /// watches or the user previews it, in the best codec that it encodes
-    /// and every watcher, and this device for the preview, decodes. A
+    /// watches or the user previews it, or for a glimpse, in the best codec
+    /// that it encodes and every watcher, and this device for the preview
+    /// or the glimpse, decodes. A
     /// share of one layer, as the device has or as its encoder ran, makes
     /// it no larger than `relay_quality` while one watches through the
     /// relay. A lane that found no path, or that is too slow, watches
@@ -968,14 +1017,21 @@ impl Plane {
         if self.preview {
             watchers.push(self.video.decodes());
         }
+        let glimpse = self.glimpse.filter(|_| watchers.is_empty());
         if watchers.is_empty() {
-            if self.encoder.is_some() {
-                self.linger.get_or_insert_with(|| Instant::now() + LINGER);
+            if glimpse.is_none() {
+                if self.encoder.is_some() {
+                    self.linger.get_or_insert_with(|| Instant::now() + LINGER);
+                }
+                self.show_preview();
+                return;
             }
-            self.show_preview();
-            return;
+            watchers.push(self.video.decodes());
         }
         self.linger = None;
+        // The one who came for a share that ran silent hears it.
+        let hears = self.glimpse.is_some() && glimpse.is_none() && self.sound;
+        self.glimpse = glimpse;
         let codec = choose(self.video.encodes(), watchers);
         let layers = self.video.layers().clamp(1, MAX_LAYERS);
         let top = if relayed && self.ran.unwrap_or(layers) == 1 {
@@ -993,6 +1049,8 @@ impl Plane {
         };
         if self.encoder.as_ref().is_none_or(|e| e.look != look) {
             self.stop_encoder();
+            self.glimpse = glimpse;
+            let sound = self.sound && glimpse.is_none();
             let (queue, frames) = queue(&self.numbers);
             let boxes: Vec<_> = [top.largest()]
                 .into_iter()
@@ -1010,7 +1068,7 @@ impl Plane {
                 bitrate: look.bitrate,
                 boxes,
             };
-            self.worker.start(source, layout, codec, queue, self.sound);
+            self.worker.start(source, layout, codec, queue, sound);
             let layers = (0..count).map(|_| Run::new()).collect();
             self.encoder = Some(Encoder {
                 look,
@@ -1023,6 +1081,8 @@ impl Plane {
                     s.choice.restart();
                 }
             }
+        } else if hears {
+            self.worker.sound(true);
         }
         self.show_preview();
         self.weigh(Instant::now());
@@ -1030,7 +1090,8 @@ impl Plane {
 
     /// Its frames on the way are dropped with it.
     fn stop_encoder(&mut self) {
-        self.linger = None;
+        (self.linger, self.glimpse) = (None, None);
+        self.stills.stopped();
         if self.encoder.take().is_some() {
             self.worker.stop();
         }
@@ -1046,7 +1107,7 @@ impl Plane {
         if shows == self.previewer.is_some() {
             return;
         }
-        self.previewer = shows.then(|| Preview::new(self.video.as_ref(), &self.decode_failed));
+        self.previewer = shows.then(|| Preview::new(self.video.as_ref(), &self.wake));
         let top = self.encoder.as_mut().and_then(|e| e.layers.first_mut());
         if shows && let Some(top) = top.filter(|l| l.size.is_some()) {
             top.keys.wanted = true;
@@ -1252,6 +1313,9 @@ impl Plane {
                     }
                 }
             }
+            // No one waited for it: the next watcher's run tells whether
+            // the share works, as if this one had not been.
+            Err(_) if self.glimpse.is_some() => self.stop_encoder(),
             Err(problem) => {
                 self.source = None;
                 self.stop_encoder();
@@ -1328,7 +1392,10 @@ impl Plane {
         }
         if frame.keyframe {
             layer.keys.pending = false;
+            let last = !e.layers[n + 1..].iter().any(|l| l.running);
+            self.stills.keyframe(f.layer, &frame, last, now);
         }
+        let layer = &mut e.layers[n];
         // The preview shows the top layer, the one closest to the source.
         if n == 0
             && let Some(preview) = &mut self.previewer
@@ -1615,8 +1682,42 @@ impl Plane {
             .filter_map(Lane::deadline)
             .chain(keys)
             .chain(self.linger)
+            .chain(self.glimpse)
+            .chain(self.stills.deadline())
+            .chain(self.glimpse_at())
             .chain(self.shown.as_ref().map(|s| s.next))
             .min()
+    }
+
+    /// When a share that no one watches needs a keyframe for a picture. A
+    /// camera never starts for one: its light would tell the user that
+    /// someone looks.
+    fn glimpse_at(&self) -> Option<Instant> {
+        let source = self.source.as_ref().filter(|_| !self.paused)?;
+        let starts = !matches!(source, ShareSource::Camera(_));
+        let idle = self.watchers.is_empty() && self.linger.is_none() && self.glimpse.is_none();
+        (idle && (starts || self.encoder.is_some())).then(|| self.stills.due())?
+    }
+
+    /// Takes and sends the share's pictures as they come due.
+    fn show_stills(&mut self, now: Instant) {
+        self.msgs.extend(self.stills.made());
+        let took = self.stills.take(&self.video, &self.wake, now);
+        if self.glimpse.is_some_and(|until| took || until <= now) {
+            self.stop_encoder();
+        }
+        if self.glimpse_at().is_some_and(|at| at <= now) {
+            self.stills.tried(now);
+            match self.encoder.as_mut().and_then(|e| e.layers.first_mut()) {
+                // The preview alone keeps it running, in this layer, whose
+                // first frame is a keyframe unasked.
+                Some(top) => top.keys.wanted |= top.size.is_some(),
+                None => {
+                    self.glimpse = Some(now + GLIMPSE);
+                    self.refresh();
+                }
+            }
+        }
     }
 
     /// Asks each layer for the keyframe its watchers want, unless one
@@ -1746,11 +1847,12 @@ impl Plane {
         {
             top.keys.wanted = true;
         }
-        self.key_if_due(now);
-        self.stats(now);
         if self.linger.is_some_and(|at| at <= now) {
             self.stop_encoder();
         }
+        self.show_stills(now);
+        self.key_if_due(now);
+        self.stats(now);
         let (mut ended, mut failed, mut slow) = (Vec::new(), false, false);
         let mut offers = Vec::new();
         // Under the floor of the smallest layer, a lane is too slow for
@@ -2108,9 +2210,9 @@ impl Lane {
     }
 }
 
-fn failed_signal(decode_failed: &Arc<Notify>) -> (Arc<AtomicBool>, Box<dyn Fn() + Send + Sync>) {
+fn failed_signal(wake: &Arc<Notify>) -> (Arc<AtomicBool>, Box<dyn Fn() + Send + Sync>) {
     let failed = Arc::new(AtomicBool::new(false));
-    let (raise, wake) = (failed.clone(), decode_failed.clone());
+    let (raise, wake) = (failed.clone(), wake.clone());
     let signal = Box::new(move || {
         raise.store(true, Ordering::Relaxed);
         wake.notify_one();
@@ -2119,10 +2221,10 @@ fn failed_signal(decode_failed: &Arc<Notify>) -> (Arc<AtomicBool>, Box<dyn Fn() 
 }
 
 impl Preview {
-    /// A preview whose decoder wakes `decode_failed` as it needs a
+    /// A preview whose decoder wakes `wake` as it needs a
     /// keyframe.
-    fn new(video: &dyn Video, decode_failed: &Arc<Notify>) -> Self {
-        let (failed, wake) = failed_signal(decode_failed);
+    fn new(video: &dyn Video, wake: &Arc<Notify>) -> Self {
+        let (failed, wake) = failed_signal(wake);
         Self {
             decoder: video.preview(wake),
             failed,
@@ -2153,10 +2255,10 @@ impl Preview {
 }
 
 impl Watch {
-    /// A watch of `sharer` whose decoder wakes `decode_failed` as it needs
+    /// A watch of `sharer` whose decoder wakes `wake` as it needs
     /// a keyframe.
-    fn new(video: &dyn Video, sharer: UserId, decode_failed: &Arc<Notify>, now: Instant) -> Self {
-        let (failed, wake) = failed_signal(decode_failed);
+    fn new(video: &dyn Video, sharer: UserId, wake: &Arc<Notify>, now: Instant) -> Self {
+        let (failed, wake) = failed_signal(wake);
         Self {
             decoder: video.watch(sharer, wake),
             failed,
@@ -2177,6 +2279,8 @@ impl Watch {
             reseek_at: now,
             told: Playback::Live,
             told_reach: 0,
+            size: None,
+            told_size: None,
         }
     }
 
@@ -2302,6 +2406,13 @@ impl Watch {
             // before it no longer counts.
             self.failed.store(false, Ordering::Relaxed);
             self.need_key = false;
+            // Another layer of the same picture keeps the size it had, as
+            // a nearly square one may be square once it shrinks.
+            if let Some(size) = size_of(&kept.frame)
+                && self.size.is_none_or(|had| !same_shape(had, size))
+            {
+                self.size = Some(size);
+            }
         } else {
             // A failure the decoder raised meanwhile counts before this
             // frame, which needs what failed.

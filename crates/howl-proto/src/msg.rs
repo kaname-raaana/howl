@@ -131,6 +131,11 @@ pub const INVITE_DAYS: RangeInclusive<u8> = 1..=30;
 /// watch's cleanup does not spend the user's budget.
 pub const WATCH_BURST: usize = 15;
 pub const WATCH_REFILL: Duration = Duration::from_secs(1);
+/// The budget of one link's stills. A client sends one as its share starts
+/// and at most one a minute after. One beyond the budget is dropped, not
+/// kept waiting: the next one replaces it.
+pub const STILL_BURST: usize = 10;
+pub const STILL_REFILL: Duration = Duration::from_secs(5);
 /// Each viewer costs the sharer its own copy of the stream on its uplink,
 /// so a channel has at most `MAX_SHARES` shares and each at most
 /// `MAX_WATCHERS` watchers. A user watches one share at a time.
@@ -162,6 +167,9 @@ pub const COMMANDS_REV: u16 = 4;
 /// a login asks for, `PRESENCE_READ`, and the presence fields and `Voice`
 /// of `ExtEvent`.
 pub const PRESENCE_REV: u16 = 5;
+/// The first revision with a share's still: `ClientMsg::Still` and
+/// `ServerMsg::Still`.
+pub const STILL_REV: u16 = 7;
 /// The first revision with the game a user plays: `User::playing`,
 /// `ClientMsg::SetPlaying` and `ServerMsg::Playing`.
 pub const PLAYING_REV: u16 = 6;
@@ -1357,6 +1365,17 @@ pub enum ClientMsg {
     /// with `BadMessage`. Each session starts with nothing.
     #[wire(since = 6)]
     SetPlaying(Option<Game>),
+    /// A picture of what this user's share `share` shows, for the members
+    /// of its channel who do not watch it; `valid_still` must hold. The
+    /// server keeps the newest one while the share lasts, in memory only.
+    /// One of a share that is not this user's own, as one that ended while
+    /// the picture was on its way, does nothing. `None` once the share
+    /// shows another source: the newest one is of the source before.
+    #[wire(since = 7)]
+    Still {
+        share: ShareId,
+        jpeg: Option<Vec<u8>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -1577,6 +1596,16 @@ pub enum ServerMsg {
         id: UserId,
         playing: Option<Game>,
     },
+    /// A share in this user's channel as a `Still` showed it, in place of
+    /// the one before: as it came, and the newest one of each share as this
+    /// user enters the channel or logs in there. Not to the sharer. The
+    /// share's `ShareStarted` or `Shares` came before it. A server may
+    /// leave one out for a newer one. `None` takes the one before away.
+    #[wire(since = 7)]
+    Still {
+        share: ShareId,
+        jpeg: Option<Vec<u8>>,
+    },
 }
 
 impl Chat {
@@ -1663,6 +1692,7 @@ impl ServerMsg {
             ServerMsg::Availability { .. } if rev < 3 => return None,
             ServerMsg::Presence { .. } if rev < PRESENCE_REV => return None,
             ServerMsg::Playing { .. } if rev < PLAYING_REV => return None,
+            ServerMsg::Still { .. } if rev < STILL_REV => return None,
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,

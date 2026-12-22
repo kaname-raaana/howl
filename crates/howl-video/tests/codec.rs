@@ -6,11 +6,11 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use howl_video::{
-    Codec, Decoder, Encoded, Encoder, Frame, Layout, Shows, Source, decodes, encodes,
+    Codec, Decoder, Encoded, Encoder, Frame, Layout, Shows, Source, decodes, encodes, still_of,
 };
 
 mod common;
-use common::av1_units;
+use common::{assert_pixel, av1_units};
 
 const SOURCE: Source = Source::Synthetic {
     width: 1280,
@@ -119,6 +119,24 @@ fn round_trip(codec: Codec) {
             "in order, none lost"
         );
         last = Some(frame);
+    }
+}
+
+/// The picture others see of a share before they watch it.
+#[test]
+fn a_shares_keyframe_gives_the_picture_it_was_made_from() {
+    for codec in [Codec::H264, Codec::H265] {
+        if !encodes(codec) {
+            eprintln!("skipped: this Mac does not encode {codec:?}");
+            continue;
+        }
+        let (_encoder, frames) = frames(&SOURCE, codec);
+        let still = still_of(&frames.recv_timeout(WAIT).unwrap()).expect("a picture");
+        assert_eq!((still.width, still.height), (1280, 720));
+        // Test picture 0: luma 70 and 170 by turns, 230 in the block.
+        assert_pixel(&still, (640, 14), [63; 3]);
+        assert_pixel(&still, (640, 36), [179; 3]);
+        assert_pixel(&still, (90, 360), [249; 3]);
     }
 }
 

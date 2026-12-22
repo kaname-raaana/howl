@@ -15,7 +15,7 @@ use crate::store::Store;
 use crate::view::{
     AdminChange, Chat, Color, Delivery, Feed, FileState, Img, ImgState, Member, MemberInfo,
     Message, MessageImage, Older, Playback, Rights, Room, Server, Settings, ShareBitrate, ShareFps,
-    ShareQuality, Sharing, Status, Talk, Transport, WatchGoal, WatchLayers,
+    ShareLayer, ShareQuality, Sharing, Status, Talk, Transport, WatchGoal, WatchLayers,
 };
 
 mod admin;
@@ -568,6 +568,12 @@ fn share_as(id: u64, source: Option<ShareSource>, request: u64) -> Out {
             request,
         },
     )
+}
+
+/// The plane hears who is in the channel of this user's share.
+fn viewers<const N: usize>(ids: [u8; N]) -> Out {
+    let ids = ids.map(|n| UserId([n; 32]));
+    Out::Plane(A, share::ToPlane::Viewers(ids.into()))
 }
 
 fn watch(sharer: Option<UserId>, request: u64) -> Out {

@@ -42,10 +42,7 @@ pub fn App() -> impl IntoElement {
                                 .child(home::page(state))
                                 .child(when(has(Page::Room), move || channel::page(state)))
                                 .child(when(has(Page::Chat), move || chat::page(state)))
-                                .child(when(
-                                    move || state.watch_shown().is_some(),
-                                    move || watch::page(state),
-                                ))
+                                .child(when(has(Page::Watch), move || watch::page(state)))
                                 .child(when(
                                     move || state.preview_shown(),
                                     move || preview::page(state),

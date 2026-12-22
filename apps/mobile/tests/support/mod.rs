@@ -529,13 +529,37 @@ impl Peer {
     /// H.264.
     #[allow(dead_code)]
     pub fn sharing(dir: &Path, link: &str, name: &str, channel: u16) -> Peer {
-        let video = Some(video::FakeVideo::phone());
+        Self::sharing_on(dir, link, name, channel, video::FakeVideo::phone())
+    }
+
+    /// As `sharing`, on a device with `video`.
+    #[allow(dead_code)]
+    pub fn sharing_on(
+        dir: &Path,
+        link: &str,
+        name: &str,
+        channel: u16,
+        video: video::FakeVideo,
+    ) -> Peer {
+        Self::sharing_from(dir, link, name, channel, video, ShareSource::Window(7))
+    }
+
+    /// `join`, silent, then shares `source` from the device of `video`.
+    #[allow(dead_code)]
+    pub fn sharing_from(
+        dir: &Path,
+        link: &str,
+        name: &str,
+        channel: u16,
+        video: video::FakeVideo,
+        source: ShareSource,
+    ) -> Peer {
         let token = self::invite(howl_ui::invite::Invite::parse(link).unwrap().key);
-        let peer = Self::join_with(dir, link, name, channel, (), video, token);
+        let peer = Self::join_with(dir, link, name, channel, (), Some(video), token);
         peer.client.act(Action::Share {
             server: peer.server,
             channel: peer.channel,
-            source: ShareSource::Window(7),
+            source,
         });
         peer
     }

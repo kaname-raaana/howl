@@ -120,6 +120,12 @@ pub trait Video: Send + Sync + 'static {
     fn still(&self, _source: &ShareSource, _largest: (u32, u32)) -> Option<Still> {
         None
     }
+    /// The picture of `frame`, a keyframe of this user's own share, scaled
+    /// down to fit `largest` pixels. It may take a while, so it runs on a
+    /// thread of its own. `None` where the device cannot decode it.
+    fn still_of(&self, _frame: &VideoFrame, _largest: (u32, u32)) -> Option<Still> {
+        None
+    }
     fn encodes(&self) -> Codecs {
         Codecs::default()
     }
@@ -462,6 +468,11 @@ fn to_device(codec: Codec) -> howl_video::Codec {
     }
 }
 
+/// The size of the picture that `frame`, a keyframe, names in itself.
+pub fn size_of(frame: &VideoFrame) -> Option<(u32, u32)> {
+    howl_video::keyframe_size(to_device(frame.codec), &frame.data)
+}
+
 fn from_device(codec: howl_video::Codec) -> Codec {
     match codec {
         howl_video::Codec::H264 => Codec::H264,
@@ -590,6 +601,15 @@ impl Video for DeviceVideo {
 
     fn still(&self, source: &ShareSource, largest: (u32, u32)) -> Option<Still> {
         howl_video::still(&to_source(source)).map(|s| thumbnail(s, largest))
+    }
+
+    fn still_of(&self, frame: &VideoFrame, largest: (u32, u32)) -> Option<Still> {
+        let frame = howl_video::Frame {
+            codec: to_device(frame.codec),
+            keyframe: frame.keyframe,
+            data: frame.data.clone(),
+        };
+        howl_video::still_of(&frame).map(|s| thumbnail(s, largest))
     }
 
     fn encodes(&self) -> Codecs {

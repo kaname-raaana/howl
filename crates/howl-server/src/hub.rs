@@ -8,9 +8,9 @@ use howl_proto::{
     ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, Game, HISTORY, Hash, Invoke, KEPT_MENTIONS,
     KEPT_SAYS, LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
     PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose,
-    RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token,
-    UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants,
-    invoked, now_ms,
+    RELAY_BITRATES, STILL_REV, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareId,
+    ShareRefusal, Spot, Token, UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState,
+    WELCOME_PARTS, WIRE_REV, Wants, invoked, now_ms,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -23,6 +23,7 @@ use crate::members::{Book, Decision, Extension};
 use crate::pace::{Bucket, Window};
 use crate::reads::Reads;
 use crate::share::{self, Shares, To};
+use crate::stills::{Jpeg, Stills};
 use crate::store::{self, MentionRead, Put, Saved, Writes};
 use crate::voice::{Place, ToVoice};
 
@@ -180,6 +181,7 @@ pub struct Login {
     /// The link's session revision.
     pub rev: u16,
     pub out: Outbox,
+    pub stills: Stills,
     /// Hears once the login's membership write is on the disk; the link
     /// holds the `Welcome`, and its requests, until then.
     pub saved: oneshot::Sender<()>,
@@ -208,17 +210,18 @@ pub struct Outbox<M = ServerMsg> {
     pub close: oneshot::Sender<CloseReason>,
 }
 
-/// A member's session hears every message sent to it; an extension hears
-/// what its scopes let through, as its own events.
+/// A member's session hears every message sent to it, and the stills of
+/// its channel's shares apart from them; an extension hears what its scopes
+/// let through, as its own events, and never a still.
 enum Out {
-    Session(Outbox),
+    Session(Outbox, Stills),
     Extension(Outbox<ExtEvent>),
 }
 
 impl Out {
     fn close(self, reason: CloseReason) {
         let _ = match self {
-            Out::Session(o) => o.close.send(reason),
+            Out::Session(o, _) => o.close.send(reason),
             Out::Extension(o) => o.close.send(reason),
         };
     }
@@ -559,6 +562,7 @@ impl Hub {
             conn,
             rev,
             out,
+            stills,
             saved,
         } = login;
         // A link that ended before the hub took its login has dropped its
@@ -647,7 +651,7 @@ impl Hub {
             conn,
             rev,
             ip,
-            out: Out::Session(out),
+            out: Out::Session(out, stills),
             shown: true,
             place,
             availability: Availability::Online,
@@ -682,6 +686,7 @@ impl Hub {
             self.admins = admins;
             self.send(To::AllBut(id), ServerMsg::Admins(admins));
         }
+        self.show_all(id);
     }
 
     /// Tells everyone online how many admins there are, once it changed.
@@ -872,6 +877,14 @@ impl Hub {
                 let news = self.shares.share(id, share, now_ms());
                 self.deliver(news);
             }
+            ClientMsg::Still { share, jpeg } => {
+                let jpeg = jpeg.map(Jpeg::from);
+                if let Some(channel) = self.shares.show(id, share, jpeg.clone()) {
+                    for &viewer in self.online.keys().filter(|v| **v != id) {
+                        self.show(viewer, channel, share, jpeg.clone());
+                    }
+                }
+            }
             ClientMsg::StopShare => {
                 let news = self.shares.stop(id, ShareEnd::Stopped);
                 self.deliver(news);
@@ -952,6 +965,9 @@ impl Hub {
         };
         let from = spot(&s.place);
         s.place.channel = channel;
+        if let Out::Session(_, stills) = &s.out {
+            stills.clear();
+        }
         let _ = self.voice.send(ToVoice::Place(s.voice, s.place));
         let (to, rev) = (spot(&s.place), s.rev);
         let user = self.user(id, &self.online[&id]);
@@ -961,6 +977,28 @@ impl Hub {
         }
         self.send(To::All, ServerMsg::Moved { id, channel, by });
         self.send(To::User(id), self.history(channel, rev));
+        self.show_all(id);
+    }
+
+    /// Gives `viewer`, who enters a channel, the newest still of each share
+    /// there.
+    fn show_all(&self, viewer: UserId) {
+        for (_, channel, share, jpeg) in (self.shares.stills()).filter(|(id, ..)| *id != viewer) {
+            self.show(viewer, channel, share, Some(jpeg.clone()));
+        }
+    }
+
+    /// Gives `viewer`, if a member in `channel`, the newest still of the
+    /// `share` there, or takes it away. Their queue already holds the news
+    /// of the share and of their place.
+    fn show(&self, viewer: UserId, channel: ChannelId, share: ShareId, jpeg: Option<Jpeg>) {
+        if let Some(s) = self.online.get(&viewer)
+            && let Out::Session(_, stills) = &s.out
+            && s.rev >= STILL_REV
+            && s.place.channel == channel
+        {
+            stills.put(share, jpeg);
+        }
     }
 
     /// Every request about the server gets an answer or news, but one
@@ -1344,7 +1382,7 @@ impl Hub {
         let session = self
             .online
             .get(&id)
-            .filter(|s| matches!(s.out, Out::Session(_)));
+            .filter(|s| matches!(s.out, Out::Session(..)));
         let open = session.filter(|s| s.blobs.receiver_count() < BLOB_LINKS);
         let _ = grant.send(open.map(|s| Grant {
             conn: s.conn,
@@ -1770,7 +1808,7 @@ impl Hub {
     fn stop(&mut self) {
         self.offline(Instant::now() + OFFLINE_GRACE);
         let members: Vec<_> = (self.online.iter())
-            .filter(|(_, s)| matches!(s.out, Out::Session(_)))
+            .filter(|(_, s)| matches!(s.out, Out::Session(..)))
             .map(|(id, s)| (self.user(*id, s), spot(&s.place)))
             .collect();
         for (user, at) in members {
@@ -1879,7 +1917,12 @@ impl Hub {
     /// is full.
     fn post(&self, to: To, msg: ServerMsg) -> Vec<UserId> {
         let queued = |id: UserId, out: &Out| match out {
-            Out::Session(o) => o.tx.try_send(msg.clone()).is_ok(),
+            Out::Session(o, stills) => {
+                if let ServerMsg::ShareEnded { id, .. } = msg {
+                    stills.forget(id);
+                }
+                o.tx.try_send(msg.clone()).is_ok()
+            }
             Out::Extension(o) => {
                 event(&msg, id, self.scopes(id)).is_none_or(|e| o.tx.try_send(e).is_ok())
             }
@@ -2309,7 +2352,7 @@ impl Hub {
 mod tests {
     use howl_proto::{ChannelInfo, Codec};
 
-    use howl_proto::{Mention, ShareId, ShareKind, VoiceQuality};
+    use howl_proto::{Mention, ShareKind, VoiceQuality};
 
     use super::*;
     use crate::index::Meta;
@@ -2317,12 +2360,21 @@ mod tests {
     struct Link {
         id: UserId,
         rx: mpsc::Receiver<ServerMsg>,
+        stills: Stills,
         closed: oneshot::Receiver<CloseReason>,
     }
 
     impl Link {
         fn received(&mut self) -> Vec<ServerMsg> {
             std::iter::from_fn(|| self.rx.try_recv().ok()).collect()
+        }
+
+        /// The stills that wait for the link, as it would send them: each
+        /// share and the first byte of its picture.
+        fn shown(&mut self) -> Vec<(ShareId, u8)> {
+            std::iter::from_fn(|| self.stills.take(|| true))
+                .map(|(share, jpeg)| (share, jpeg.map_or(0, |j| j[0])))
+                .collect()
         }
 
         /// As `received`, without the presence lines.
@@ -2372,6 +2424,7 @@ mod tests {
         let id = UserId(key);
         let (tx, rx) = mpsc::channel(queue);
         let (close, closed) = oneshot::channel();
+        let stills = Stills::default();
         let login = Login {
             id,
             name: format!("u{conn}"),
@@ -2383,9 +2436,16 @@ mod tests {
             conn,
             rev: howl_proto::WIRE_REV,
             out: Outbox { tx, close },
+            stills: stills.clone(),
             saved: oneshot::channel().0,
         };
-        (login, Link { id, rx, closed })
+        let link = Link {
+            id,
+            rx,
+            stills,
+            closed,
+        };
+        (login, link)
     }
 
     /// Logs `key` in, with a new invite unless it is a member.
@@ -3240,6 +3300,17 @@ mod tests {
         hub.act(link.id, conn, act);
     }
 
+    /// The link's user shows its share as a picture whose first byte is
+    /// `n`.
+    fn show(hub: &mut Hub, link: &Link, conn: u64, n: u8) {
+        let share = ShareId(u64::from(link.id.0[0]));
+        let act = Act::Msg(ClientMsg::Still {
+            share,
+            jpeg: (n > 0).then(|| vec![n]),
+        });
+        hub.act(link.id, conn, act);
+    }
+
     fn watch(hub: &mut Hub, link: &Link, conn: u64, of: &Link) {
         let decodes = [Codec::H264].into_iter().collect();
         let share = hub.shares.info(of.id).map_or(ShareId(0), |s| s.id);
@@ -3391,7 +3462,7 @@ mod tests {
 
     /// Fills the queue of `link` with answers.
     fn fill(hub: &mut Hub, link: &Link, conn: u64) {
-        while matches!(&hub.online[&link.id].out, Out::Session(o) if o.tx.capacity() > 0) {
+        while matches!(&hub.online[&link.id].out, Out::Session(o, _) if o.tx.capacity() > 0) {
             hub.act(link.id, conn, Act::Msg(ClientMsg::Ping));
         }
     }
@@ -3504,6 +3575,121 @@ mod tests {
             let ended = ServerMsg::ShareEnded { id, end };
             assert!(bob.received().contains(&ended), "{ending:?}");
         }
+    }
+
+    #[test]
+    fn a_still_reaches_the_shares_channel_but_not_its_sharer_or_an_older_client() {
+        let (mut hub, _voice) = hub();
+        let all = Scopes(u32::MAX);
+        let mut bot = join_ext(&mut hub, ([9; 32], 9), "feed", (all, all), &[]);
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        let mut cy = join(&mut hub, [3; 32], 3, 64);
+        let invite = Some(hub.book.member_invite());
+        let (login, mut old) = login([4; 32], 4, 64, invite);
+        let rev = STILL_REV - 1;
+        hub.join(Login { rev, ..login }, Vec::new());
+        hub.act(cy.id, 3, Act::Msg(ClientMsg::Move(ChannelId(2))));
+
+        show(&mut hub, &ann, 1, 10);
+        assert_eq!(bob.shown(), [], "no share");
+        share(&mut hub, &ann, 1);
+        while bot.try_recv().is_ok() {}
+        show(&mut hub, &ann, 1, 11);
+        show(&mut hub, &ann, 1, 12);
+        assert_eq!(bob.shown(), [(ShareId(1), 12)], "the newest");
+        for (link, who) in [
+            (&mut ann, "the sharer"),
+            (&mut cy, "elsewhere"),
+            (&mut old, "too old"),
+        ] {
+            assert_eq!(link.shown(), [], "{who}");
+        }
+        assert!(bot.try_recv().is_err(), "an extension");
+
+        // One of another user's share, and one of a share that is over.
+        let others = ClientMsg::Still {
+            share: ShareId(1),
+            jpeg: Some(vec![13]),
+        };
+        hub.act(bob.id, 2, Act::Msg(others));
+        hub.act(ann.id, 1, Act::Msg(ClientMsg::StopShare));
+        show(&mut hub, &ann, 1, 14);
+        let got = [ann.shown(), bob.shown()].concat();
+        assert_eq!(got, []);
+    }
+
+    #[test]
+    fn a_member_who_enters_gets_the_newest_still_and_leaves_without_one() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        share(&mut hub, &ann, 1);
+        show(&mut hub, &ann, 1, 10);
+        show(&mut hub, &ann, 1, 11);
+        let newest = [(ShareId(1), 11)];
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        assert_eq!(bob.shown(), newest, "at the login");
+        let to = |n| Act::Msg(ClientMsg::Move(ChannelId(n)));
+        hub.act(bob.id, 2, to(2));
+        assert_eq!(bob.shown(), []);
+        hub.act(bob.id, 2, to(1));
+        assert_eq!(bob.shown(), newest, "at the move");
+        // One that its link has not sent goes with the channel.
+        hub.act(bob.id, 2, to(2));
+        hub.act(bob.id, 2, to(1));
+        hub.act(bob.id, 2, to(2));
+        assert_eq!(bob.shown(), []);
+    }
+
+    /// A share whose source changed keeps no picture of the source before,
+    /// for those who saw it nor for one who enters.
+    #[test]
+    fn a_still_taken_back_goes_from_every_viewer() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        share(&mut hub, &ann, 1);
+        show(&mut hub, &ann, 1, 0);
+        assert_eq!(bob.shown(), [], "there was none");
+        show(&mut hub, &ann, 1, 10);
+        assert_eq!(bob.shown(), [(ShareId(1), 10)]);
+        show(&mut hub, &ann, 1, 0);
+        assert_eq!(bob.shown(), [(ShareId(1), 0)]);
+        assert_eq!(join(&mut hub, [3; 32], 3, 64).shown(), []);
+    }
+
+    /// A share lost with its sharer's link has no picture once it is back:
+    /// it may be in another channel by then, and show something else.
+    #[test]
+    fn a_share_lost_and_back_has_no_still() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        share(&mut hub, &ann, 1);
+        show(&mut hub, &ann, 1, 10);
+        hub.leave(1, Ending::Lost);
+        assert_eq!(bob.shown(), [], "nothing that ended is sent");
+        let mut late = join(&mut hub, [3; 32], 3, 64);
+        assert_eq!(late.shown(), []);
+
+        let ann = join(&mut hub, [1; 32], 4, 64);
+        share(&mut hub, &ann, 4);
+        assert_eq!(bob.shown(), []);
+    }
+
+    /// Stills take no place of a link's queue, however many come while it
+    /// sends nothing.
+    #[test]
+    fn stills_never_drop_a_slow_link() {
+        let (mut hub, _voice) = hub();
+        let ann = join(&mut hub, [1; 32], 1, 64);
+        let mut slow = join(&mut hub, [2; 32], 2, 64);
+        share(&mut hub, &ann, 1);
+        for n in 0..=u8::MAX {
+            show(&mut hub, &ann, 1, n);
+        }
+        assert!(hub.online.contains_key(&slow.id));
+        assert_eq!(slow.shown(), [(ShareId(1), u8::MAX)]);
     }
 
     /// A relay tells voice and lane datagrams apart by their ids alone.

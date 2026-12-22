@@ -510,8 +510,8 @@ words! {
     /// The mute key of the watched share, on the desktop's bar.
     MUTE_SHARE: "静音", "Mute share";
     UNMUTE_SHARE: "取消静音", "Unmute share";
-    /// The watch's picture over the whole screen; the phone turns it to
-    /// landscape.
+    /// The watch's picture over the whole screen; the phone turns the way
+    /// the picture lies.
     FULLSCREEN: "全屏", "Full screen";
     EXIT_FULLSCREEN: "退出全屏", "Exit full screen";
     /// Before the sharer, for a watch without its page.

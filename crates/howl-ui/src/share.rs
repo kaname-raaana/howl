@@ -7,7 +7,7 @@
 use howl_client::{
     CanShare, ChannelId, Lens, Member, Pick, Playback, Room, Server, ServerKey, ShareBitrate,
     ShareFps, ShareId, ShareKind, ShareLayer, ShareProblem, ShareQuality, ShareSource, Shareable,
-    Sharing, UserId, WatchLayers, relay_bitrates, relay_quality,
+    Sharing, UserId, WatchGoal, WatchLayers, relay_bitrates, relay_quality,
 };
 
 use crate::language::Word;
@@ -62,6 +62,16 @@ pub fn shares(name: &str, m: &Member) -> String {
         Some(ShareKind::Camera) => strings::shares_camera(name),
         Some(ShareKind::Window) => strings::shares_window(name),
         Some(ShareKind::Screen) | None => strings::shares_screen(name),
+    }
+}
+
+/// What a screen reader hears of the tile of `m`'s share: what they,
+/// named `name`, share, and the game they play.
+pub fn tile_label(name: &str, m: &Member) -> String {
+    let shares = shares(name, m);
+    match &m.playing {
+        Some(game) => strings::spoken(&[&shares, &strings::playing(scene::game_name(game))]),
+        None => shares,
     }
 }
 
@@ -547,6 +557,9 @@ pub struct Watch {
     /// Of the share asked for.
     pub state: WatchState,
     pub layers: WatchLayers,
+    /// The size of its picture, in one of its layers; `None` until a
+    /// picture came.
+    pub size: Option<ShareLayer>,
     /// Where what it shows plays.
     pub playback: Playback,
     /// How many whole seconds behind live it can go now.
@@ -578,6 +591,12 @@ impl WatchState {
 impl Watch {
     pub fn title(&self) -> String {
         title_of(&self.name, self.kind)
+    }
+
+    /// Whether its picture stands upright: not wider than high. One whose
+    /// size is not known lies.
+    pub fn upright(&self) -> bool {
+        self.size.is_some_and(|s| s.width <= s.height)
     }
 
     /// Whether the user holds the picture still.
@@ -635,7 +654,26 @@ pub mod scrub {
 /// carries the share, and while the share is not known to run, as after
 /// this user's or the sharer's dropped link.
 pub fn watch(room: &Room) -> Option<Watch> {
-    let goal = room.watch.as_ref()?;
+    room.watch.as_ref().map(|goal| watch_of(room, goal))
+}
+
+/// `watch` of a `share` this user just asked for, as the core says it
+/// next; `None` once no one in `room` shares it.
+pub fn watch_asked(room: &Room, share: ShareId) -> Option<Watch> {
+    let sharer = |m: &&Member| m.sharing.is_some_and(|s| s.id == share);
+    let m = room.members.iter().find(sharer)?;
+    let goal = WatchGoal {
+        share,
+        sharer: m.id,
+        kind: m.sharing?.kind,
+        name: m.name.clone(),
+        suffix: m.suffix.clone(),
+        size: None,
+    };
+    Some(watch_of(room, &goal))
+}
+
+fn watch_of(room: &Room, goal: &WatchGoal) -> Watch {
     let member = |id| room.members.iter().find(|m| m.id == id);
     let running = (member(goal.sharer).and_then(|m| m.sharing)).filter(|s| s.id == goal.share);
     let feed = room.watching;
@@ -652,7 +690,7 @@ pub fn watch(room: &Room) -> Option<Watch> {
         Some(s) if shows != goal.sharer || running.is_some() => s.kind,
         _ => goal.kind,
     };
-    Some(Watch {
+    Watch {
         sharer: goal.sharer,
         shows,
         name: match member(shows) {
@@ -662,9 +700,10 @@ pub fn watch(room: &Room) -> Option<Watch> {
         kind,
         state,
         layers: room.watch_layers.clone(),
+        size: goal.size,
         playback: room.playback,
         reach: room.reach,
-    })
+    }
 }
 
 /// What becomes of a watch a notification's 观看 asked for.
@@ -729,9 +768,7 @@ pub fn live_notes(room: &Room) -> Vec<Member> {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::{
-        DEFAULT_RELAY_BITRATE, Failure, Feed, MAX_SHARES, RELAY_BITRATES, Status, WatchGoal,
-    };
+    use howl_client::{DEFAULT_RELAY_BITRATE, Failure, Feed, MAX_SHARES, RELAY_BITRATES, Status};
 
     use super::*;
     use crate::fixture::{self, ME};
@@ -747,6 +784,17 @@ mod tests {
     ) -> Option<&'static str> {
         let can = starts.map(|screen| CanShare { screen, ..can });
         super::share_line(servers, call, can, picker).map(Word::get)
+    }
+
+    #[test]
+    fn a_tile_says_the_share_and_the_game() {
+        let mut m = fixture::member(2, 1);
+        m.sharing = Some(fixture::sharing(2, 1));
+        let shares = shares("老许", &m);
+        assert_eq!(tile_label("老许", &m), shares);
+        m.playing = howl_client::Game::new(570, "Dota 2", None);
+        let both = strings::spoken(&[&shares, &strings::playing("Dota 2")]);
+        assert_eq!(tile_label("老许", &m), both);
     }
 
     #[test]
@@ -1131,6 +1179,7 @@ mod tests {
             kind,
             name: format!("m{n}"),
             suffix: None,
+            size: None,
         }
     }
 
@@ -1165,6 +1214,45 @@ mod tests {
         });
         assert_eq!(state(&r), Some(WatchState::Paused));
         assert_eq!(watch(&r).unwrap().label(), "m2的摄像头，已暂停");
+    }
+
+    /// From the press on 观看, before the core says so, the watch asked for
+    /// shows as the core will say it, and none once its share ended.
+    #[test]
+    fn a_watch_asked_for_shows_as_the_core_will_say_it() {
+        let mut r = room(vec![
+            member(1, 1, false),
+            member(2, 1, true),
+            member(3, 1, true),
+        ]);
+        let share = fixture::sharing(3, 1).id;
+        for (goal_before, feed_before) in [(None, None), (Some(2), feed(2, true))] {
+            r.watch = goal_before.map(|n| goal(n, ShareKind::Screen));
+            r.watching = feed_before;
+            let asked = watch_asked(&r, share);
+            r.watch = Some(goal(3, ShareKind::Screen));
+            assert_eq!(asked, watch(&r));
+        }
+        r.members[2].sharing = None;
+        assert_eq!(watch_asked(&r, share), None);
+    }
+
+    /// A picture wider than high lies, as one does until its size comes.
+    #[test]
+    fn a_watch_says_whether_its_picture_stands_upright() {
+        let mut r = room(vec![member(1, 1, false), member(2, 1, true)]);
+        for (size, upright) in [
+            (None, false),
+            (Some((1920, 1080)), false),
+            (Some((1080, 1920)), true),
+            (Some((1000, 1000)), true),
+        ] {
+            r.watch = Some(WatchGoal {
+                size: size.map(|(width, height)| ShareLayer { width, height }),
+                ..goal(2, ShareKind::Screen)
+            });
+            assert_eq!(watch(&r).unwrap().upright(), upright, "{size:?}");
+        }
     }
 
     /// The mark over the picture says how far behind live the watch

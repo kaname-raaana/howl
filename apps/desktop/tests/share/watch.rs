@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::support::drive::{named, open_chat, place, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
-use howl_client::{Action, ShareSource};
+use howl_client::{Action, Game, ShareSource};
 
 fn count(app: &nsh_testing::Headless, id: &str) -> usize {
     app.screen().count(&format!("id:{id}")).unwrap()
@@ -197,4 +197,79 @@ fn a_watch_with_other_shares_leaves_the_people_and_the_field_in_a_small_window()
     assert_eq!(first, top);
     assert_eq!(last + height, top + room);
     drop(peers);
+}
+
+/// Before it is watched, a share's tile shows its picture at the left in
+/// 16:9 of the tile's height, whatever the share's shape, then the sharer
+/// with the game under the name, and 观看. A device that gives no picture
+/// leaves its place to the name. One read says the share and the game.
+/// Drives `flows::SHARE_PICTURE`.
+#[test]
+fn a_share_shows_its_picture_and_the_game_before_it_is_watched() {
+    use howl_ui::theme::{LIVE_TILE_SMALL_HEIGHT as HEIGHT, SPACE_4, SPACE_6};
+    use nsh_core::prelude::{px, size};
+    crate::support::drives(&[howl_ui::flows::SHARE_PICTURE]);
+    let long = "战锤40K：星际战士2，一个比这张卡片还要长得多得多得多的名字";
+    for (video, pictured) in [
+        (FakeVideo::default().with_still(270, 480), true),
+        (FakeVideo::default().without_still(), false),
+    ] {
+        let (addr, key) = server();
+        let dirs = tempfile::tempdir().unwrap();
+        let dir = dirs.path().join("xu");
+        let xu = Peer::sharing(&dir, addr, key, "老许", 0, video, ShareSource::Window(7));
+        let mut app = start(config(dirs.path(), addr, key, &FakeVideo::default()));
+        until(&mut app, "the tile", |a| {
+            count(a, "live-note") == 1
+                && count(a, "share-still") == usize::from(pictured)
+                && named(a, "老许 正在共享窗口").is_some()
+        });
+        app.settle();
+        let tile = place(&app, "id:live-note");
+        assert_eq!(tile.3, HEIGHT);
+        // Where the tag and the name start.
+        let gap = if pictured {
+            let still = place(&app, "id:share-still");
+            assert_eq!((still.0, still.1, still.3), (tile.0, tile.1, HEIGHT));
+            assert_eq!(still.2, (HEIGHT * 16.0 / 9.0).round());
+            still.2 + SPACE_4
+        } else {
+            SPACE_6
+        };
+        assert_eq!(count(&app, "share-game"), 0, "no game");
+
+        xu.client.act(Action::SetShareGame(true));
+        xu.client.act(Action::SetPlaying(Game::new(
+            2183900,
+            "Warhammer 40,000: Space Marine 2",
+            Some(long),
+        )));
+        let label = format!("老许 正在共享窗口，正在玩 {long}");
+        until(&mut app, "the game", |a| {
+            count(a, "share-game") == 1 && named(a, &label).is_some()
+        });
+        // As narrow as the stage gets.
+        open_chat(&mut app);
+        let width = howl_ui::theme::SIDEBAR_WIDTH
+            + howl_ui::theme::STAGE_MIN
+            + howl_ui::theme::CHAT_WIDTH
+            + howl_ui::theme::CARD_INSET;
+        let height = howl_ui::theme::WINDOW_MIN_HEIGHT;
+        app.set_viewport(size(px(width), px(height))).unwrap();
+        app.settle();
+        let tile = place(&app, "id:live-note");
+        let (people, _, across, _) = place(&app, "id:people-viewport");
+        assert!(
+            tile.0 >= people && tile.0 + tile.2 <= people + across,
+            "{tile:?} on the stage"
+        );
+        let name = place(&app, "id:live-note >> text:老许");
+        let game = place(&app, "id:share-game");
+        let watch = place(&app, "id:live-note >> id:watch");
+        assert!((game.0 - tile.0 - gap).abs() < 1.0, "{game:?} in {tile:?}");
+        assert!(name.1 + name.3 <= game.1, "the game under the name");
+        assert!(name.0 + name.2 <= watch.0 && game.0 + game.2 <= watch.0);
+        assert!(name.1 >= tile.1 && game.1 + game.3 <= tile.1 + tile.3);
+        assert!(watch.0 + watch.2 <= tile.0 + tile.2);
+    }
 }

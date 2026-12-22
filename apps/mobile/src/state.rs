@@ -138,9 +138,21 @@ pub enum Setting {
 pub enum WatchView {
     /// Under the page's header, with the channel's chat.
     Page,
-    /// In landscape with no system bars or header, with the channel's chat
-    /// beside it while `chat`.
+    /// With no system bars or header. Over a picture that lies, `chat`
+    /// has the channel's chat beside it. An upright one leaves no room for
+    /// a chat beside it: one that turns upright with its chat open shows
+    /// on the page, whose chat is under it, until it lies again.
     Fullscreen { chat: bool },
+}
+
+/// A watch this user pressed 观看 for, until the core says it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WatchAsked {
+    server: ServerKey,
+    share: ShareId,
+    /// The core heard of it. One from a notification waits until this
+    /// user is in the share's channel.
+    sent: bool,
 }
 
 /// What stands over a room page.
@@ -318,8 +330,8 @@ pub struct State {
     pub panel: Signal<Panel>,
     /// The floating window's corner, kept across launches.
     pub corner: Signal<Corner>,
-    /// A sharer a notification asked to watch, until the watch can start.
-    pub watch_asked: Signal<Option<(ServerKey, ShareId)>>,
+    /// The watch asked for keeps its page until the core has it.
+    watch_asked: Signal<Option<WatchAsked>>,
     /// The last invite link the clipboard took, while the phone says so.
     pub copied: Signal<Option<Copied>>,
     /// Whose the command the user held in a message is, and which hold,
@@ -532,6 +544,17 @@ impl State {
         self.reroute(|r| r.over_room(Over::Chat));
     }
 
+    /// The watch on the server in view: the one asked for last, from the
+    /// press on 观看 on.
+    pub fn watch(&self) -> Option<Watch> {
+        let room = self.live.room()?;
+        let server = self.live.server().map(|s| s.key);
+        (self.watch_asked.get())
+            .filter(|a| Some(a.server) == server)
+            .and_then(|a| share::watch_asked(&room, a.share))
+            .or_else(|| share::watch(&room))
+    }
+
     /// The watch in view gets its own page over the room page.
     pub fn open_watch(&self) {
         self.reroute(|r| r.over_room(Over::Watch(WatchView::Page)));
@@ -548,12 +571,27 @@ impl State {
         big && self.live.sharing().is_some()
     }
 
-    /// Watches `m`'s share on the server in view; one watch at a time, so
-    /// it ends the one before.
+    /// 观看: watches `m`'s share on the server in view, on its own page
+    /// over the room page at once. One watch at a time, so it ends the one
+    /// before.
     pub fn watch_share(&self, m: &Member) {
         if let (Some(server), Some(share)) = (untracked(|| self.live.server()), m.sharing) {
-            core(|c| c.watch(server.key, share.id));
+            batch(|| {
+                self.ask_watch(Some((server.key, share.id)));
+                self.open_watch();
+            });
         }
+    }
+
+    /// Watches the share of a server, once this user is in its channel
+    /// there, in place of any other asked for; `None` asks for none.
+    pub fn ask_watch(&self, watch: Option<(ServerKey, ShareId)>) {
+        self.watch_asked
+            .set(watch.map(|(server, share)| WatchAsked {
+                server,
+                share,
+                sent: false,
+            }));
     }
 
     /// How the watch page shows the watch, while it is in the stack.
@@ -564,16 +602,22 @@ impl State {
         }
     }
 
-    /// The watch that has its own page.
-    pub fn watch_shown(&self) -> Option<Watch> {
-        let big = self.watch_view().is_some();
-        self.live.watch().filter(|_| big)
+    /// The watch page is in the stack.
+    pub fn watch_shown(&self) -> bool {
+        self.watch_view().is_some()
     }
 
-    /// Whether the watch page fills the screen. It goes with the page,
-    /// however the page goes.
-    pub fn fullscreen(&self) -> bool {
-        matches!(self.watch_view(), Some(WatchView::Fullscreen { .. }))
+    /// How the watch page lies while it fills the screen, as its picture
+    /// does; `None` out of fullscreen.
+    pub fn fullscreen(&self) -> Option<Orientation> {
+        let Some(WatchView::Fullscreen { chat }) = self.watch_view() else {
+            return None;
+        };
+        match self.watch().is_some_and(|w| w.upright()) {
+            true if chat => None,
+            true => Some(Orientation::Portrait),
+            false => Some(Orientation::Landscape),
+        }
     }
 
     /// Turns the watch page into fullscreen, its chat closed, or back.
@@ -588,20 +632,25 @@ impl State {
 
     /// Whether the chat stands beside the watch in fullscreen.
     pub fn fullscreen_chat(&self) -> bool {
-        self.watch_view() == Some(WatchView::Fullscreen { chat: true })
+        self.fullscreen().is_some()
+            && self.watch_view() == Some(WatchView::Fullscreen { chat: true })
     }
 
-    /// Opens or closes the chat beside the watch; out of fullscreen,
-    /// nothing changes.
-    pub fn set_fullscreen_chat(&self, chat: bool) {
-        if untracked(|| self.fullscreen()) {
-            self.reroute(|r| r.watching(WatchView::Fullscreen { chat }));
+    /// Opens the chat of a watch in fullscreen: beside a picture that
+    /// lies, and under an upright one, back on the page. Out of
+    /// fullscreen, nothing changes.
+    pub fn open_fullscreen_chat(&self) {
+        match untracked(|| self.fullscreen()) {
+            Some(Orientation::Portrait) => self.set_fullscreen(false),
+            Some(_) => self.reroute(|r| r.watching(WatchView::Fullscreen { chat: true })),
+            None => {}
         }
     }
 
     /// Opens the room page for `place` (falling back to this user's current
     /// channel when `place.channel` no longer exists), and asks for its chat
-    /// page when `target == NoteTarget::Chat`.
+    /// page when `target == NoteTarget::Chat`; else a watch asked for there
+    /// has its page over it.
     pub fn open_note_page(self, place: &Place, target: NoteTarget) {
         let mine = self.live.servers.with_untracked(|all| {
             let room = all.iter().find(|s| s.key == place.server)?.room.as_ref()?;
@@ -612,9 +661,12 @@ impl State {
             server: place.server,
             channel,
         });
+        let watch = (self.watch_asked.get_untracked())
+            .filter(|a| a.server == place.server && target != NoteTarget::Chat)
+            .map(|_| Over::Watch(WatchView::Page));
         batch(|| {
             self.sheet.set(None);
-            self.reroute(|_| page.map_or(Route::Root(None), |p| Route::Room(p, None)));
+            self.reroute(|_| page.map_or(Route::Root(None), |p| Route::Room(p, watch)));
             self.chat_asked
                 .set((target == NoteTarget::Chat).then_some(page).flatten());
         });
@@ -996,17 +1048,15 @@ fn ask_for_mic(state: State) {
 /// person's volume after they or their server left, the server's
 /// settings once its server went off past a drop's grace or out of view
 /// or this user is no admin there, the share's volume and page once the
-/// watch goes, any open sheet when no servers remain, and a
-/// notification's watch once its share ended; it starts that watch once
-/// it can.
+/// watch goes, any open sheet when no servers remain, and a watch asked
+/// for once its share ended; it starts that watch once it can.
 fn settle(state: State) {
     let empty = state.live.servers.with(Vec::is_empty);
     let shown = state.live.server();
     let kept = state.live.kept_open();
     // A bot out of the room leaves its card when it leaves the list alone.
     state.live.extensions.with(|_| ());
-    let watching = state.watch_shown().is_some();
-    let in_view = state.live.watch().is_some();
+    let watched = state.live.room().and_then(|r| r.watch).map(|w| w.share);
     let sharing = state.live.sharing().is_some();
     let in_room = shown
         .as_ref()
@@ -1044,25 +1094,30 @@ fn settle(state: State) {
                 )
             });
         }
-        if !in_view {
-            state.back_from(Page::Watch);
-        }
         if !sharing {
             state.back_from(Page::Preview);
         }
-        if let Some((server, share)) = asked {
+        if let Some(ask) = asked {
+            let here = shown.as_ref().is_some_and(|s| s.key == ask.server);
             let decodes = state.live.decodes.get();
-            let pending =
-                (state.live.servers).with(|all| share::pending(all, server, share, decodes));
+            let pending = (state.live.servers)
+                .with(|all| share::pending(all, ask.server, ask.share, decodes));
             match pending {
-                share::Pending::Watch(m) if shown.as_ref().is_some_and(|s| s.key == server) => {
-                    state.watch_asked.set(None);
-                    state.watch_share(&m);
+                _ if here && watched == Some(ask.share) => state.watch_asked.set(None),
+                share::Pending::Watch(_) if here && !ask.sent => {
+                    state
+                        .watch_asked
+                        .set(Some(WatchAsked { sent: true, ..ask }));
+                    core(|c| c.watch(ask.server, ask.share));
                 }
                 share::Pending::Watch(_) | share::Pending::Wait => {}
                 share::Pending::Forget => state.watch_asked.set(None),
             }
         }
+        if watched.is_none() && state.watch_asked.get().is_none() {
+            state.back_from(Page::Watch);
+        }
+        let watching = state.watch_shown();
         let stale = match state.sheet.get() {
             None => false,
             Some(_) if empty => true,

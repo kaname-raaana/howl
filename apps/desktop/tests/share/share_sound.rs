@@ -38,13 +38,14 @@ fn the_share_volume_and_the_share_sound_reach_the_core() {
     let (addr, key) = server();
     let dirs = tempfile::tempdir().unwrap();
     let source = ShareSource::Window(7);
+    let peer_video = FakeVideo::default();
     let peer = Peer::sharing(
         &dirs.path().join("xu"),
         addr,
         key,
         "老许",
         0,
-        FakeVideo::default(),
+        peer_video.clone(),
         source.clone(),
     );
     let video = FakeVideo::default();
@@ -102,11 +103,9 @@ fn the_share_volume_and_the_share_sound_reach_the_core() {
     until(&mut app, "the picker", |_| video.picking());
     video.answer(Ok(Some(source)));
     until(&mut app, "the share", |a| named(a, "我的直播").is_some());
-    // The share captures only while someone watches.
+    // A run for the share's picture alone hears nothing in any case.
     peer.watch("林舟");
-    until(&mut app, "the capture", |_| {
-        video.shared.lock().unwrap().len() == 1
-    });
+    until(&mut app, "the capture", |_| peer_video.decoded() > 0);
     assert_eq!(
         video.hearing(),
         0,

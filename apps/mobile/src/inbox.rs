@@ -3,7 +3,7 @@
 //! with none; 全部已读 clears the dots. A share that runs offers 观看; a
 //! tap on a mention opens its chat.
 
-use howl_ui::core::{ServerKey, ShareId};
+use howl_ui::core::ShareId;
 use howl_ui::inbox::{Entry, What};
 use howl_ui::motion::Feedback;
 use howl_ui::theme::{PHONE, SPACE_2, SPACE_3, SPACE_12, colors, weight};
@@ -64,24 +64,21 @@ pub fn page(state: State) -> impl IntoElement {
 
 /// Opens the place of `e` on its server by `Live::open_note`: its
 /// channel, joined, and for a mention its chat page once this user is
-/// there; for a share the watch starts once it can. While its server is
-/// not online, it opens once it is, as a pressed note does.
-fn open(state: State, e: &Entry) {
+/// there; the share to `watch` starts once it can, on its page over the
+/// channel's. While its server is not online, it opens once it is, as a
+/// pressed note does.
+fn open(state: State, e: &Entry, watch: Option<ShareId>) {
     state.live.read_inbox(Some(e.id));
     let place = howl_ui::drafts::Place {
         server: e.server,
         channel: e.channel_id,
     };
+    state.ask_watch(watch.map(|share| (e.server, share)));
     state.show_server(e.server);
     let target = e.target();
     if state.live.open_note(place.clone(), target) {
         state.open_note_page(&place, target);
     }
-}
-
-fn watch(state: State, server: ServerKey, share: ShareId, e: &Entry) {
-    state.watch_asked.set(Some((server, share)));
-    open(state, e);
 }
 
 fn entry(state: State, id: u64) -> impl IntoElement {
@@ -138,7 +135,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
         .test_id("note-row")
         .on_press(move || {
             if let Some(e) = untracked(e) {
-                open(state, &e);
+                open(state, &e, None);
             }
         })
         .child(
@@ -241,7 +238,7 @@ fn entry(state: State, id: u64) -> impl IntoElement {
                             if let Some(e) = untracked(e)
                                 && let What::Share(share, _) = e.what
                             {
-                                watch(state, e.server, share, &e);
+                                open(state, &e, Some(share));
                             }
                         })
                         .child(icon("screen", l.icon_tiny))

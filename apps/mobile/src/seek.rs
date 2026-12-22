@@ -59,7 +59,7 @@ pub struct Seek {
 impl Seek {
     pub fn new(state: State) -> Self {
         let target = signal(None::<Target>);
-        let playback = computed(move || state.live.watch().map(|w| w.playback));
+        let playback = computed(move || state.watch().map(|w| w.playback));
         effect(move || {
             playback.get();
             if target.get_untracked().is_some_and(|t| !t.held) {
@@ -87,14 +87,14 @@ impl Seek {
     }
 
     fn playing(self) -> u32 {
-        match self.state.live.watch().map(|w| w.playback) {
+        match self.state.watch().map(|w| w.playback) {
             Some(Playback::Behind { seconds, .. }) => seconds,
             _ => 0,
         }
     }
 
     fn reach(self) -> u32 {
-        self.state.live.watch().map_or(0, |w| w.reach)
+        self.state.watch().map_or(0, |w| w.reach)
     }
 
     /// Where the thumb is.

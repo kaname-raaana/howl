@@ -10,11 +10,12 @@ use tokio::time::Instant;
 use super::fx::Fx;
 use super::media::Voices;
 use super::{Out, RoomState};
+use crate::prepare;
 use crate::share::{self, PlaneEvent};
 use crate::store::Prefs;
 use crate::view::{
     ChannelId, Color, Playback, ServerKey, ShareLayer, ShareProblem, ShareSource, Sharing, Started,
-    Update, UserId, Volume, WatchGoal, WatchLayers,
+    Still, Update, UserId, Volume, WatchGoal, WatchLayers,
 };
 
 /// Why a share or a watch ended, and that a watched share stopped, show
@@ -86,6 +87,8 @@ pub(super) struct Watched {
     /// A path carried the share, so its sharer was reachable: a lane
     /// that then finds no path waits for them.
     carried: bool,
+    /// The size of its picture, once one came.
+    size: Option<ShareLayer>,
     /// The watch this one replaced, whose lane the plane keeps until the
     /// server takes this one, and goes back to if it refuses.
     replaced: Option<Box<Watched>>,
@@ -113,6 +116,7 @@ impl Watched {
             color: m.user.color,
             until: None,
             carried: false,
+            size: None,
             replaced: None,
         })
     }
@@ -328,7 +332,6 @@ impl Shares {
         msg: ServerMsg,
         room: &mut RoomState,
         started: &mut Starts,
-        sent: &mut Sent,
         id: u64,
         now: Instant,
     ) -> bool {
@@ -379,18 +382,34 @@ impl Shares {
             ServerMsg::Shares(all) => {
                 started.known.extend(all.iter().map(|s| s.id));
                 let lanes = &mut room.shares;
+                lanes.stills.clear();
                 lanes.list = all;
                 lanes.known = true;
             }
+            ServerMsg::Still { share, jpeg } => {
+                let shows = |s: &ShareInfo| s.id == share && watchable(room, s);
+                if room.shares.list.iter().any(shows) {
+                    let still = jpeg.map(|j| prepare::shown(&j));
+                    let stills = &mut room.shares.stills;
+                    // One that does not decode leaves the one before.
+                    if !matches!(still, Some(None)) {
+                        stills.retain(|(s, _)| *s != share);
+                    }
+                    stills.extend(still.flatten().map(|still| (share, still)));
+                }
+                return false;
+            }
             // The link gives the plane the refusals of a watch.
             ServerMsg::ShareRefused(ShareRefusal::TooManyShares) => {
+                // `reconcile` stops the plane, which would go on to take
+                // pictures of the source.
                 self.mine.take_if(|(k, _)| *k == key);
-                sent.share = None;
                 room.shares.problem(ShareProblem::TooManyShares, now);
                 return false;
             }
             _ => return false,
         }
+        room.shares.keep_stills();
         // The watch ends with its share, and the user hears whose; a
         // share lost with its sharer's link, or missing from the list,
         // may run again with its sharer back, so the watch waits for it
@@ -526,6 +545,15 @@ impl Shares {
                 room.shares.reach = seconds;
                 fx.server_changed();
             }
+            PlaneEvent::Size(width, height) => {
+                let shows = room.shares.watching.map(|(u, _)| u);
+                if let Some((_, w)) =
+                    (self.watch.as_mut()).filter(|(k, w)| *k == key && Some(w.sharer) == shows)
+                {
+                    w.size = Some(ShareLayer { width, height });
+                    fx.server_changed();
+                }
+            }
             PlaneEvent::Stats(stats) => {
                 if self.show_stats {
                     fx.answer(Update::Stats { server: key, stats });
@@ -575,6 +603,14 @@ impl Shares {
             ));
             sent.share = share;
         }
+        if let Some(room) = room.filter(|r| sent.share.is_some() && r.stills()) {
+            let mut viewers = room.others_here();
+            viewers.sort_unstable_by_key(|u| u.0);
+            if viewers != sent.viewers {
+                sent.viewers.clone_from(&viewers);
+                fx.out(Out::Plane(key, share::ToPlane::Viewers(viewers)));
+            }
+        }
         let watch = (self.watch_on(key))
             .filter(|w| room.is_some_and(|r| Watched::of(r, w.share).is_some()))
             .map(Watched::target);
@@ -619,6 +655,7 @@ impl Shares {
             kind: w.kind,
             name: w.name.clone(),
             suffix: room.suffix(w.sharer, &w.name),
+            size: w.size,
         })
     }
 
@@ -645,6 +682,8 @@ fn clear_problem(room: Option<&mut RoomState>) {
 pub(super) struct Lanes {
     /// Every share that runs on the server, as it states them.
     list: Vec<ShareInfo>,
+    /// The newest still of each share in this user's channel that has one.
+    stills: Vec<(ShareId, Still)>,
     /// The server listed the shares to this session.
     pub(super) known: bool,
     /// The sharer whose lane the link holds, and whether a path carries
@@ -690,8 +729,29 @@ impl Lanes {
         })
     }
 
-    /// The link ended: its lanes and the sound of the watch went with it.
+    pub(super) fn still(&self, id: UserId) -> Option<Still> {
+        let s = self.list.iter().find(|s| s.user == id)?;
+        let (_, still) = self.stills.iter().find(|(share, _)| *share == s.id)?;
+        Some(still.clone())
+    }
+
+    /// Drops the stills of the shares that ended.
+    fn keep_stills(&mut self) {
+        let list = &self.list;
+        self.stills
+            .retain(|(share, _)| list.iter().any(|s| s.id == *share));
+    }
+
+    /// This user left the channel of every still here.
+    pub(super) fn left_channel(&mut self) {
+        self.stills.clear();
+    }
+
+    /// The link ended: its lanes and the sound of the watch went with it,
+    /// and no one tells of a share that ends or shows something else, so
+    /// the stills go too. The server sends them again.
     pub(super) fn drop_lanes(&mut self, fx: &mut Fx) {
+        self.stills.clear();
         self.watching = None;
         self.playback = Playback::Live;
         self.reach = 0;
@@ -706,6 +766,9 @@ pub(super) struct Sent {
     /// was sent, with the plane's quality for it and whether it is
     /// paused; a move or its end clears it.
     share: Option<(ShareId, ShareSource, share::Shape, bool)>,
+    /// The others in the share's channel, by id, as the link's plane was
+    /// last told while this user shares; a link starts with none.
+    viewers: Vec<UserId>,
     /// The number of the last `ToPlane::Share` to this link.
     share_request: u64,
     /// The share last asked of the link's plane, which puts it to the
@@ -730,6 +793,7 @@ impl Default for Sent {
     fn default() -> Self {
         Self {
             share: None,
+            viewers: Vec::new(),
             share_request: 0,
             watch: None,
             watch_request: 0,

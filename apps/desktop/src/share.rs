@@ -15,6 +15,7 @@ use howl_ui::share;
 use howl_ui::theme::{self, colors};
 use howl_ui::{scene, strings};
 use nsh_core::desktop::{WindowAttributes, WindowLevel};
+use nsh_core::element::ImageSrc;
 use nsh_core::element::desktop::{OpenChange, window};
 use nsh_core::prelude::*;
 
@@ -113,43 +114,86 @@ fn watched(state: State) -> impl IntoElement {
     )
 }
 
-/// Keep space for people when several shares await a viewer.
+/// A share this user does not watch: its newest picture whole, once there
+/// is one, then 直播, the sharer and the game they play, and 观看. Low, to
+/// keep space for people when several shares await a viewer.
 fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let name = move || {
         let m = m.get();
         scene::full_name(&m.name, m.suffix.as_deref(), false)
     };
     let watchable = move || state.live.can_watch(&m.get());
+    // Each source is an image of its own to the caches, so only a new
+    // picture may make one.
+    let still = computed(move || m.with(|m| m.still.clone()));
+    let picture = computed(move || {
+        let s = still.get()?;
+        Some(ImageSrc::rgba(s.width, s.height, s.rgba))
+    });
+    let pictured = move || picture.with(Option::is_some);
+    let game =
+        computed(move || m.with(|m| m.playing.as_ref().map(|g| scene::game_name(g).to_owned())));
     view()
         .w(px(theme::LIVE_TILE_SMALL))
         .flex_grow(1.0)
         .h(px(theme::LIVE_TILE_SMALL_HEIGHT))
-        .px(px(theme::SPACE_6))
+        .pl(move || px(if pictured() { 0.0 } else { theme::SPACE_6 }))
+        .pr(px(theme::SPACE_6))
         .flex_row()
         .items_center()
         .gap(px(theme::SPACE_4))
+        .overflow_hidden()
         .rounded(px(look::radius_tile()))
         .bg(move || colors().surface_stage)
         .accessible(true)
         .role(AccessibilityRole::Group)
-        .label(move || m.with(|m| share::shares(&name(), m)))
+        .label(move || m.with(|m| share::tile_label(&name(), m)))
         .test_id("live-note")
         .map(|v| motion::enter(v, -theme::SPACE_4, 0.97))
+        .child(when(pictured, move || {
+            view()
+                .flex_none()
+                .h_full()
+                .w(px(theme::widescreen(theme::LIVE_TILE_SMALL_HEIGHT)))
+                .bg(move || colors().surface_media)
+                .accessibility_elements_hidden(true)
+                .child(
+                    image(move || picture.get().expect("shown only with a picture"))
+                        .object_fit(ResizeMode::Contain)
+                        .size_full()
+                        .test_id("share-still"),
+                )
+        }))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap(px(theme::SPACE_3))
-                .child(live_tag())
+                .gap(px(theme::SPACE_1))
                 .child(
-                    text(name)
-                        .font(theme::FONT_BODY_STRONG)
-                        .text_color(move || colors().text_primary)
-                        .one_line()
-                        .accessibility_elements_hidden(true),
-                ),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(theme::SPACE_3))
+                        .child(live_tag())
+                        .child(
+                            text(name)
+                                .font(theme::FONT_BODY_STRONG)
+                                .text_color(move || colors().text_primary)
+                                .one_line()
+                                .accessibility_elements_hidden(true),
+                        ),
+                )
+                .child(when(
+                    move || game.with(Option::is_some),
+                    move || {
+                        text(move || game.get().unwrap_or_default())
+                            .font(theme::FONT_NOTE)
+                            .text_color(move || colors().text_secondary)
+                            .one_line()
+                            .accessibility_elements_hidden(true)
+                            .test_id("share-game")
+                    },
+                )),
         )
         .child(when(watchable, move || {
             let key = view()

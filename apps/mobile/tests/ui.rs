@@ -16,7 +16,7 @@ use std::time::Duration;
 use howl_client::harness::{Extension, Wants};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, CallControl, Choice, Client, Cue, DeviceName,
-    Game, Media, ShareKind, host_of,
+    Game, Lens, Media, ShareKind, ShareSource, host_of,
 };
 use howl_mobile::{App, Config, configure};
 use howl_ui::invite::Invite;
@@ -544,6 +544,14 @@ fn watch_from_list(app: &mut Headless, badge: &str) {
     app.tap(&selector);
 }
 
+/// From the watch page back to the channel's, with the watch in its tile.
+fn to_tile(app: &mut Headless) {
+    app.back().unwrap();
+    until(app, "the watch in its tile", |a| {
+        a.count("id:page-watch") == 0 && a.count("id:share-view") == 1
+    });
+}
+
 /// A photo as the system's picker gives it: a small real PNG.
 fn photo() -> nsh_core::picker::PickedFile {
     let pixels =
@@ -938,14 +946,19 @@ fn flows(os: Os) -> Vec<&'static str> {
         named(a, "老许的音量").is_none()
     });
 
-    // 观看 on 老许's tile shows his share in place, with the call bar
-    // where it was; its close button ends the watch.
+    // 老许's tile shows a picture of his share before anyone watches it.
+    covered.push(flows::SHARE_PICTURE);
+    until(&mut app, "the picture", |a| a.count("id:share-still") == 1);
+
+    // 观看 on 老许's tile opens his share's page at once. Back leaves it in
+    // its tile, with the call bar where it was; the tile's close button
+    // ends the watch.
     covered.push(flows::WATCH);
     let bar = place(&app, "id:call");
     app.tap("id:watch");
-    until(&mut app, "the share", |a| {
-        a.count("id:share-view") == 1 && video.decoded() > 0
-    });
+    app.wait_id("id:page-watch");
+    until(&mut app, "the share", |_| video.decoded() > 0);
+    to_tile(&mut app);
     assert_eq!(place(&app, "id:call"), bar, "the call bar keeps its place");
     app.tap("id:stop-watching");
     until(&mut app, "the tile again", |a| {
@@ -956,8 +969,6 @@ fn flows(os: Os) -> Vec<&'static str> {
     // 自动 checked and naming what comes; a layer chosen is checked.
     covered.push(flows::WATCH_QUALITY);
     app.tap("id:watch");
-    until(&mut app, "the share", |a| a.count("id:share-view") == 1);
-    app.tap("id:share-view");
     app.wait_id("id:page-watch");
     let more = |a: &Headless| menus.of(a, "id:more");
     until(&mut app, "two layers offered", |a| {
@@ -1012,8 +1023,6 @@ fn flows(os: Os) -> Vec<&'static str> {
         })
     };
     app.tap("id:watch");
-    until(&mut app, "the share", |a| a.count("id:share-view") == 1);
-    app.tap("id:share-view");
     app.wait_id("id:page-watch");
     watch_key(&mut app, "共享音量");
     until(&mut app, "the share's volume", share_volume);
@@ -3285,9 +3294,9 @@ fn a_watched_share_that_ends_returns_home_and_says_whose() {
             named(a, "观看老许的窗口").is_some()
         });
         watch_from_list(&mut app, "观看老许的窗口");
-        until(&mut app, "the share", |a| {
-            a.count("id:share-view") == 1 && video.decoded() > 0
-        });
+        app.wait_id("id:page-watch");
+        until(&mut app, "the share", |_| video.decoded() > 0);
+        to_tile(&mut app);
         let cards = place(&app, "role:button[老许]");
         peer.client.act(Action::StopShare(peer.server));
         until(&mut app, "the tile gone and whose stopped", |a| {
@@ -3308,8 +3317,8 @@ fn a_watched_share_that_ends_returns_home_and_says_whose() {
     });
 }
 
-/// A watch started from the channel list opens the channel's page with
-/// its tile in full view, whichever tile of the strip it is.
+/// Back from a watch started on the channel list shows the channel's page
+/// with its tile in full view, whichever tile of the strip it is.
 #[test]
 fn a_watch_from_the_list_shows_its_tile_in_full() {
     both_os(|os, dir| {
@@ -3323,6 +3332,8 @@ fn a_watch_from_the_list_shows_its_tile_in_full() {
             let badge = format!("观看{who}的窗口");
             until(&mut app, "the badge", |a| named(a, &badge).is_some());
             watch_from_list(&mut app, &badge);
+            app.wait_id("id:page-watch");
+            to_tile(&mut app);
             until(&mut app, "the watched tile in full view", |a| {
                 let screen = a.screen();
                 let watched = screen.accessibility(Some("id:share-view")).unwrap();
@@ -3353,11 +3364,11 @@ fn a_watch_shows_its_sharer_under_the_picture() {
                 .unwrap()
                 == 1
         };
-        until(&mut app, "the face in the tile", |a| face(a, "share-view"));
-        app.tap("id:share-view");
         until(&mut app, "the face on the page", |a| {
             a.count("id:page-watch") == 1 && face(a, "page-watch")
         });
+        to_tile(&mut app);
+        until(&mut app, "the face in the tile", |a| face(a, "share-view"));
     });
 }
 
@@ -3387,11 +3398,8 @@ fn the_watch_keys_pause_step_back_and_go_live() {
             named(a, "观看老许的窗口").is_some()
         });
         watch_from_list(&mut app, "观看老许的窗口");
-        until(&mut app, "the share", |a| {
-            a.count("id:share-view") == 1 && video.decoded() > 0
-        });
-        app.tap("id:share-view");
         app.wait_id("id:page-watch");
+        until(&mut app, "the share", |_| video.decoded() > 0);
         let keys = |a: &Headless| a.count("id:watch-keys") == 1;
         assert!(!keys(&app), "{os:?}: no keys until a tap");
         app.tap("id:share-view");
@@ -3562,11 +3570,8 @@ fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
         named(a, "观看老许的窗口").is_some()
     });
     watch_from_list(&mut app, "观看老许的窗口");
-    until(&mut app, "the share", |a| {
-        a.count("id:share-view") == 1 && video.decoded() > 0
-    });
-    app.tap("id:share-view");
     app.wait_id("id:page-watch");
+    until(&mut app, "the share", |_| video.decoded() > 0);
     app.tap("id:share-view");
     app.wait_id("id:watch-keys");
     let touched = std::time::Instant::now();
@@ -3588,8 +3593,6 @@ fn leaving_the_watch_page_with_its_keys_up_ends_their_wait() {
 #[test]
 fn fullscreen_turns_the_watch_and_back_leaves_it() {
     let Some(_one) = own_app() else { return };
-    // ModalConfig::LANDSCAPE_LEFT | ModalConfig::LANDSCAPE_RIGHT.
-    const LANDSCAPE: u8 = 4 | 8;
     for os in [Os::Ios, Os::Android] {
         let (link, _) = server("杭州");
         let dirs = tempfile::tempdir().unwrap();
@@ -3600,8 +3603,6 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
             named(a, "观看老许的窗口").is_some()
         });
         watch_from_list(&mut app, "观看老许的窗口");
-        until(&mut app, "the share", |a| a.count("id:share-view") == 1);
-        app.tap("id:share-view");
         app.wait_id("id:page-watch");
         let page = app.screen().id("id:page-watch").unwrap();
         let picture = |a: &Headless| place(a, "id:share-view");
@@ -3627,7 +3628,7 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         watch_key(&mut app, "全屏");
         let full = |a: &Headless| {
             let (_, top, _, height) = picture(a);
-            system_ui(a) == (LANDSCAPE, true) && top < framed.1 && height > framed.3
+            system_ui(a) == LYING && top < framed.1 && height > framed.3
         };
         until(&mut app, "fullscreen", full);
         assert_eq!(app.screen().id("id:page-watch").unwrap(), page, "{os:?}");
@@ -3654,23 +3655,262 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
     }
 }
 
+/// What the app asks of the system in fullscreen, as `system_ui` reads
+/// it.
+const LYING: (u8, bool) = (4 | 8, true);
+const UPRIGHT: (u8, bool) = (1, true);
+const PAGE: (u8, bool) = (0, false);
+
+/// The safe area of an iPhone held upright or on its side.
+fn housing(app: &mut Headless, upright: bool) {
+    let sides = if upright {
+        [47.0, 0.0, 34.0, 0.0]
+    } else {
+        [0.0, 47.0, 21.0, 47.0]
+    };
+    app.set_environment("the safe area", |e| {
+        let [top, right, bottom, left] = sides.map(px);
+        (e.safe_area.top, e.safe_area.right) = (top, right);
+        (e.safe_area.bottom, e.safe_area.left) = (bottom, left);
+    })
+    .unwrap();
+}
+
+/// Fullscreen takes the way an upright picture stands: the picture fills
+/// the screen clear of the camera housing and the home indicator, with the
+/// same keys and the mic key. 聊天 goes back to the page, whose chat is
+/// under the picture; so do 退出全屏 and back.
+#[test]
+fn an_upright_picture_fills_an_upright_screen() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, _xu, _) = watching_camera(os, dir, &link, &FakeVideo::phone());
+        housing(&mut app, true);
+        let (_, _, width, height) = place(&app, "id:page-watch");
+        until(&mut app, "the page", |a| system_ui(a) == PAGE);
+        // The keys stay up while the watch is paused.
+        watch_key(&mut app, "暂停");
+        watch_key(&mut app, "全屏");
+        let full = |a: &Headless| {
+            let (x, y, w, h) = place(a, "id:share-view");
+            system_ui(a) == UPRIGHT
+                && (x, w) == (0.0, width)
+                && (y, y + h) == (47.0, height - 34.0)
+                && a.count("id:messages") == 0
+        };
+        until(&mut app, "the whole screen", full);
+        app.wait_id("id:watch-chat");
+        keys_clear(&app, os);
+        let mic = place(&app, "id:watch-mic");
+        assert!(mic.1 >= 47.0 && mic.0 + mic.2 <= width, "{os:?}: {mic:?}");
+
+        let page = |a: &Headless| {
+            let (_, y, _, h) = place(a, "id:share-view");
+            system_ui(a) == PAGE
+                && a.count("id:page-watch") == 1
+                && a.count("id:messages") == 1
+                && place(a, "id:messages").1 >= y + h
+        };
+        watch_key(&mut app, "聊天");
+        until(&mut app, "the page and its chat", page);
+        watch_key(&mut app, "全屏");
+        until(&mut app, "the whole screen again", full);
+        watch_key(&mut app, "退出全屏");
+        until(&mut app, "the key out of fullscreen", page);
+        watch_key(&mut app, "全屏");
+        until(&mut app, "the whole screen once more", full);
+        app.back().unwrap();
+        until(&mut app, "back out of fullscreen", page);
+    });
+}
+
+/// Fullscreen follows a sharer whose phone turns, in the same page with
+/// the same video, and the watch plays on where it was. A chat open beside
+/// the picture goes under it while it stands upright, with what the user
+/// typed, and beside it again as it lies.
+#[test]
+fn fullscreen_follows_a_sharer_who_turns_their_phone() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let phone = FakeVideo::phone();
+        phone.turn();
+        let (mut app, xu, video) = watching_camera(os, dir, &link, &phone);
+        let page = app.screen().id("id:page-watch").unwrap();
+        watch_key(&mut app, "全屏");
+        until(&mut app, "landscape", |a| system_ui(a) == LYING);
+
+        watch_key(&mut app, "暂停");
+        until(&mut app, "a second behind", |a| behind(a) >= Some(2));
+        watch_key(&mut app, "播放");
+        until(&mut app, "playing behind", |a| named(a, "暂停").is_some());
+        let lag = behind(&app).unwrap();
+        phone.turn();
+        let decoded = video.decoded();
+        until(&mut app, "portrait", |a| system_ui(a) == UPRIGHT);
+        assert!(video.decoded() > decoded, "{os:?}: as the turn plays");
+        assert_eq!(app.screen().id("id:page-watch").unwrap(), page, "{os:?}");
+        if named(&app, "退出全屏").is_none() {
+            app.tap("id:share-view");
+        }
+        until(&mut app, "still as far behind", |a| behind(a) == Some(lag));
+        app.tap("id:to-live");
+        until(&mut app, "live", |a| a.count("id:at-live") == 1);
+        phone.turn();
+        until(&mut app, "landscape again", |a| system_ui(a) == LYING);
+
+        watch_key(&mut app, "聊天");
+        app.wait_id("id:close-chat");
+        app.type_text("id:message", "没写完").unwrap();
+        let draft = |a: &Headless| a.screen().input_text("id:message").unwrap() == Some("没写完");
+        phone.turn();
+        until(&mut app, "the page, the chat under the picture", |a| {
+            let (_, y, _, h) = place(a, "id:share-view");
+            system_ui(a) == PAGE
+                && a.count("id:close-chat") == 0
+                && a.count("id:messages") == 1
+                && place(a, "id:messages").1 >= y + h
+                && draft(a)
+        });
+        phone.turn();
+        until(&mut app, "the chat beside the picture again", |a| {
+            system_ui(a) == LYING && a.count("id:close-chat") == 1 && draft(a)
+        });
+        assert_eq!(xu.watchers(), 1, "{os:?}: one watch all along");
+    });
+}
+
+/// Over its chat an upright picture takes half the window's height, and
+/// one that lies 16:9, also as the sharer's phone turns.
+#[test]
+fn an_upright_picture_over_the_chat_takes_half_the_window() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let phone = FakeVideo::phone();
+        let (mut app, _xu, _) = watching_camera(os, dir, &link, &phone);
+        let window = if os == Os::Ios { 844.0 } else { 915.0 };
+        let high = |a: &Headless| place(a, "id:share-view").3;
+        until(&mut app, "half the window", |a| {
+            (high(a) - window / 2.0).abs() < 1.0
+        });
+        let (_, _, width, _) = place(&app, "id:page-watch");
+        phone.turn();
+        until(&mut app, "16:9", |a| {
+            (high(a) - width * 9.0 / 16.0).abs() < 1.0
+        });
+    });
+}
+
+/// 观看 on the channel page's tile, on the channel list's badge and in 通知
+/// opens the watch's page at once, and back shows the channel's page with
+/// the watch in its tile. From 通知 it goes to the share's channel first.
+#[test]
+fn each_watch_key_opens_the_watch_page_and_back_leaves_its_tile() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let video = FakeVideo::phone();
+        let mut app = launch(os, &dir.join("me"), Some(video.clone()));
+        welcome(&mut app, &link);
+        let xu = Peer::sharing(&dir.join("xu"), &link, "老许", 0);
+        until(&mut app, "the badge", |a| {
+            named(a, "观看老许的窗口").is_some()
+        });
+        let opened = |app: &mut Headless, from: &str| {
+            app.wait_id("id:page-watch");
+            assert!(
+                named(app, "老许的窗口")
+                    .or(named(app, "老许的窗口，正在连接"))
+                    .is_some(),
+                "{os:?}, {from}: it says what it shows"
+            );
+            let decoded = video.decoded();
+            until(app, "the share", |_| video.decoded() > decoded);
+            to_tile(app);
+            assert_eq!(app.count("id:page-channel"), 1, "{os:?}, {from}");
+            app.tap("id:stop-watching");
+            until(app, "the watch ended", |a| {
+                a.count("id:share-view") == 0 && xu.watchers() == 0
+            });
+        };
+        watch_from_list(&mut app, "观看老许的窗口");
+        opened(&mut app, "the badge");
+        app.tap("id:watch");
+        opened(&mut app, "the tile");
+        open_inbox(&mut app);
+        app.tap("id:note-watch");
+        opened(&mut app, "通知");
+
+        to_channels(&mut app);
+        app.tap("role:button[游戏开黑]");
+        until(&mut app, "in 游戏开黑", |a| in_channel(a, "游戏开黑"));
+        open_inbox(&mut app);
+        app.tap("id:note-watch");
+        opened(&mut app, "通知, from another channel");
+        assert!(in_channel(&app, "大厅"), "{os:?}");
+    });
+}
+
+/// A watch in its tile goes on by itself once a dropped link is back, and
+/// opens no page.
+#[test]
+fn a_watch_back_after_a_drop_stays_in_its_tile() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let pipe = Pipe::to(&link);
+        let xu = Peer::sharing(&dir.join("xu"), &link, "老许", 0);
+        let video = FakeVideo::phone();
+        let mut app = launch(os, &dir.join("me"), Some(video.clone()));
+        welcome(&mut app, &pipe.link);
+        until(&mut app, "the badge", |a| {
+            named(a, "观看老许的窗口").is_some()
+        });
+        watch_from_list(&mut app, "观看老许的窗口");
+        app.wait_id("id:page-watch");
+        until(&mut app, "the share", |_| video.decoded() > 0);
+        to_tile(&mut app);
+        let watches = video.watches.load(std::sync::atomic::Ordering::Relaxed);
+        pipe.cut(true);
+        until(&mut app, "the link down", |_| !xu.sees_name("林舟"));
+        pipe.resume();
+        until(&mut app, "the watch again, in its tile", |a| {
+            video.watches.load(std::sync::atomic::Ordering::Relaxed) > watches
+                && xu.watchers() == 1
+                && a.count("id:share-view") == 1
+        });
+        assert_eq!(app.count("id:page-watch"), 0, "{os:?}");
+    });
+}
+
+/// `watching`, of what 老许 shares with the front camera of the phone of
+/// `phone`: an upright picture, until he turns it.
+fn watching_camera(
+    os: Os,
+    dir: &std::path::Path,
+    link: &str,
+    phone: &FakeVideo,
+) -> (Headless, Peer, FakeVideo) {
+    let camera = ShareSource::Camera(Lens::Front);
+    let xu = Peer::sharing_from(&dir.join("xu"), link, "老许", 0, phone.clone(), camera);
+    let (app, video) = watching_of(os, dir, link, "观看老许的摄像头");
+    (app, xu, video)
+}
+
 /// The app on `os` at the watch page of 老许's share, with his device and
 /// this phone's, which already decoded some of the share.
 fn watching(os: Os, dir: &std::path::Path, link: &str) -> (Headless, Peer, FakeVideo) {
     let xu = Peer::sharing(&dir.join("xu"), link, "老许", 0);
+    let (app, video) = watching_of(os, dir, link, "观看老许的窗口");
+    (app, xu, video)
+}
+
+fn watching_of(os: Os, dir: &std::path::Path, link: &str, badge: &str) -> (Headless, FakeVideo) {
     let video = FakeVideo::phone();
     let mut app = launch(os, &dir.join("me"), Some(video.clone()));
     welcome(&mut app, link);
-    until(&mut app, "the badge", |a| {
-        named(a, "观看老许的窗口").is_some()
-    });
-    watch_from_list(&mut app, "观看老许的窗口");
-    until(&mut app, "the share", |a| {
-        a.count("id:share-view") == 1 && video.decoded() > 0
-    });
-    app.tap("id:share-view");
+    until(&mut app, "the badge", |a| named(a, badge).is_some());
+    watch_from_list(&mut app, badge);
     app.wait_id("id:page-watch");
-    (app, xu, video)
+    until(&mut app, "the share", |_| video.decoded() > 0);
+    (app, video)
 }
 
 /// Where the message field is, with the send key in it.
@@ -3680,31 +3920,37 @@ fn field_end(app: &Headless) -> f32 {
 }
 
 /// On a small phone the keyboard leaves too little under the picture, which
-/// then gets lower: the composer stays whole over the keyboard, and the
+/// then gets lower, however it stands: the composer stays whole over the keyboard, and the
 /// newest message, which counts as read, is in view.
 #[test]
 fn a_small_phone_s_keyboard_leaves_the_watch_page_its_composer_and_newest_message() {
     both_os(|os, dir| {
-        let (link, _) = server("杭州");
-        let (mut app, xu, _) = watching(os, dir, &link);
-        app.set_viewport(size(px(360.0), px(640.0))).unwrap();
-        app.set_environment("the keyboard", |e| {
-            e.safe_area.top = px(24.0);
-            e.safe_area.bottom = px(0.0);
-            e.keyboard_height = px(336.0);
-        })
-        .unwrap();
-        app.settle();
-        assert!(field_end(&app) <= 640.0 - 336.0, "{os:?}: the composer");
-        xu.say("看这边");
-        until(&mut app, "the message", |a| a.screen().shows("看这边"));
-        app.settle();
-        let (_, top, _, high) = place(&app, "text:看这边");
-        let list = place(&app, "id:messages");
-        assert!(
-            top >= list.1 && top + high <= list.1 + list.3,
-            "{os:?}: {top} and {high} in {list:?}"
-        );
+        for upright in [false, true] {
+            let dir = dir.join(if upright { "upright" } else { "lying" });
+            let (link, _) = server("杭州");
+            let (mut app, xu, _) = match upright {
+                true => watching_camera(os, &dir, &link, &FakeVideo::phone()),
+                false => watching(os, &dir, &link),
+            };
+            app.set_viewport(size(px(360.0), px(640.0))).unwrap();
+            app.set_environment("the keyboard", |e| {
+                e.safe_area.top = px(24.0);
+                e.safe_area.bottom = px(0.0);
+                e.keyboard_height = px(336.0);
+            })
+            .unwrap();
+            app.settle();
+            assert!(field_end(&app) <= 640.0 - 336.0, "{os:?}: the composer");
+            xu.say("看这边");
+            until(&mut app, "the message", |a| a.screen().shows("看这边"));
+            app.settle();
+            let (_, top, _, high) = place(&app, "text:看这边");
+            let list = place(&app, "id:messages");
+            assert!(
+                top >= list.1 && top + high <= list.1 + list.3,
+                "{os:?}: {top} and {high} in {list:?}"
+            );
+        }
     });
 }
 
@@ -3829,7 +4075,7 @@ fn the_fullscreen_chat_stands_beside_the_picture() {
         };
         assert!(beside(&app), "{os:?}: {:?}", place(&app, "id:messages"));
         assert_eq!(
-            (app.count("id:watch-keys"), app.count("id:open-chat-beside")),
+            (app.count("id:watch-keys"), app.count("id:watch-chat")),
             (1, 0),
             "{os:?}: the chat's own key closes it"
         );
@@ -5499,9 +5745,7 @@ fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
             named(a, "观看老许的窗口").is_some()
         });
         watch_from_list(&mut app, "观看老许的窗口");
-        until(&mut app, "the share", |a| a.count("id:share-view") == 1);
         // In fullscreen with its chat closed, the chat is out of sight.
-        app.tap("id:share-view");
         app.wait_id("id:page-watch");
         watch_key(&mut app, "全屏");
         until(&mut app, "no chat", |a| a.count("id:messages") == 0);
@@ -8014,16 +8258,95 @@ fn one_share_is_watched_at_a_time() {
         let count = |a: &Headless, id: &str| a.count(id);
         until(&mut app, "two tiles", |a| count(a, "id:share-tile") == 2);
         app.tap("id:watch >> nth=0");
+        app.wait_id("id:page-watch");
+        to_tile(&mut app);
         until(&mut app, "one watched", |a| {
             count(a, "id:share-view") == 1 && count(a, "id:watch") == 1
         });
         let first = app.screen().id("id:share-view").unwrap();
         app.tap("id:watch");
+        app.wait_id("id:page-watch");
+        to_tile(&mut app);
         until(&mut app, "the other watched", |a| {
             count(a, "id:share-view") == 1
                 && count(a, "id:watch") == 1
                 && a.screen().id("id:share-view").ok() != Some(first)
         });
+    });
+}
+
+/// The tile of a share this user does not watch: its picture fills it,
+/// however the share is shaped, with the sharer where the watched tile
+/// names them, the game under the name, and 观看 beside both. A device
+/// that gives no picture leaves the sharer and what they share on the
+/// tile's color, with the game and 观看 where a picture has them. One read
+/// says the share and the game.
+#[test]
+fn a_share_shows_its_picture_and_the_game_before_it_is_watched() {
+    both_os(|os, dir| {
+        let long = "战锤40K：星际战士2，一个比这张卡片还要长得多得多得多的名字";
+        let mut keys = Vec::new();
+        for (n, video) in [
+            FakeVideo::phone().with_still(270, 480),
+            FakeVideo::phone().without_still(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pictured = n == 0;
+            let dir = dir.join(n.to_string());
+            let (link, _) = server("杭州");
+            let xu = Peer::sharing_on(&dir.join("xu"), &link, "老许", 0, video);
+            let mut app = launch(os, &dir.join("me"), Some(FakeVideo::phone()));
+            welcome(&mut app, &link);
+            open_my_channel(&mut app);
+            until(&mut app, "the tile", |a| {
+                a.count("id:share-tile") == 1
+                    && a.count("id:share-still") == usize::from(pictured)
+                    && named(a, "老许 正在共享窗口").is_some()
+            });
+            assert_eq!(app.count("id:share-game"), 0, "{os:?}: no game");
+            let tile = place(&app, "id:share-tile");
+            if pictured {
+                assert_eq!(place(&app, "id:share-still"), tile, "{os:?}");
+            }
+
+            xu.client.act(Action::SetShareGame(true));
+            xu.client.act(Action::SetPlaying(Game::new(
+                2183900,
+                "Warhammer 40,000: Space Marine 2",
+                Some(long),
+            )));
+            let label = format!("老许 正在共享窗口，正在玩 {long}");
+            until(&mut app, "the game", |a| {
+                a.count("id:share-game") == 1 && named(a, &label).is_some()
+            });
+            assert_eq!(place(&app, "id:share-tile"), tile, "{os:?}: no higher");
+            let within = |s: &str| {
+                let (x, y, w, h) = place(&app, &format!("id:share-tile >> {s}"));
+                assert!(
+                    x >= tile.0 && y >= tile.1 && x + w <= tile.0 + tile.2,
+                    "{os:?}: {s} in the tile"
+                );
+                assert!(y + h <= tile.1 + tile.3, "{os:?}: {s} in the tile");
+                (x, y, w, h)
+            };
+            let name = if pictured {
+                within("text:老许")
+            } else {
+                within("text:老许 正在共享窗口")
+            };
+            let (game, watch) = (within("id:share-game"), within("id:watch"));
+            assert!(name.1 + name.3 <= game.1, "{os:?}: the game under it");
+            assert!(game.0 + game.2 <= watch.0, "{os:?}: 观看 beside it");
+            keys.push(watch);
+
+            app.tap("id:watch");
+            until(&mut app, "the share", |a| {
+                a.count("id:share-view") == 1 && a.count("id:share-still") == 0
+            });
+        }
+        assert_eq!(keys[0], keys[1], "{os:?}: a picture moves no 观看");
     });
 }
 

@@ -716,8 +716,8 @@ pub struct Shareable {
     pub main: bool,
 }
 
-/// One picture of a screen or a window, for the app's picker: straight
-/// RGBA, rows top to bottom with no padding.
+/// One picture of a screen or a window for the app's picker, or of a share
+/// for its card: straight RGBA, rows top to bottom with no padding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Still {
     pub width: u32,
@@ -1246,6 +1246,11 @@ pub struct WatchGoal {
     /// while they are away.
     pub name: String,
     pub suffix: Option<String>,
+    /// The size of its picture as it shows here: another layer of the
+    /// same picture keeps it, and a sharer whose phone turns changes it
+    /// as the turned picture shows. `None` until a picture came. It stays
+    /// over a dropped link.
+    pub size: Option<ShareLayer>,
 }
 
 /// The share whose pictures this device shows.
@@ -1374,6 +1379,10 @@ pub struct Member {
     pub speaking: bool,
     /// The share they run, in any channel, as the server states it.
     pub sharing: Option<Sharing>,
+    /// What their share showed when it last took a picture, for its card
+    /// until this user watches; a paused share takes none. Only of a share in this user's channel, once the
+    /// server has one. In memory only.
+    pub still: Option<Still>,
     pub volume: Volume,
     /// May run the server.
     pub admin: bool,

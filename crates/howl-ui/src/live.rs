@@ -1975,6 +1975,7 @@ mod tests {
                 kind: howl_client::ShareKind::Screen,
                 name: "m3".into(),
                 suffix: None,
+                size: None,
             });
             room.watching = Some(howl_client::Feed {
                 sharer: three,
