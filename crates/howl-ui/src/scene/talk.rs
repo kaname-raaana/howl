@@ -1,7 +1,7 @@
 //! The hotkeys: a key's name, what the 按键说话 and hotkey rows show, and
 //! the line under this user's name.
 
-use howl_client::trigger::{Access, Button, Hotkey, Trigger};
+use howl_client::trigger::{Access, Button, Hotkey, Key, Trigger};
 use howl_client::{Settings, Talk, Transmit};
 
 use crate::language::Word;
@@ -89,6 +89,17 @@ pub fn key_label(hotkey: Hotkey) -> Word {
         Hotkey::Mute => strings::MUTE_KEY,
         Hotkey::Deafen => strings::DEAFEN_KEY,
     }
+}
+
+/// Whether `key` acts as a hotkey now: the talk key does in the key mode
+/// only. The listener takes no key from the window in front, so a window
+/// that has a use of its own for the key gives that up.
+pub fn is_hotkey(settings: Option<&Settings>, key: Key) -> bool {
+    settings.is_some_and(|s| match s.keys.hotkey(Trigger::Key(key)) {
+        Some(Hotkey::Talk) => s.transmit == Transmit::Key,
+        Some(Hotkey::Mute | Hotkey::Deafen) => true,
+        None => false,
+    })
 }
 
 /// What the 按键说话 and hotkey rows of the 语音 settings show.
@@ -270,7 +281,7 @@ pub fn shows_talk_button(settings: Option<&Settings>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use howl_client::trigger::{Bindings, Key};
+    use howl_client::trigger::Bindings;
 
     use super::*;
 
@@ -336,6 +347,19 @@ mod tests {
         assert_eq!(names(Trigger::Button(Button::Middle), false), "鼠标中键");
         assert_eq!(names(BACK, true), "鼠标 4");
         assert_eq!(names(Trigger::Button(Button::Forward), true), "鼠标 5");
+    }
+
+    #[test]
+    fn the_talk_key_is_a_hotkey_in_the_key_mode_only() {
+        let usage = |n| Key::from_usage(n).unwrap();
+        let (space, m, f) = (usage(0x2C), usage(0x10), usage(0x09));
+        let mut s = settings(Transmit::Key, Some(Trigger::Key(space)));
+        s.keys.set(Hotkey::Mute, Some(Trigger::Key(m)));
+        let are = |s: &Settings| [space, m, f].map(|k| is_hotkey(Some(s), k));
+        assert_eq!(are(&s), [true, true, false]);
+        s.transmit = Transmit::Voice;
+        assert_eq!(are(&s), [false, true, false]);
+        assert!(!is_hotkey(None, space));
     }
 
     /// The voice mode has no talk key row: the mute and deafen rows stay.

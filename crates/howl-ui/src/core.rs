@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-pub use howl_client::trigger::Hotkey;
+pub use howl_client::trigger::{Hotkey, Key};
 use howl_client::{
     Action, AdminChange, CallControl, Client, Codec, IdentityError, Imported, Opened, valid_name,
 };

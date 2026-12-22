@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use howl_ui::core::{Playback, Transport, Volume};
+use howl_ui::core::{Key, Playback, Transport, Volume};
 use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::media::Shows;
@@ -323,6 +323,8 @@ fn overlay(state: State) -> Option<stats::Overlay> {
 /// mutes the share, F takes it into 全屏 and back, and Escape leaves
 /// that. A field with the focus keeps them, a control the keyboard
 /// focused keeps Space, and an open popover or list takes Escape first.
+/// One that is a hotkey too does nothing here, and presses no control a
+/// click gave the focus: the user means the hotkey.
 fn keys(c: Controls, window: WindowRef) {
     let state = c.state;
     let keys = || KeyOptions {
@@ -334,9 +336,17 @@ fn keys(c: Controls, window: WindowRef) {
         over_focused: OverFocused::Pointer,
         ..keys()
     };
-    on_key_with(PLAY_KEY, play, move |_| c.play_or_pause());
-    on_key_with(MUTE_KEY, keys(), move |_| c.mute());
-    on_key_with(FULL_KEY, keys(), move |_| state.full_screen.toggle(&window));
+    let bind = |key: PictureKey, options, act: Box<dyn Fn()>| {
+        on_key_with(key.stroke, options, move |_| {
+            if untracked(|| key.acts(state)) {
+                act();
+            }
+        });
+    };
+    bind(PLAY_KEY, play, Box::new(move || c.play_or_pause()));
+    bind(MUTE_KEY, keys(), Box::new(move || c.mute()));
+    let full = move || state.full_screen.toggle(&window);
+    bind(FULL_KEY, keys(), Box::new(full));
     effect(move || {
         if state.full() {
             on_key_with("escape", keys(), move |_| state.full_screen.leave());
@@ -344,9 +354,30 @@ fn keys(c: Controls, window: WindowRef) {
     });
 }
 
-const PLAY_KEY: &str = "space";
-const MUTE_KEY: &str = "m";
-const FULL_KEY: &str = "f";
+/// A key of the keyboard the picture has a use for.
+#[derive(Clone, Copy)]
+struct PictureKey {
+    stroke: &'static str,
+    /// The same key as hotkeys name it: by its place on the US layout.
+    key: Key,
+}
+
+impl PictureKey {
+    const fn new(stroke: &'static str, usage: u16) -> Self {
+        let key = Key::from_usage(usage).unwrap();
+        Self { stroke, key }
+    }
+
+    /// It is no hotkey of the user's.
+    fn acts(self, state: State) -> bool {
+        let settings = state.live.settings;
+        settings.with(|s| !scene::is_hotkey(s.as_ref(), self.key))
+    }
+}
+
+const PLAY_KEY: PictureKey = PictureKey::new("space", 0x2C);
+const MUTE_KEY: PictureKey = PictureKey::new("m", 0x10);
+const FULL_KEY: PictureKey = PictureKey::new("f", 0x09);
 
 /// The watch's picture, and over it the line that says why there is none.
 /// A double click takes it into 全屏 and back.
@@ -606,7 +637,7 @@ fn playing(c: Controls) -> impl IntoElement {
                         strings::PAUSE
                     }
                 },
-                Some(PLAY_KEY),
+                Some((c.state, PLAY_KEY)),
                 "play-pause",
             )
             .on_press(move || c.play_or_pause()),
@@ -668,7 +699,7 @@ fn sound(c: Controls) -> impl IntoElement {
                         strings::MUTE_SHARE
                     }
                 },
-                Some(MUTE_KEY),
+                Some((c.state, MUTE_KEY)),
                 "share-mute",
             )
             .on_press(move || c.mute()),
@@ -818,7 +849,7 @@ fn going(c: Controls) -> impl IntoElement {
                     strings::FULLSCREEN
                 }
             },
-            Some(FULL_KEY),
+            Some((c.state, FULL_KEY)),
             "fullscreen-key",
         )
         .on_press(move || state.full_screen.toggle(&window)),
@@ -833,16 +864,16 @@ const ON_PICTURE: Rail = Rail {
 };
 
 /// A key of the bar; its tooltip names the key on the keyboard that does
-/// the same.
+/// the same, while it does.
 fn bar_key(
     glyph: impl Fn() -> &'static str + 'static,
     label: impl Fn() -> Word + Copy + 'static,
-    keystroke: Option<&'static str>,
+    keyboard: Option<(State, PictureKey)>,
     id: &'static str,
 ) -> View {
-    let hint = match keystroke {
+    let hint = match keyboard {
         None => tip(move || label().get()),
-        Some(k) => tip_of(
+        Some((state, k)) => tip_of(
             view()
                 .flex_row()
                 .gap(px(theme::SPACE_4))
@@ -851,11 +882,14 @@ fn bar_key(
                         .font(theme::FONT_META)
                         .text_color(move || colors().text_primary),
                 )
-                .child(
-                    text(key_label(k))
-                        .font(theme::FONT_META)
-                        .text_color(move || colors().text_tertiary),
-                ),
+                .child(when(
+                    move || k.acts(state),
+                    move || {
+                        text(key_label(k.stroke))
+                            .font(theme::FONT_META)
+                            .text_color(move || colors().text_tertiary)
+                    },
+                )),
         ),
     };
     picture_key(glyph, label, theme::WATCH_KEY)

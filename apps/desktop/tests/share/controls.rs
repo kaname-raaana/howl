@@ -5,12 +5,14 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::support::drive::{
-    CHINESE, Driver, engine, named, nodes, open_chat, place, point_at_picture, start_speaking,
-    until,
+    CHINESE, Driver, Silent, engine, named, nodes, open_chat, picked, place, point_at_picture,
+    start_speaking, until,
 };
+use crate::support::keys::{Fake, bind, open_voice_settings};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::{ServerKey, ShareSource};
+use howl_ui::core::Media;
 use nsh_core::desktop::WindowMode;
 use nsh_core::platform::Os;
 use nsh_core::prelude::{px, size};
@@ -30,6 +32,10 @@ fn shown(app: &Headless) -> bool {
 
 /// The app watching 老许's window, on a clock the test moves.
 fn watching(dir: &Path, video: &FakeVideo) -> (Driver, Peer, ServerKey) {
+    watching_with(dir, video, Silent::default())
+}
+
+fn watching_with(dir: &Path, video: &FakeVideo, media: impl Media) -> (Driver, Peer, ServerKey) {
     let (addr, key) = server();
     let xu = Peer::sharing(
         &dir.join("xu"),
@@ -40,7 +46,9 @@ fn watching(dir: &Path, video: &FakeVideo) -> (Driver, Peer, ServerKey) {
         FakeVideo::default(),
         ShareSource::Window(7),
     );
-    let mut engine = engine(Os::MacOs, config(dir, addr, key, video));
+    let mut config = config(dir, addr, key, video);
+    config.media = Some(Box::new(media));
+    let mut engine = engine(Os::MacOs, config);
     engine.clock = Clock::manual(SystemTime::now());
     let mut app = Driver::launch(engine);
     until(&mut app, "老许's badge", |a| {
@@ -131,6 +139,72 @@ fn an_open_menu_keeps_the_controls() {
     run(&mut app, 4_000);
     assert!(!shown(&app));
     assert_eq!(count(&app, "stats"), 1, "the plate is no control");
+}
+
+/// Space, M and F as the user's own 按键说话, 闭麦 and 关闭声音 leave the
+/// picture alone, also after a click on a key, and no tooltip names them.
+/// The talk key is one in the key mode only.
+#[test]
+fn a_hotkey_is_not_the_pictures_key() {
+    let dirs = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    let (mut app, _xu, _) = watching_with(dirs.path(), &FakeVideo::default(), fake.clone());
+    app.resume_clock().unwrap();
+    // Whether each control's tooltip names its key.
+    let named_keys = |app: &mut Driver| {
+        [
+            ("play-pause", "暂停", "Space"),
+            ("share-mute", "静音", "M"),
+            ("fullscreen-key", "全屏", "F"),
+        ]
+        .map(|(id, tip, key)| {
+            point_at_picture(app);
+            app.hover(&format!("id:{id}")).unwrap();
+            app.until(tip, |a| a.screen().texts().contains(&tip));
+            app.has_text(key)
+        })
+    };
+    assert_eq!(named_keys(&mut app), [true; 3]);
+
+    open_voice_settings(&mut app);
+    app.press("role:radio[按键说话]").unwrap();
+    until(&mut app, "the talk key's row", |a| {
+        named(a, "说话按键").is_some()
+    });
+    for (row, usage, name) in [
+        ("说话按键", 0x2C, "Space"),
+        ("闭麦快捷键", 0x10, "M"),
+        ("关闭声音快捷键", 0x09, "F"),
+    ] {
+        bind(&mut app, &fake, row, usage);
+        until(&mut app, name, |a| picked(a, row).as_deref() == Some(name));
+    }
+    app.press_window_close("settings").unwrap();
+    assert_eq!(named_keys(&mut app), [false; 3]);
+    for key in ["space", "m", "f"] {
+        app.press_key(key).unwrap();
+        app.settle();
+    }
+    assert!(named(&app, "暂停").is_some(), "it plays on");
+    assert!(named(&app, "静音").is_some(), "it is heard");
+    assert_eq!(count(&app, "fullscreen"), 0);
+    app.press("id:share-mute").unwrap();
+    until(&mut app, "muted", |a| named(a, "取消静音").is_some());
+    app.press_key("space").unwrap();
+    app.settle();
+    assert!(named(&app, "取消静音").is_some(), "no press of the key");
+    app.press("id:share-mute").unwrap();
+    until(&mut app, "heard", |a| named(a, "静音").is_some());
+
+    open_voice_settings(&mut app);
+    app.press("role:radio[语音激活]").unwrap();
+    until(&mut app, "the voice mode", |a| {
+        named(a, "说话按键").is_none()
+    });
+    app.press_window_close("settings").unwrap();
+    assert_eq!(named_keys(&mut app), [true, false, false]);
+    app.press_key("space").unwrap();
+    until(&mut app, "held", |a| named(a, "播放").is_some());
 }
 
 /// A slider held under the pointer keeps the controls, wherever on the
