@@ -7,9 +7,11 @@
 //! tile. A tap on the picture shows its keys: 后退 10 秒, 播放 or 暂停,
 //! and 前进 10 秒 in the middle; 直播, or how far behind live it plays and
 //! 回到直播, at the bottom; 共享音量 and 全屏 in the corner; and the line of
-//! the last minute under them. Fullscreen turns the page to landscape with no system bars or header; the mic key
-//! stays over the picture, and 聊天 among the keys opens the chat beside
-//! it. Back or the key turns it back.
+//! the last minute under them. Fullscreen turns the page as the picture
+//! lies, landscape or portrait, and follows it, with no system bars or
+//! header; the mic key stays over the picture. 聊天 among the keys opens
+//! the chat beside a picture in landscape, and goes back to the page from
+//! one in portrait. Back or the key leaves fullscreen.
 
 use std::time::Duration;
 
@@ -39,7 +41,8 @@ pub fn page(state: State) -> impl IntoElement {
     let controls = Controls::new(state);
     let visible = Presence::while_open(move || controls.shown.get());
     // NSH takes a page's orientations once, so the page is made again as
-    // fullscreen flips: the core keeps the page and its views in place.
+    // fullscreen flips or its picture turns: the core keeps the page and
+    // its views in place.
     let fullscreen = computed(move || state.fullscreen());
     dynamic(move || {
         let fullscreen = fullscreen.get();
@@ -54,34 +57,36 @@ enum ChatAt {
     Under,
     /// In a column at the right, which takes its width from the picture.
     Beside,
-    /// Nowhere: fullscreen with its chat closed.
+    /// Nowhere: landscape fullscreen with its chat closed.
     Closed,
+    /// Nowhere: portrait fullscreen, which keeps its whole picture clear of
+    /// the camera housing and the home indicator.
+    Upright,
 }
 
 impl ChatAt {
     fn of(state: State) -> ChatAt {
-        if state.fullscreen() {
-            if state.fullscreen_chat() {
-                ChatAt::Beside
-            } else {
-                ChatAt::Closed
-            }
-        } else if wide() {
-            ChatAt::Beside
-        } else {
-            ChatAt::Under
+        match state.fullscreen() {
+            Some(Orientation::Portrait) => ChatAt::Upright,
+            Some(_) if !state.fullscreen_chat() => ChatAt::Closed,
+            None if !wide() => ChatAt::Under,
+            _ => ChatAt::Beside,
         }
     }
 
-    /// What the screen's safe area takes from the picture at its left,
-    /// right and bottom: the page keeps a picture beside the chat clear of
-    /// the camera housing itself.
-    fn insets(self) -> (f32, f32, f32) {
+    /// What the screen's safe area takes from the picture at each side:
+    /// the page keeps a picture beside the chat clear of the camera
+    /// housing itself, and an upright one clear of everything.
+    fn insets(self) -> EdgeInsets {
         let safe = safe_area();
         match self {
-            ChatAt::Under => (0.0, 0.0, 0.0),
-            ChatAt::Beside => (0.0, 0.0, safe.bottom.0),
-            ChatAt::Closed => (safe.left.0, safe.right.0, safe.bottom.0),
+            ChatAt::Under | ChatAt::Upright => EdgeInsets::default(),
+            ChatAt::Beside => EdgeInsets {
+                left: Points(0.0),
+                right: Points(0.0),
+                ..safe
+            },
+            ChatAt::Closed => safe,
         }
     }
 }
@@ -91,14 +96,27 @@ fn wide() -> bool {
     window().width.0 > window().height.0
 }
 
-/// The height of a 16:9 picture as wide as the page.
-fn picture_height() -> f32 {
-    window().width.0 * 9.0 / 16.0
+/// The height of the picture over its chat: 16:9 as wide as the page, and
+/// for an upright picture as much as it needs, up to half the window's.
+fn picture_height(state: State) -> f32 {
+    let window = window();
+    let lying = window.width.0 * 9.0 / 16.0;
+    let upright = state.watch().filter(|w| w.upright()).and_then(|w| w.size);
+    upright.map_or(lying, |s| {
+        let whole = window.width.0 * s.height as f32 / s.width as f32;
+        whole.min(window.height.0 / 2.0).max(lying)
+    })
 }
 
-fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl IntoElement {
+/// The page, filling the screen the way of `turned` in fullscreen.
+fn made(
+    controls: Controls,
+    visible: Presence<()>,
+    turned: Option<Orientation>,
+) -> impl IntoElement {
     let state = controls.state;
-    let title = move || state.live.watch().map(|w| w.title()).unwrap_or_default();
+    let fullscreen = turned.is_some();
+    let title = move || state.watch().map(|w| w.title()).unwrap_or_default();
     let l = &PHONE;
     let at = computed(move || ChatAt::of(state));
     let under = move || at.get() == ChatAt::Under;
@@ -110,7 +128,7 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
         .header_shadow_visible(false)
         .header_visible(!fullscreen)
         .status_bar(StatusBarSetting::default().hidden(fullscreen))
-        .supported_orientations(fullscreen.then_some(Orientation::Landscape))
+        .supported_orientations(turned)
         .pop_on_back(!fullscreen)
         .on_back_press(move || state.set_fullscreen(false))
         .header_right(
@@ -135,6 +153,7 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
                     ChatAt::Under => s,
                     ChatAt::Beside => s.flex_row().pl(safe_area().left),
                     ChatAt::Closed => s.flex_row(),
+                    ChatAt::Upright => s.pt(safe_area().top).pb(safe_area().bottom),
                 })
                 .child(
                     view()
@@ -145,7 +164,7 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
                         // A screen too short for the picture and `chat_least`
                         // takes from the picture.
                         .style_with(move |s| match under() {
-                            true => s.h(px(picture_height())).flex_shrink(1.0),
+                            true => s.h(px(picture_height(state))).flex_shrink(1.0),
                             false => s.flex_1(),
                         })
                         .child(picture(controls))
@@ -164,7 +183,7 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
                         ),
                 )
                 .child(when(
-                    move || at.get() != ChatAt::Closed,
+                    move || matches!(at.get(), ChatAt::Under | ChatAt::Beside),
                     move || {
                         view()
                             .style_with(move |s| match under() {
@@ -191,7 +210,7 @@ fn chat_least() -> f32 {
 }
 
 fn chat_fit(fullscreen: bool) -> Fit {
-    let head = || safe_area().top.0 + PHONE.hit;
+    let head = |_: State| safe_area().top.0 + PHONE.hit;
     if fullscreen {
         Fit {
             above: head,
@@ -199,9 +218,12 @@ fn chat_fit(fullscreen: bool) -> Fit {
         }
     } else {
         Fit {
-            above: || {
-                let picture = if wide() { 0.0 } else { picture_height() };
-                safe_area().top.0 + PHONE.hit + picture
+            above: |state| {
+                let head = safe_area().top.0 + PHONE.hit;
+                // As the page shrinks it for `chat_least`.
+                let most = (window().height.0 - head - chat_least()).max(0.0);
+                let picture = if wide() { 0.0 } else { picture_height(state) };
+                head + picture.min(most)
             },
             attaches: true,
         }
@@ -233,7 +255,7 @@ fn chat_head(state: State) -> impl IntoElement {
                 .role(AccessibilityRole::Button)
                 .label(strings::HIDE_CHAT)
                 .test_id("close-chat")
-                .on_press(move || state.set_fullscreen_chat(false))
+                .on_press(move || state.set_fullscreen(true))
                 .child(icon("x", l.icon_row)),
         )
 }
@@ -275,8 +297,8 @@ fn picture_mic(state: State) -> impl IntoElement {
         ));
     view()
         .absolute()
-        .top(move || px(safe_area().top.0 + l.tile_inset))
-        .right(move || px(ChatAt::of(state).insets().1 + l.tile_inset))
+        .top(move || px(ChatAt::of(state).insets().top.0 + l.tile_inset))
+        .right(move || px(ChatAt::of(state).insets().right.0 + l.tile_inset))
         .child(mic_key(state, key).test_id("watch-mic"))
 }
 
@@ -286,7 +308,7 @@ fn picture(controls: Controls) -> impl IntoElement {
     fill(view())
         .accessible(true)
         .role(AccessibilityRole::Image)
-        .label(move || state.live.watch().map(|w| w.label()).unwrap_or_default())
+        .label(move || state.watch().map(|w| w.label()).unwrap_or_default())
         .test_id("share-view")
         .on_press(move || controls.toggle())
         .child(screen(
@@ -360,7 +382,7 @@ impl Controls {
         self.owner.run(|| {
             owned(async move {
                 timer(Duration::from_millis(DURATION_CONTROLS as u64)).await;
-                let paused = untracked(|| self.state.live.watch()).is_some_and(|w| w.paused());
+                let paused = untracked(|| self.state.watch()).is_some_and(|w| w.paused());
                 let stay = paused || self.seek.held();
                 if self.touches.get_untracked() == touch && !stay {
                     self.shown.set(false);
@@ -383,7 +405,7 @@ impl Controls {
 fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
     let l = &PHONE;
     let state = controls.state;
-    let watch = move || state.live.watch();
+    let watch = move || state.watch();
     let live = move || watch().is_none_or(|w| w.behind().is_none());
     let insets = move || ChatAt::of(state).insets();
     let paused = computed(move || watch().is_some_and(|w| w.paused()));
@@ -443,7 +465,7 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
     };
     // The line is under the keys of the bottom row, whose touches end
     // where it begins.
-    let row = move || px(insets().2 + l.hit);
+    let row = move || px(insets().bottom.0 + l.hit);
     visible
         .fade(fill(view()))
         .test_id("watch-keys")
@@ -483,7 +505,7 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
                 ),
         )
         // The line and the corner keys stay clear of the home indicator,
-        // the navigation bar, and in landscape the camera housing.
+        // the navigation bar and the camera housing.
         .child(
             seek::line(
                 controls.seek,
@@ -491,15 +513,15 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
                 move |transport| controls.send(transport),
             )
             .absolute()
-            .left(move || px(insets().0))
-            .right(move || px(insets().1))
-            .bottom(move || px(insets().2))
+            .left(move || px(insets().left.0))
+            .right(move || px(insets().right.0))
+            .bottom(move || px(insets().bottom.0))
             .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0])),
         )
         .child(
             view()
                 .absolute()
-                .left(move || px(insets().0 + l.tile_inset))
+                .left(move || px(insets().left.0 + l.tile_inset))
                 .bottom(row)
                 .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .child(
@@ -512,13 +534,13 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
         .child(
             view()
                 .absolute()
-                .right(move || px(insets().1 + l.tile_inset))
+                .right(move || px(insets().right.0 + l.tile_inset))
                 .bottom(row)
                 .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .flex_row()
                 .gap(px(l.picture_keys_gap))
                 .child(when(
-                    move || ChatAt::of(state) == ChatAt::Closed,
+                    move || matches!(ChatAt::of(state), ChatAt::Closed | ChatAt::Upright),
                     move || chat_key(controls),
                 ))
                 .child(volume_key(controls))
@@ -555,8 +577,9 @@ fn corner_key(
     })
 }
 
-/// 聊天 opens the chat beside the picture, with a dot while it holds what
-/// this user has not seen.
+/// 聊天 opens the chat beside a picture that lies, and under an upright
+/// one, back on the page; with a dot while it holds what this user has
+/// not seen.
 fn chat_key(controls: Controls) -> impl IntoElement {
     let l = &PHONE;
     let state = controls.state;
@@ -570,8 +593,8 @@ fn chat_key(controls: Controls) -> impl IntoElement {
         .child(corner_key(
             controls,
             move || ("message", name()),
-            "open-chat-beside",
-            move || state.set_fullscreen_chat(true),
+            "watch-chat",
+            move || state.open_fullscreen_chat(),
         ))
         .child(when(unread, move || {
             view()
@@ -602,7 +625,7 @@ fn volume_key(controls: Controls) -> impl IntoElement {
 /// 全屏 over the picture, or 退出全屏 in fullscreen.
 fn fullscreen_key(controls: Controls) -> impl IntoElement {
     let state = controls.state;
-    let face = move || match state.fullscreen() {
+    let face = move || match state.fullscreen().is_some() {
         true => ("fullscreen-exit", strings::EXIT_FULLSCREEN),
         false => ("fullscreen", strings::FULLSCREEN),
     };
@@ -613,7 +636,7 @@ fn fullscreen_key(controls: Controls) -> impl IntoElement {
             (glyph, word.get().to_owned())
         },
         "fullscreen",
-        move || state.set_fullscreen(!untracked(|| state.fullscreen())),
+        move || state.set_fullscreen(untracked(|| state.fullscreen()).is_none()),
     )
 }
 
@@ -671,7 +694,7 @@ const STATS: &str = "stats";
 pub fn more(state: State, watching: bool) -> impl IntoElement {
     let l = &PHONE;
     let layers = move || {
-        let watch = state.live.watch().filter(|_| watching);
+        let watch = state.watch().filter(|_| watching);
         watch.map(|w| layer_menu(&w.layers)).unwrap_or_default()
     };
     let items = move || {
@@ -756,7 +779,7 @@ pub fn screen(
             })
             .children(line.map(|Line { state, size, ink }| {
                 dynamic(move || {
-                    let said = state.live.watch().and_then(|w| w.state.line());
+                    let said = state.watch().and_then(|w| w.state.line());
                     said.map(|said| {
                         label(said, size)
                             .text_color(ink)
@@ -782,7 +805,7 @@ pub struct Line {
 
 /// The face of the sharer this user watches on the server in view.
 pub fn sharer_face(state: State) -> Face {
-    let sharer = state.live.watch().map(|w| w.sharer);
+    let sharer = state.watch().map(|w| w.sharer);
     sharer.map(|u| state.face(u)).unwrap_or_default()
 }
 

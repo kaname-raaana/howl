@@ -1246,6 +1246,11 @@ pub struct WatchGoal {
     /// while they are away.
     pub name: String,
     pub suffix: Option<String>,
+    /// The size of its picture as it shows here: another layer of the
+    /// same picture keeps it, and a sharer whose phone turns changes it
+    /// as the turned picture shows. `None` until a picture came. It stays
+    /// over a dropped link.
+    pub size: Option<ShareLayer>,
 }
 
 /// The share whose pictures this device shows.

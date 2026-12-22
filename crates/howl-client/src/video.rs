@@ -468,6 +468,11 @@ fn to_device(codec: Codec) -> howl_video::Codec {
     }
 }
 
+/// The size of the picture that `frame`, a keyframe, names in itself.
+pub fn size_of(frame: &VideoFrame) -> Option<(u32, u32)> {
+    howl_video::keyframe_size(to_device(frame.codec), &frame.data)
+}
+
 fn from_device(codec: howl_video::Codec) -> Codec {
     match codec {
         howl_video::Codec::H264 => Codec::H264,

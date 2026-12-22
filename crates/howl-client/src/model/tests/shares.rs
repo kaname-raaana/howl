@@ -568,6 +568,52 @@ fn a_watch_layer_goes_to_the_plane_and_a_new_watch_starts_at_auto() {
     assert_eq!(t.room(A).watch_layers, WatchLayers::default());
 }
 
+/// The size of the watched picture stays over a dropped link, so nothing
+/// turns until a new picture comes, and a watch of another share starts
+/// without one.
+#[test]
+fn the_size_of_the_watched_picture_stays_over_a_drop_and_goes_with_the_watch() {
+    let mut t = T::new();
+    let (two, three) = (user(2, 0), user(3, 0));
+    let link = t.online(A, vec![two.clone(), three.clone()]);
+    t.msg(A, link, started(two.id));
+    t.msg(A, link, started(three.id));
+    let watch = |t: &mut T, sharer| {
+        t.act(Action::Watch {
+            server: A,
+            share: Some(lobby_share(sharer).id),
+        })
+    };
+    let size = |t: &mut T| t.room(A).watch.and_then(|w| w.size);
+    let upright = ShareLayer {
+        width: 1080,
+        height: 1920,
+    };
+    watch(&mut t, two.id);
+    t.event(A, link, watching(Some(two.id)));
+    assert_eq!(size(&mut t), None);
+    t.event(A, link, plane(PlaneEvent::Size(1080, 1920)));
+    assert_eq!(size(&mut t), Some(upright));
+
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    assert_eq!(size(&mut t), Some(upright), "the last picture stays");
+
+    let out = t.retry(A);
+    let link = T::dialed(&out, A);
+    let channels = vec!["Lobby".into(), "Side".into()];
+    let members = vec![two.clone(), three.clone()];
+    t.event(A, link, welcome(channels, members));
+    let shares = [two.id, three.id].map(lobby_share);
+    t.msg(A, link, ServerMsg::Shares(shares.into()));
+    t.event(A, link, watching(Some(two.id)));
+    assert_eq!(size(&mut t), Some(upright), "until a new one comes");
+
+    watch(&mut t, three.id);
+    assert_eq!(size(&mut t), None);
+    t.event(A, link, plane(PlaneEvent::Size(1080, 1920)));
+    assert_eq!(size(&mut t), None, "of the picture still on its way out");
+}
+
 /// The user's transport keys go to the plane, and where the watch plays
 /// shows in the room until another watch starts live.
 #[test]
@@ -1448,6 +1494,7 @@ fn after_a_drop_the_watch_waits_for_the_servers_list_of_shares() {
         kind: ShareKind::Camera,
         name: other.name.clone(),
         suffix: None,
+        size: None,
     });
     let drop_and_return = |t: &mut T, link| {
         t.event(A, link, LinkEvent::Lost(Failure::Dropped));

@@ -181,13 +181,11 @@ mod sink;
     test
 ))]
 mod size;
+mod sps;
 #[cfg(all(target_os = "windows", feature = "measure"))]
 #[allow(unsafe_code)]
 mod synthetic_win;
-// Android and Windows start their decoders at the stream's size.
-#[cfg(any(target_os = "android", target_os = "windows", test))]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-mod sps;
+pub use sps::of_keyframe as keyframe_size;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod wgc;

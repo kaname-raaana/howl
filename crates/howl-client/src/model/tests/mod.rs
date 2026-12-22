@@ -15,7 +15,7 @@ use crate::store::Store;
 use crate::view::{
     AdminChange, Chat, Color, Delivery, Feed, FileState, Img, ImgState, Member, MemberInfo,
     Message, MessageImage, Older, Playback, Rights, Room, Server, Settings, ShareBitrate, ShareFps,
-    ShareQuality, Sharing, Status, Talk, Transport, WatchGoal, WatchLayers,
+    ShareLayer, ShareQuality, Sharing, Status, Talk, Transport, WatchGoal, WatchLayers,
 };
 
 mod admin;

@@ -1,11 +1,12 @@
-//! The picture size an H.264 or H.265 stream's sequence parameter set
-//! names, so a decoder starts at the stream's own size.
+//! The picture size a stream names in itself: Android and Windows start
+//! their decoders at it, and a watch tells its picture's shape by it.
 
 use crate::obu::{self, SequenceHeader};
 use crate::{Codec, annexb};
 
-/// The size a keyframe's parameter sets or AV1 sequence header name.
-pub(crate) fn of_keyframe(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
+/// The size in pixels that a keyframe's parameter sets or AV1 sequence
+/// header name; `None` for a frame that names none.
+pub fn of_keyframe(codec: Codec, data: &[u8]) -> Option<(u32, u32)> {
     match codec {
         Codec::H264 | Codec::H265 => size(codec, &annexb::units(data)),
         Codec::Av1 => {

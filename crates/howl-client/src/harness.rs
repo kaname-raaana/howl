@@ -591,9 +591,16 @@ pub struct FakeVideo {
     goals: Arc<Mutex<Vec<Option<ShareSource>>>>,
     mobile: bool,
     one_camera: bool,
+    turned: Arc<AtomicBool>,
 }
 
 impl FakeVideo {
+    /// Turns the phone it shares from: the picture of a share, also of
+    /// one that runs, changes between upright and lying.
+    pub fn turn(&self) {
+        self.turned.fetch_xor(true, Ordering::Relaxed);
+    }
+
     pub fn phone() -> Self {
         Self {
             mobile: true,
@@ -866,11 +873,22 @@ impl Video for FakeVideo {
         let key = Arc::new(AtomicBool::new(true));
         let stopped = Arc::new(AtomicBool::new(false));
         let (keyed, done) = (key.clone(), stopped.clone());
+        let turned = self.turned.clone();
         std::thread::spawn(move || {
+            let mut lies = false;
             while !done.load(Ordering::Relaxed) {
+                if turned.load(Ordering::Relaxed) != lies {
+                    lies = !lies;
+                    keyed.store(true, Ordering::Relaxed);
+                    out(Ok(Made::Again));
+                }
                 let keyframe = keyed.swap(false, Ordering::Relaxed);
-                for (layer, &size) in sizes.iter().enumerate() {
-                    let data = vec![7; if keyframe { 4_000 } else { 800 }];
+                for (layer, &(w, h)) in sizes.iter().enumerate() {
+                    let size = if lies { (h, w) } else { (w, h) };
+                    let data = match keyframe {
+                        true => keyframe_of(size, 4_000),
+                        false => vec![7; 800],
+                    };
                     out(Ok(Made::Frame(LayerFrame {
                         layer: layer as u8,
                         size,
@@ -904,6 +922,48 @@ impl Video for FakeVideo {
         self.hearing.fetch_add(1, Ordering::Relaxed);
         Some(Box::new(FakeHearing(self.hearing.clone())))
     }
+}
+
+/// A keyframe of `len` bytes or a little more that no decoder can show,
+/// but that names its picture's `size`, each side even, in a real H.264
+/// sequence parameter set.
+pub fn keyframe_of(size: (u32, u32), len: usize) -> Vec<u8> {
+    let mut bits = Vec::new();
+    // Exp-Golomb, unsigned.
+    let ue = |bits: &mut Vec<bool>, v: u32| {
+        let len = (v + 1).ilog2();
+        bits.extend((0..len).map(|_| false));
+        bits.extend((0..=len).rev().map(|n| (v + 1) >> n & 1 == 1));
+    };
+    // The id, the frame number's length, the picture order's kind, the
+    // reference frames.
+    for v in [0, 0, 2, 1] {
+        ue(&mut bits, v);
+    }
+    bits.push(false);
+    let blocks = |side: u32| side.div_ceil(16);
+    ue(&mut bits, blocks(size.0) - 1);
+    ue(&mut bits, blocks(size.1) - 1);
+    // Whole frames, no inference, cropped.
+    bits.extend([true, false, true]);
+    for v in [
+        0,
+        (blocks(size.0) * 16 - size.0) / 2,
+        0,
+        (blocks(size.1) * 16 - size.1) / 2,
+    ] {
+        ue(&mut bits, v);
+    }
+    // No usability information, and the stop bit.
+    bits.extend([false, true]);
+    let mut data = vec![0, 0, 0, 1, 0x67, 66, 0, 40];
+    data.extend(bits.chunks(8).map(|byte| {
+        let at = |n: usize| u8::from(byte.get(n) == Some(&true)) << (7 - n);
+        (0..8).map(at).sum::<u8>()
+    }));
+    data.extend([0, 0, 0, 1, 0x65]);
+    data.resize(len.max(data.len()), 7);
+    data
 }
 
 fn fit(size: (u32, u32), within: (u32, u32)) -> (u32, u32) {

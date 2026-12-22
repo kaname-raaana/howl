@@ -62,7 +62,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame};
+use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame, size_of};
 use crate::view::{
     LayerStats, MAX_REACH, Playback, SendStats, ShareBitrate, ShareFps, ShareLayer, ShareProblem,
     ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats,
@@ -295,6 +295,9 @@ pub enum PlaneEvent {
     Playback(Playback),
     /// How many whole seconds behind live the watch can go now.
     Reach(u32),
+    /// The size of the picture the watch shows, once its shape is known
+    /// and each time that changes.
+    Size(u32, u32),
 }
 
 pub struct Plane {
@@ -539,6 +542,19 @@ struct Watch {
     /// live it can go.
     told: Playback,
     told_reach: u32,
+    /// The size of the picture the decoder shows, as its keyframes name
+    /// it, and what the core last heard of it. The frames say it, not the
+    /// sharer's offer: a watch behind live shows what came before a turn.
+    size: Option<(u32, u32)>,
+    told_size: Option<(u32, u32)>,
+}
+
+/// Whether two sizes are of one picture, scaled: the layers of a share
+/// shrink it to whole even pixels, so each side is up to 2 off.
+fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    let across = |(w, _): (u32, u32), (_, h): (u32, u32)| u64::from(w) * u64::from(h);
+    let sides = |(w, h): (u32, u32)| u64::from(w) + u64::from(h);
+    across(a, b).abs_diff(across(b, a)) <= 2 * sides(a).max(sides(b))
 }
 
 /// Numbers the sound the client plays as one stream that goes on in time
@@ -711,6 +727,11 @@ impl Plane {
                 if reach != watch.told_reach {
                     watch.told_reach = reach;
                     self.events.push(PlaneEvent::Reach(reach));
+                }
+                if watch.size != watch.told_size {
+                    watch.told_size = watch.size;
+                    self.events
+                        .extend(watch.size.map(|(w, h)| PlaneEvent::Size(w, h)));
                 }
             }
         }
@@ -2177,6 +2198,8 @@ impl Watch {
             reseek_at: now,
             told: Playback::Live,
             told_reach: 0,
+            size: None,
+            told_size: None,
         }
     }
 
@@ -2302,6 +2325,13 @@ impl Watch {
             // before it no longer counts.
             self.failed.store(false, Ordering::Relaxed);
             self.need_key = false;
+            // Another layer of the same picture keeps the size it had, as
+            // a nearly square one may be square once it shrinks.
+            if let Some(size) = size_of(&kept.frame)
+                && self.size.is_none_or(|had| !same_shape(had, size))
+            {
+                self.size = Some(size);
+            }
         } else {
             // A failure the decoder raised meanwhile counts before this
             // frame, which needs what failed.

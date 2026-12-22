@@ -818,7 +818,8 @@ fn person(state: State, id: UserId) -> impl IntoElement {
 }
 
 /// The LIVE tag on a sharer's row: a tap watches them where
-/// `share::can_watch` says so, on the room page; else it only shows.
+/// `share::can_watch` says so, on the watch's page over the room page;
+/// else it only shows.
 fn live_badge(state: State, id: UserId) -> impl IntoElement {
     let l = &PHONE;
     let watchable = move || state.member(id).is_some_and(|m| state.live.can_watch(&m));
@@ -845,10 +846,12 @@ fn live_badge(state: State, id: UserId) -> impl IntoElement {
             if untracked(watchable)
                 && let Some(m) = state.member(id)
             {
-                state.watch_share(&m);
-                if let Some(server) = untracked(|| state.live.server()) {
-                    state.open_room(server);
-                }
+                batch(|| {
+                    if let Some(server) = untracked(|| state.live.server()) {
+                        state.open_room(server);
+                    }
+                    state.watch_share(&m);
+                });
             }
         })
         .child(live_tag(strings::LIVE))
