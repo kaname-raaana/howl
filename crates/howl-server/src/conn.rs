@@ -11,9 +11,9 @@ use howl_proto::{
     IDLE_TIMEOUT, INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_REFILL,
     MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST,
     PAGE_WINDOW, PLAYING_BURST, PLAYING_REFILL, PRESENCE_REV, RATE_BURST, RATE_WINDOW,
-    RENAME_BURST, RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, ServerMsg, ShareId, UserId,
-    VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, private_ip, valid_mentions,
-    valid_name, valid_say,
+    RENAME_BURST, RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL,
+    ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6,
+    private_ip, valid_mentions, valid_name, valid_say, valid_still,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -24,6 +24,7 @@ use crate::blobs::{self, Shared};
 use crate::extension;
 use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
 use crate::pace::{Bucket, Window};
+use crate::stills::Stills;
 use crate::store::{Lines, PageRead};
 
 /// The requests of one link that wait, at most: it reads no more until one
@@ -157,6 +158,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let (tx, mut rx) = mpsc::channel(OUTBOX);
     let (close, mut closed) = oneshot::channel();
     let out = Outbox { tx, close };
+    let stills = Stills::default();
     let (saved, unsaved) = oneshot::channel();
     // Until it hears, the queue holds the Welcome: a user is told they are
     // in only once the disk keeps them in.
@@ -172,6 +174,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         conn,
         rev: link.rev(),
         out,
+        stills: stills.clone(),
         saved,
     });
     if hub.send(join).await.is_err() {
@@ -265,6 +268,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     break Ending::Lost;
                 }
             }
+            () = stills.ready(), if unsaved.is_none() => {
+                if let Some((share, jpeg)) = stills.take(|| rx.is_empty()) {
+                    let jpeg = jpeg.to_vec();
+                    if !send(&mut link, &ServerMsg::Still { share, jpeg }).await {
+                        break Ending::Lost;
+                    }
+                }
+            }
             msg = link.recv::<ClientMsg>(), if reading => {
                 let now = Instant::now();
                 reads.spend(1, now);
@@ -277,10 +288,15 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     Ok(ClientMsg::Candidates(claims)) if claims.len() <= MAX_CANDIDATES => {
                         Request::Hub(Act::Candidates(checked(claims, ip)))
                     }
-                    Ok(msg) => match validate(&msg, &bounds) {
-                        Ok(()) => Request::Hub(Act::Msg(msg)),
-                        Err(reason) => break send_closed(&mut link, reason).await,
-                    },
+                    Ok(msg) => {
+                        if let Err(reason) = validate(&msg, &bounds) {
+                            break send_closed(&mut link, reason).await;
+                        }
+                        if !budgets.shows(&msg, now) {
+                            continue;
+                        }
+                        Request::Hub(Act::Msg(msg))
+                    }
                     // A later revision's message, from a client that skipped
                     // its own check: it costs the read budget and nothing more.
                     Err(LinkError::Unknown(e)) => {
@@ -338,6 +354,7 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
             note: Some(name), ..
         } if !valid_name(name) => Err(CloseReason::BadMessage),
         ClientMsg::SetPlaying(Some(game)) if !game.valid() => Err(CloseReason::BadMessage),
+        ClientMsg::Still { jpeg, .. } if !valid_still(jpeg) => Err(CloseReason::BadMessage),
         ClientMsg::SetRelayBitrate(bitrate) if !bounds.relay_bitrates.contains(bitrate) => {
             Err(CloseReason::BadMessage)
         }
@@ -468,7 +485,7 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &Serve
 /// about the server changes anything, so each one spends. An avatar goes to
 /// everyone, as a name does, so the two share a budget; an availability has
 /// its own, as the device's idleness changes it too, and so has the game
-/// played.
+/// played. A still beyond its budget does not wait: it is dropped.
 struct Budgets {
     moves: Bucket,
     renames: Bucket,
@@ -476,6 +493,7 @@ struct Budgets {
     games: Bucket,
     manage: Bucket,
     watches: Bucket,
+    stills: Bucket,
     pages: Window,
     me: UserId,
     /// Whether the session is out of voice, as the hub has it: only this
@@ -511,6 +529,7 @@ impl Budgets {
             games: Bucket::new(PLAYING_REFILL * PLAYING_BURST as u32),
             manage: Bucket::new(MANAGE_REFILL * MANAGE_BURST as u32),
             watches: Bucket::new(WATCH_REFILL * WATCH_BURST as u32),
+            stills: Bucket::new(STILL_REFILL * STILL_BURST as u32),
             pages: Window::new(PAGE_BURST, PAGE_WINDOW),
             me,
             off,
@@ -522,6 +541,12 @@ impl Budgets {
             playing: None,
             watching: None,
         }
+    }
+
+    /// Whether `msg`, just read, goes on: anything but a still beyond the
+    /// budget, which it spends.
+    fn shows(&mut self, msg: &ClientMsg, now: Instant) -> bool {
+        !matches!(msg, ClientMsg::Still { .. }) || self.stills.try_take(STILL_REFILL, now)
     }
 
     /// Takes from `waiting` the oldest request that may go now, and spends
@@ -562,7 +587,10 @@ impl Budgets {
             ClientMsg::Move(_) => Some(Topic::Move),
             ClientMsg::MoveUser { id, .. } if *id == self.me => Some(Topic::Move),
             ClientMsg::SetState(_) => Some(Topic::State),
-            ClientMsg::Share { .. } | ClientMsg::StopShare => Some(Topic::Share),
+            // A still counts only after the `Share` it belongs to.
+            ClientMsg::Share { .. } | ClientMsg::StopShare | ClientMsg::Still { .. } => {
+                Some(Topic::Share)
+            }
             ClientMsg::Watch { .. } | ClientMsg::Unwatch => Some(Topic::Watch),
             ClientMsg::Say { .. } => Some(Topic::Say),
             ClientMsg::Rename(_) | ClientMsg::SetAvatar(_) => Some(Topic::Profile),
@@ -603,7 +631,7 @@ impl Budgets {
     }
 
     /// Which of `waiting` the `newer` request makes void: the move,
-    /// availability or game before it, as only the newest one matters, unless
+    /// availability, game or still before it, as only the newest one matters, unless
     /// another request waits behind that move.
     fn replaced(&self, newer: &Request, waiting: &VecDeque<Request>) -> Option<usize> {
         let replaces = |r: &Request| {
@@ -612,7 +640,10 @@ impl Budgets {
             };
             matches!(
                 msg,
-                ClientMsg::Move(_) | ClientMsg::SetAvailability { .. } | ClientMsg::SetPlaying(_)
+                ClientMsg::Move(_)
+                    | ClientMsg::SetAvailability { .. }
+                    | ClientMsg::SetPlaying(_)
+                    | ClientMsg::Still { .. }
             )
         };
         let topic = self.topic(newer).filter(|_| replaces(newer))?;
@@ -1020,6 +1051,85 @@ mod tests {
             muted,
             ..Default::default()
         })
+    }
+
+    /// The `n`th still of a share, `width` pixels wide: the headers of a
+    /// JPEG, which is all a server reads.
+    fn still(n: u8, width: u16) -> ClientMsg {
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 3, n, 0xFF, 0xC0, 0, 11, 8, 0, 9];
+        jpeg.extend(width.to_be_bytes());
+        jpeg.extend([1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0]);
+        let share = ShareId(1);
+        ClientMsg::Still { share, jpeg }
+    }
+
+    /// Those beyond the budget are gone, and the link reads on.
+    #[tokio::test(start_paused = true)]
+    async fn a_still_beyond_the_budget_is_dropped() {
+        let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+        let mut sent: Vec<_> = (0..STILL_BURST as u8 + 5).map(|n| still(n, 480)).collect();
+        sent.push(ClientMsg::Ping);
+        for msg in &sent {
+            link.send(msg).await.unwrap();
+        }
+        sent.drain(STILL_BURST..STILL_BURST + 5);
+        for want in sent {
+            let got = hub.recv().await;
+            let Some(ToHub::Act {
+                act: Act::Msg(got), ..
+            }) = got
+            else {
+                panic!("no Act")
+            };
+            assert_eq!(got, want);
+        }
+        tokio::time::sleep(STILL_REFILL).await;
+        let next = [still(99, 480)];
+        assert_eq!(
+            arrivals(&mut link, &mut hub, &next).await,
+            [Duration::ZERO],
+            "one refilled"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_still_out_of_bounds_closes_the_link() {
+        let too_large = ClientMsg::Still {
+            share: ShareId(1),
+            jpeg: vec![0; howl_proto::MAX_STILL + 1],
+        };
+        for bad in [still(0, 481), too_large] {
+            let (mut link, _out, _hub) = logged_in(1 << 20).await;
+            link.send(&bad).await.unwrap();
+            assert_eq!(
+                link.recv::<ServerMsg>().await.unwrap(),
+                ServerMsg::Closed(CloseReason::BadMessage)
+            );
+        }
+    }
+
+    /// A viewer hears of a share before it sees its still, though the still
+    /// waits apart from the queue.
+    #[tokio::test(start_paused = true)]
+    async fn a_still_goes_once_the_queue_is_empty() {
+        let (mut link, mut from_link) = served(1 << 20).await;
+        link.send(&hello()).await.unwrap();
+        let Some(ToHub::Join(login)) = from_link.recv().await else {
+            panic!("no Join")
+        };
+        let share = ShareId(1);
+        login.stills.put(share, [1].into());
+        for _ in 0..OUTBOX {
+            login.out.tx.try_send(NEWS).unwrap();
+        }
+        login.saved.send(()).unwrap();
+        for _ in 0..OUTBOX {
+            assert_eq!(link.recv::<ServerMsg>().await.unwrap(), NEWS);
+        }
+        let jpeg = vec![1];
+        let still = ServerMsg::Still { share, jpeg };
+        assert_eq!(link.recv::<ServerMsg>().await.unwrap(), still);
+        assert!(login.stills.take(|| true).is_none(), "once");
     }
 
     /// The answer to a move is older than the moves sent after it, so it

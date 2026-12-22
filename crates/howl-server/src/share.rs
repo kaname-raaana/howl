@@ -9,6 +9,8 @@ use howl_proto::{
 use std::collections::HashMap;
 use tokio::time::Instant;
 
+use crate::stills::Jpeg;
+
 /// Who gets a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum To {
@@ -48,6 +50,16 @@ pub struct Share {
 struct Running {
     started: u64,
     ask: Share,
+    /// The newest picture of it, never written to the disk.
+    still: Option<Jpeg>,
+}
+
+/// A share lost with its sharer's link.
+struct Lost {
+    share: ShareId,
+    /// Until when it waits for them to share it again.
+    until: Instant,
+    still: Option<Jpeg>,
 }
 
 struct Lane {
@@ -60,9 +72,8 @@ struct Lane {
 
 pub struct Shares {
     shares: HashMap<UserId, Running>,
-    /// By sharer: each share lost with its sharer's link, until when it
-    /// waits for them to share it again.
-    lost: HashMap<UserId, (ShareId, Instant)>,
+    /// By sharer.
+    lost: HashMap<UserId, Lost>,
     lanes: HashMap<LaneId, Lane>,
     /// What the relayed lanes may carry together, in bits per second.
     relay_total: u64,
@@ -96,10 +107,12 @@ impl Shares {
             return refused(id, ShareRefusal::TooManyShares);
         }
         let mut news = Vec::new();
-        if let Some((lost, _)) = self.lost.remove(&id)
-            && lost != share.id
-        {
-            news.push(ended(lost));
+        let mut still = None;
+        if let Some(lost) = self.lost.remove(&id) {
+            match lost.share == share.id {
+                true => still = lost.still,
+                false => news.push(ended(lost.share)),
+            }
         }
         match self.shares.get_mut(&id) {
             Some(old) if old.ask.id == share.id && old.ask.kind == share.kind => {
@@ -116,6 +129,7 @@ impl Shares {
         let running = Running {
             started: now,
             ask: share,
+            still,
         };
         self.shares.insert(id, running);
         let info = self.info(id).expect("inserted above");
@@ -256,8 +270,13 @@ impl Shares {
     /// `id` leaves its channel, or the server, at `now`; its share ends as
     /// `end`.
     pub fn leave(&mut self, id: UserId, end: ShareEnd, now: Instant) -> News {
-        if let (ShareEnd::Lost, Some(s)) = (end, self.shares.get(&id)) {
-            self.lost.insert(id, (s.ask.id, now + SHARE_GRACE));
+        if let (ShareEnd::Lost, Some(s)) = (end, self.shares.get_mut(&id)) {
+            let lost = Lost {
+                share: s.ask.id,
+                until: now + SHARE_GRACE,
+                still: s.still.take(),
+            };
+            self.lost.insert(id, lost);
         }
         let mut news = self.stop(id, end);
         news.extend(self.unwatch(id));
@@ -268,10 +287,10 @@ impl Shares {
     /// by `now`.
     pub fn expire(&mut self, now: Instant) -> News {
         let mut news = Vec::new();
-        self.lost.retain(|_, (share, until)| {
-            let over = *until <= now;
+        self.lost.retain(|_, lost| {
+            let over = lost.until <= now;
             if over {
-                news.push(ended(*share));
+                news.push(ended(lost.share));
             }
             !over
         });
@@ -280,7 +299,25 @@ impl Shares {
 
     /// When the next lost share ends for good, if none is shared again.
     pub fn lost_until(&self) -> Option<Instant> {
-        self.lost.values().map(|(_, until)| *until).min()
+        self.lost.values().map(|l| l.until).min()
+    }
+
+    /// Keeps `jpeg` as the newest picture of `share`, which must be the one
+    /// `id` runs. False when it is not.
+    pub fn show(&mut self, id: UserId, share: ShareId, jpeg: Jpeg) -> bool {
+        let running = self.shares.get_mut(&id).filter(|s| s.ask.id == share);
+        let shown = running.is_some();
+        if let Some(s) = running {
+            s.still = Some(jpeg);
+        }
+        shown
+    }
+
+    /// The newest picture of each share that has one, with its sharer and
+    /// its channel.
+    pub fn stills(&self) -> impl Iterator<Item = (UserId, ChannelId, ShareId, &Jpeg)> {
+        (self.shares.iter())
+            .filter_map(|(&id, s)| Some((id, s.ask.channel, s.ask.id, s.still.as_ref()?)))
     }
 
     /// Every share that runs, for a user who joins.

@@ -12,6 +12,7 @@ mod pace;
 mod reads;
 mod relay;
 mod share;
+mod stills;
 mod store;
 #[cfg(feature = "test-support")]
 pub mod testing;

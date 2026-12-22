@@ -1,5 +1,5 @@
 //! The budgets of what clients send. A request beyond its budget waits;
-//! a voice datagram beyond its own is dropped.
+//! a voice datagram or a share's still beyond its own is dropped.
 
 use std::collections::VecDeque;
 use std::time::Duration;
