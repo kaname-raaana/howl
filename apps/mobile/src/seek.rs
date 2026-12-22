@@ -222,7 +222,7 @@ pub fn line(
         .test_id("seek")
         .accessible(true)
         .role(AccessibilityRole::Adjustable)
-        .label(strings::PLAYBACK_POSITION)
+        .label(strings::WATCH_PLACE)
         .accessibility_value(move || {
             let seconds = seek.seconds();
             let text = match seconds {
