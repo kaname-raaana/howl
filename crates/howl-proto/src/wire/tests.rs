@@ -811,6 +811,19 @@ fn samples() -> Vec<(String, Sample, u16)> {
             playing: None,
         }),
     ]);
+    // Revision 7: a picture of a share.
+    let from_7 = out.len();
+    let jpeg = vec![0xFF, 0xD8, 0xFF, 0xDB];
+    out.extend([
+        Client(C::Still {
+            share: ShareId(7),
+            jpeg: jpeg.clone(),
+        }),
+        Server(S::Still {
+            share: ShareId(7),
+            jpeg,
+        }),
+    ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
@@ -821,7 +834,8 @@ fn samples() -> Vec<(String, Sample, u16)> {
             _ if i < from_4 => 1,
             _ if i < from_5 => 4,
             _ if i < from_6 => 5,
-            _ => 6,
+            _ if i < from_7 => 6,
+            _ => 7,
         };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }

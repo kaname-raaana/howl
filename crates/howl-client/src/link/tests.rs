@@ -539,6 +539,10 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
             by: None,
         },
         ServerMsg::Left(me),
+        ServerMsg::Still {
+            share: howl_proto::ShareId(1),
+            jpeg: vec![0; 8],
+        },
         ServerMsg::Joined(howl_proto::User {
             id: me,
             ..stranger(1)

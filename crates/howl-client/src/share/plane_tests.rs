@@ -1252,7 +1252,7 @@ async fn a_frame_that_fails_later_wakes_the_watcher_to_ask() {
         .unwrap();
     peer.send(0, &p, Packet::Fragment(key)).await;
     take(&mut p, t + 10 * MS).await;
-    let woken = timeout(Duration::from_secs(1), p.decode_failed.notified());
+    let woken = timeout(Duration::from_secs(1), p.wake.notified());
     woken.await.expect("the failure wakes the link's task");
     p.tick(t + 250 * MS);
     assert_eq!(peer.drain(0).await, [written(Packet::Keyframe)]);
@@ -2083,4 +2083,326 @@ async fn tops(starts: &Mutex<Vec<Layout>>) -> Vec<(Option<(u32, u32)>, usize)> {
     (starts.iter())
         .map(|l| (l.boxes[0], l.boxes.len()))
         .collect()
+}
+
+/// Encodes three layers and makes a still of any keyframe; counts what it
+/// started.
+#[derive(Clone, Default)]
+struct Filmed {
+    starts: Arc<Mutex<Vec<ShareSource>>>,
+    /// How often it captured the share's sound.
+    heard: Arc<Mutex<usize>>,
+    /// The data of each frame it made a still of.
+    stills: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Video for Filmed {
+    fn decodes(&self) -> Codecs {
+        Accepting.decodes()
+    }
+
+    fn layers(&self) -> usize {
+        3
+    }
+
+    fn share(
+        &self,
+        source: &ShareSource,
+        _: &Layout,
+        _: Codec,
+        _: crate::video::Captured,
+    ) -> Result<Box<dyn crate::video::Encoding>, ShareProblem> {
+        struct Runs;
+        impl crate::video::Encoding for Runs {
+            fn keyframe(&self, _: u8) {}
+        }
+        self.starts.lock().unwrap().push(source.clone());
+        Ok(Box::new(Runs))
+    }
+
+    fn hear(&self, _: &ShareSource, _: crate::video::Heard) -> Option<Box<dyn Send>> {
+        *self.heard.lock().unwrap() += 1;
+        Some(Box::new(()))
+    }
+
+    fn preview(&self, failed: Failed) -> Box<dyn Decoding> {
+        Previews::default().preview(failed)
+    }
+
+    fn still_of(&self, frame: &VideoFrame, largest: (u32, u32)) -> Option<crate::view::Still> {
+        assert!(frame.keyframe);
+        assert_eq!(largest, (480, 480));
+        self.stills.lock().unwrap().push(frame.data.clone());
+        Some(crate::view::Still {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16].into(),
+        })
+    }
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+async fn filmed() -> (Bound, Filmed) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    socket.writable().await.unwrap();
+    let video = Filmed::default();
+    let plane = Plane::new(SERVER, Arc::new(video.clone()));
+    (Bound { plane, socket }, video)
+}
+
+/// This user shares `source` in three layers.
+fn film(p: &mut Bound, source: Option<ShareSource>, paused: bool) {
+    p.command(ToPlane::Share {
+        share: source.map(|s| (MY_SHARE, s)),
+        shape: original(),
+        paused,
+        request: 0,
+    });
+}
+
+fn viewers(p: &mut Bound, ids: &[UserId]) {
+    p.command(ToPlane::Viewers(ids.to_vec()));
+}
+
+/// A keyframe of `layer`, whose data is the layer's number.
+fn key_of(p: &mut Bound, layer: u8, now: Instant) {
+    let size = [(2560, 1440), (1920, 1080), (1280, 720)][usize::from(layer)];
+    let frame = VideoFrame {
+        codec: Codec::H264,
+        keyframe: true,
+        data: vec![layer],
+    };
+    let frame = LayerFrame { layer, size, frame };
+    p.captured(Ok(Item::Frame(0, frame)), now);
+    p.tick(now);
+}
+
+/// The shares whose pictures the server got, once the one being made is
+/// done.
+async fn shown(p: &mut Bound, now: Instant) -> Vec<ShareId> {
+    let made = timeout(Duration::from_secs(5), p.wake.notified());
+    made.await.expect("a picture made");
+    p.tick(now);
+    stills(p)
+}
+
+fn stills(p: &mut Bound) -> Vec<ShareId> {
+    (p.msgs.drain(..))
+        .filter_map(|m| match m {
+            ClientMsg::Still { share, jpeg } => {
+                assert!(howl_proto::valid_still(&jpeg));
+                Some(share)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// While no one watches, the encoder runs for one keyframe of its smallest
+/// layer, at the start and every five minutes.
+#[tokio::test]
+async fn a_share_no_one_watches_runs_for_one_keyframe() {
+    let (mut p, video) = filmed().await;
+    film(&mut p, Some(WINDOW), false);
+    let t = Instant::now();
+    p.tick(t);
+    assert!(p.encoder.is_none(), "no one could see it");
+    assert_eq!(p.deadline(), None);
+    viewers(&mut p, &[OTHER]);
+    let t = Instant::now();
+    p.tick(t);
+    assert!(p.encoder.is_some());
+    key_of(&mut p, 0, t);
+    key_of(&mut p, 1, t);
+    assert!(p.encoder.is_some(), "the smallest is still to come");
+    key_of(&mut p, 2, t);
+    assert!(p.encoder.is_none());
+    assert_eq!(shown(&mut p, t).await, [MY_SHARE]);
+    assert_eq!(*video.stills.lock().unwrap(), [vec![2]]);
+
+    let next = p.deadline().expect("the next one");
+    assert_eq!(next, t + 5 * MINUTE);
+    p.tick(next - MS);
+    assert!(p.encoder.is_none());
+    p.tick(next);
+    assert!(p.encoder.is_some());
+    // The lower layers do not start.
+    key_of(&mut p, 0, next);
+    p.captured(Ok(Item::Layers(1)), next);
+    let settled = p.deadline().expect("it settles");
+    assert_eq!(settled, next + 500 * MS);
+    p.tick(settled);
+    assert!(p.encoder.is_none());
+    assert_eq!(shown(&mut p, settled).await, [MY_SHARE]);
+    assert_eq!(video.stills.lock().unwrap().last(), Some(&vec![0]));
+}
+
+/// A window that gives no frame, or a device that cannot start, ends the
+/// run and not the share.
+#[tokio::test]
+async fn a_run_for_a_picture_that_makes_none_ends_and_the_share_stays() {
+    for fails in [false, true] {
+        let (mut p, _) = filmed().await;
+        film(&mut p, Some(WINDOW), false);
+        viewers(&mut p, &[OTHER]);
+        let t = Instant::now();
+        p.tick(t);
+        assert!(p.encoder.is_some());
+        if fails {
+            p.captured(Err(ShareProblem::Failed), t);
+        } else {
+            assert_eq!(p.deadline(), Some(t + GLIMPSE));
+            p.tick(t + GLIMPSE);
+        }
+        assert!(p.encoder.is_none());
+        assert_eq!(p.events, []);
+        assert_eq!(p.deadline(), Some(t + 5 * MINUTE), "tries again later");
+        open(&mut p, 1, PEER, sharer());
+        assert!(p.encoder.is_some(), "a watcher starts it");
+    }
+}
+
+#[tokio::test]
+async fn a_camera_and_a_paused_share_never_start_for_a_picture() {
+    let camera = ShareSource::Camera(crate::view::Lens::Front);
+    for (source, paused) in [(camera, false), (WINDOW, true)] {
+        let (mut p, _) = filmed().await;
+        viewers(&mut p, &[OTHER]);
+        film(&mut p, Some(source), paused);
+        p.tick(Instant::now());
+        assert!(p.encoder.is_none());
+        assert_eq!(p.deadline(), None);
+    }
+}
+
+/// Someone who enters gets a new picture unless the newest is of the last
+/// minute.
+#[tokio::test(start_paused = true)]
+async fn a_member_who_enters_brings_a_new_picture_once_the_last_is_a_minute_old() {
+    let (mut p, _) = filmed().await;
+    film(&mut p, Some(WINDOW), false);
+    viewers(&mut p, &[OTHER]);
+    let t = Instant::now();
+    p.tick(t);
+    key_of(&mut p, 2, t);
+    shown(&mut p, t).await;
+    let after = |p: &mut Bound| {
+        p.tick(Instant::now());
+        p.encoder.is_some()
+    };
+    tokio::time::advance(MINUTE - MS - t.elapsed()).await;
+    viewers(&mut p, &[OTHER, PEER]);
+    assert!(!after(&mut p));
+    tokio::time::advance(MS).await;
+    viewers(&mut p, &[PEER]);
+    assert!(!after(&mut p), "one who leaves brings none");
+    viewers(&mut p, &[OTHER, PEER]);
+    assert!(after(&mut p));
+}
+
+/// While someone watches, a keyframe that the encoder makes anyway becomes
+/// a picture, once a minute at most, and the encoder is asked for none.
+#[tokio::test]
+async fn a_watched_share_shows_a_keyframe_at_most_once_a_minute() {
+    let t = Instant::now();
+    let (mut p, video) = filmed().await;
+    film(&mut p, Some(WINDOW), false);
+    let nowhere = vec!["127.0.0.1:9".parse().unwrap()];
+    open_at(&mut p, 1, PEER, sharer(), nowhere, t);
+    key_of(&mut p, 2, t);
+    assert!(video.stills.lock().unwrap().is_empty(), "no one sees it");
+    viewers(&mut p, &[PEER]);
+    key_of(&mut p, 2, t);
+    assert_eq!(shown(&mut p, t).await, [MY_SHARE]);
+    let lane = |p: &mut Bound, now| {
+        let lane = p.lanes.get_mut(&LaneId(1)).unwrap();
+        lane.heard = now;
+        lane.probe_until = Some(now + PROBE);
+    };
+    for (after, takes) in [(30 * S, false), (MINUTE, true), (90 * S, false)] {
+        let now = t + after;
+        lane(&mut p, now);
+        p.tick(now);
+        let wanted = |p: &Bound| {
+            let e = p.encoder.as_ref().unwrap();
+            e.layers.iter().any(|l| l.keys.wanted || l.keys.pending)
+        };
+        assert!(!wanted(&p), "asks for none");
+        key_of(&mut p, 0, now);
+        lane(&mut p, now + S);
+        p.tick(now + S);
+        if takes {
+            assert_eq!(shown(&mut p, now + S).await, [MY_SHARE]);
+        }
+    }
+    assert_eq!(*video.stills.lock().unwrap(), [vec![2], vec![0]]);
+}
+
+/// A watcher who comes while the encoder runs for a picture finds it
+/// running, and hears the share's sound, which a picture needs not.
+#[tokio::test]
+async fn a_watcher_keeps_the_encoder_that_runs_for_a_picture() {
+    let (mut p, video) = filmed().await;
+    film(&mut p, Some(WINDOW), false);
+    viewers(&mut p, &[PEER]);
+    let t = Instant::now();
+    p.tick(t);
+    p.command(ToPlane::Sound(false));
+    p.command(ToPlane::Sound(true));
+    open_at(&mut p, 1, PEER, sharer(), Vec::new(), t);
+    key_of(&mut p, 2, t);
+    assert!(p.encoder.is_some());
+    assert_eq!(shown(&mut p, t).await, [MY_SHARE], "its picture too");
+    // The worker takes its jobs in order, so the drop waits for them all.
+    let (starts, heard) = (video.starts.clone(), video.heard.clone());
+    drop((p, video));
+    for _ in 0..500 {
+        if Arc::strong_count(&heard) == 1 {
+            break;
+        }
+        tokio::time::sleep(10 * MS).await;
+    }
+    assert_eq!(*starts.lock().unwrap(), [WINDOW]);
+    assert_eq!(*heard.lock().unwrap(), 1);
+}
+
+/// A picture of what the share showed before never goes out, and the new
+/// source gets its own.
+#[tokio::test]
+async fn a_picture_made_as_the_share_ends_or_changes_is_dropped() {
+    for next in [None, Some(ShareSource::Window(8))] {
+        let (mut p, _) = filmed().await;
+        film(&mut p, Some(WINDOW), false);
+        viewers(&mut p, &[OTHER]);
+        let t = Instant::now();
+        p.tick(t);
+        key_of(&mut p, 2, t);
+        film(&mut p, next.clone(), false);
+        assert_eq!(shown(&mut p, t).await, [], "{next:?}");
+        p.tick(Instant::now());
+        assert_eq!(p.encoder.is_some(), next.is_some());
+    }
+}
+
+/// A preview keeps the encoder running for this user alone, so a picture
+/// may ask it for a keyframe.
+#[tokio::test]
+async fn a_previewed_share_no_one_watches_asks_for_a_keyframe() {
+    let (mut p, _) = filmed().await;
+    p.command(ToPlane::Preview(true));
+    film(&mut p, Some(WINDOW), false);
+    let t = Instant::now();
+    for layer in 0..3 {
+        key_of(&mut p, layer, t);
+    }
+    viewers(&mut p, &[OTHER]);
+    let t = t + S;
+    p.tick(t);
+    assert!(top_layer(&p).unwrap().keys.pending);
+    key_of(&mut p, 0, t);
+    // No smaller layer's keyframe follows it.
+    p.tick(t + 500 * MS);
+    assert_eq!(shown(&mut p, t + 500 * MS).await, [MY_SHARE]);
+    assert!(p.encoder.is_some(), "the preview goes on");
 }

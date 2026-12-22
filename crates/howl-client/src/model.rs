@@ -1231,6 +1231,7 @@ impl Model {
             | ServerMsg::ShareChanged { .. }
             | ServerMsg::ShareEnded { .. }
             | ServerMsg::Shares(_)
+            | ServerMsg::Still { .. }
             | ServerMsg::ShareRefused(_)) => {
                 noticed = (self.shares).on_msg(key, msg, room, started, &mut s.shares, id, now);
             }

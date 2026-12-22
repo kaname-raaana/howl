@@ -22,8 +22,8 @@ extern crate self as howl_proto;
 pub use blob::{
     AVATAR_SIDE, BLOB_LINKS, BLOBS_IN_FLIGHT, BlobRefusal, BlobReply, BlobReq, ChatFile, GET_BURST,
     GET_BYTES, GET_WINDOW, Hash, Hashing, MAX_FILE, MAX_FILE_NAME, MAX_PICTURE, MAX_SIDE,
-    MAX_SMALL, PART, PART_TIME, PUT_BURST, PUT_REFILL, Picture, Purpose, SMALL_BLOBS_IN_FLIGHT,
-    THUMB_SIDE, jpeg_dimensions,
+    MAX_SMALL, MAX_STILL, PART, PART_TIME, PUT_BURST, PUT_REFILL, Picture, Purpose,
+    SMALL_BLOBS_IN_FLIGHT, STILL_SIDE, THUMB_SIDE, jpeg_dimensions, valid_still,
 };
 pub use ext::{ExtAct, ExtEvent};
 pub use identity_file::{OpenError, replace_keypair};
@@ -48,11 +48,12 @@ pub use msg::{
     MAX_WATCHERS, MOVE_BURST, MOVE_REFILL, MemberInfo, Mention, Open, PAGE, PAGE_BURST,
     PAGE_WINDOW, PING_INTERVAL, PLAYING_BURST, PLAYING_REFILL, PLAYING_REV, PRESENCE_LINES,
     PRESENCE_REV, Posted, Presence, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_REFILL,
-    SHARE_GRACE, STATUS_BURST, STATUS_REFILL, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd,
-    ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, UNREAD_MENTIONS, UNREAD_PARTS, User,
-    UserId, VoiceState, WATCH_BURST, WATCH_REFILL, WELCOME_PARTS, Wants, bound_commands,
-    check_commands, command_char, invoked, now_ms, relay_bitrates, share_fits, valid_chat,
-    valid_chat_within, valid_line, valid_mentions, valid_name, valid_say, valid_say_at,
+    SHARE_GRACE, STATUS_BURST, STATUS_REFILL, STILL_BURST, STILL_REFILL, STILL_REV, SayId, Scopes,
+    ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token,
+    UNREAD_MENTIONS, UNREAD_PARTS, User, UserId, VoiceState, WATCH_BURST, WATCH_REFILL,
+    WELCOME_PARTS, Wants, bound_commands, check_commands, command_char, invoked, now_ms,
+    relay_bitrates, share_fits, valid_chat, valid_chat_within, valid_line, valid_mentions,
+    valid_name, valid_say, valid_say_at,
 };
 pub use rev::{Hello, MIN_PEER_REV, OutOfWindow, RELEASES, Release, VERSION, Version, WIRE_REV};
 pub use voice::{

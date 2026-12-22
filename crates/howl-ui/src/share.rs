@@ -65,6 +65,16 @@ pub fn shares(name: &str, m: &Member) -> String {
     }
 }
 
+/// What a screen reader hears of the tile of `m`'s share: what they,
+/// named `name`, share, and the game they play.
+pub fn tile_label(name: &str, m: &Member) -> String {
+    let shares = shares(name, m);
+    match &m.playing {
+        Some(game) => strings::spoken(&[&shares, &strings::playing(scene::game_name(game))]),
+        None => shares,
+    }
+}
+
 /// The name of `name`'s share of this kind, as a title.
 fn title_of(name: &str, kind: ShareKind) -> String {
     match kind {
@@ -774,6 +784,17 @@ mod tests {
     ) -> Option<&'static str> {
         let can = starts.map(|screen| CanShare { screen, ..can });
         super::share_line(servers, call, can, picker).map(Word::get)
+    }
+
+    #[test]
+    fn a_tile_says_the_share_and_the_game() {
+        let mut m = fixture::member(2, 1);
+        m.sharing = Some(fixture::sharing(2, 1));
+        let shares = shares("老许", &m);
+        assert_eq!(tile_label("老许", &m), shares);
+        m.playing = howl_client::Game::new(570, "Dota 2", None);
+        let both = strings::spoken(&[&shares, &strings::playing("Dota 2")]);
+        assert_eq!(tile_label("老许", &m), both);
     }
 
     #[test]

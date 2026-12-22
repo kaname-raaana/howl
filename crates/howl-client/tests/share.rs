@@ -97,6 +97,19 @@ impl FakeVideo {
     fn log<T>(&self, read: impl FnOnce(&Log) -> T) -> T {
         read(&self.log.lock().unwrap())
     }
+
+    /// Waits until the encoder of a share that no one watches has run for
+    /// its picture, and forgets that run: the log tells of those for a
+    /// watcher.
+    fn forget_picture(&self) {
+        until("the run for a picture", || self.log(|l| l.stopped == 1));
+        let mut log = self.log.lock().unwrap();
+        log.started.clear();
+        log.layouts.clear();
+        log.paused.clear();
+        log.bitrates.clear();
+        log.stopped = 0;
+    }
 }
 
 fn made(n: u32, keyframe: bool, late: bool) -> Vec<u8> {
@@ -336,14 +349,26 @@ fn two(ann_video: &FakeVideo, bob_video: &FakeVideo) -> Two {
 }
 
 impl Two {
-    /// Ann shares, and Bob watches once he sees it.
-    fn share_and_watch(&mut self) {
+    /// Ann shares, and Bob sees it.
+    fn share(&mut self) {
         let (key, ann_id) = (self.key, self.ann_id);
         self.ann.share(key, WINDOW);
         self.bob.until("Ann shares", |u| {
             u.member(key, ann_id).is_some_and(|m| m.sharing.is_some())
         });
-        self.bob.watch(key, ann_id);
+    }
+
+    /// Ann shares, and Bob watches once he sees it.
+    fn share_and_watch(&mut self) {
+        self.share();
+        self.bob.watch(self.key, self.ann_id);
+    }
+
+    /// As `share_and_watch`, once `ann_video` has run for the picture.
+    fn share_and_watch_after_picture(&mut self, ann_video: &FakeVideo) {
+        self.share();
+        ann_video.forget_picture();
+        self.bob.watch(self.key, self.ann_id);
     }
 }
 
@@ -371,10 +396,7 @@ fn a_watcher_gets_whole_frames_straight_from_the_sharer_in_a_codec_both_have() {
     bob.until("Ann shares", |u| {
         u.member(key, ann_id).is_some_and(|m| m.sharing.is_some())
     });
-    assert!(
-        ann_video.log(|l| l.started.is_empty()),
-        "no watcher, no encoder"
-    );
+    ann_video.forget_picture();
 
     bob.watch(key, ann_id);
     bob.until("Bob watches", |u| {
@@ -476,7 +498,7 @@ fn the_sharer_sees_its_watchers_and_a_new_quality_restarts_the_encoder() {
     let bob_video = FakeVideo::new(&[], &[Codec::H264]);
     let mut t = two(&ann_video, &bob_video);
     let (key, bob_id) = (t.key, t.bob.me());
-    t.share_and_watch();
+    t.share_and_watch_after_picture(&ann_video);
     t.ann.until("Bob listed as a watcher", |u| {
         u.room(key).unwrap().watchers == [bob_id]
     });
@@ -596,7 +618,7 @@ fn frames_an_encoder_makes_after_it_is_dropped_reach_no_one() {
     });
     let bob_video = FakeVideo::new(&[], &[Codec::H264]);
     let mut t = two(&ann_video, &bob_video);
-    t.share_and_watch();
+    t.share_and_watch_after_picture(&ann_video);
     until("frames", || bob_video.log(|l| l.decoded.len() >= 10));
     t.ann.share(t.key, ShareSource::Window(8));
     until("a second encoder", || {
@@ -846,7 +868,7 @@ fn a_capture_that_fails_ends_the_share_and_says_why() {
 fn a_watcher_with_no_decoder_is_told_it_cannot_watch() {
     let ann_video = FakeVideo::new(&[Codec::H264], &[Codec::H264]);
     let mut t = two(&ann_video, &FakeVideo::new(&[], &[]));
-    t.share_and_watch();
+    t.share_and_watch_after_picture(&ann_video);
     let key = t.key;
     t.bob.until("the refusal", |u| {
         u.room(key).unwrap().share_problem == Some(ShareProblem::Unsupported)
@@ -912,7 +934,7 @@ fn the_capture_runs_on_for_2_s_after_the_last_watcher_leaves() {
     let ann_video = FakeVideo::new(&[Codec::H264], &[Codec::H264]);
     let bob_video = FakeVideo::new(&[], &[Codec::H264]);
     let mut t = two(&ann_video, &bob_video);
-    t.share_and_watch();
+    t.share_and_watch_after_picture(&ann_video);
     until("frames", || bob_video.log(|l| !l.decoded.is_empty()));
     let share = t.bob.share_of(t.key, t.ann_id);
     let watch = |share| Action::Watch {
@@ -948,7 +970,7 @@ fn a_chosen_frame_rate_is_the_rate_the_watcher_gets() {
     let bob_video = FakeVideo::new(&[], &[Codec::H264]);
     let mut t = two(&ann_video, &bob_video);
     t.ann.act(Action::ShareFps(ShareFps::F30));
-    t.share_and_watch();
+    t.share_and_watch_after_picture(&ann_video);
     until("frames", || bob_video.log(|l| l.decoded.len() >= 10));
     assert_eq!(ann_video.log(|l| l.layouts[0].fps), 30);
     let at_30 = decode_rate(&bob_video);
@@ -979,7 +1001,7 @@ fn a_chosen_bitrate_is_the_most_each_layer_is_given() {
     let bob_video = FakeVideo::new(&[], &[Codec::H264]);
     let mut t = two(&ann_video, &bob_video);
     t.ann.act(Action::ShareBitrate(ShareBitrate::M2));
-    t.share_and_watch();
+    t.share_and_watch_after_picture(&ann_video);
     until("a second of frames", || {
         bob_video.log(|l| l.decoded.len() >= 60)
     });
@@ -1033,7 +1055,7 @@ fn two_watchers_on_different_layers_each_get_their_own() {
     let (key, ann_id) = (t.two.key, t.two.ann_id);
     t.two.ann.act(Action::ShareQuality(ShareQuality::Original));
     t.two.ann.act(Action::ShareBitrate(ShareBitrate::M8));
-    t.two.share_and_watch();
+    t.two.share_and_watch_after_picture(&ann_video);
     t.cat.until("Ann shares", |u| {
         u.member(key, ann_id).is_some_and(|m| m.sharing.is_some())
     });

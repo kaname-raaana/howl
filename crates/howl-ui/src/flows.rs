@@ -63,6 +63,9 @@ define_flows! {
     /// its tile on the room page), and 停止观看 goes back to the call. On
     /// the phone 全屏 turns the page the way the picture lies.
     WATCH = "watch",
+    /// The tile of a share this user does not watch shows its newest
+    /// picture and the game its sharer plays.
+    SHARE_PICTURE = "share_picture",
     /// 移除服务器, confirmed, forgets a saved server on this device; the next
     /// saved server shows, or with none the card that adds one.
     REMOVE_SERVER = "remove_server",

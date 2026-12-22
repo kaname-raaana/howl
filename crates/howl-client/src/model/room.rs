@@ -2,8 +2,8 @@
 //! the server's channels and settings, and the notices of their changes.
 
 use howl_proto::{
-    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, ServerInfo,
-    ServerMsg, User, VoiceState,
+    COMMANDS_REV, ChannelInfo, EXTENSIONS_REV, MAX_CHANNELS, PLAYING_REV, PRESENCE_REV, STILL_REV,
+    ServerInfo, ServerMsg, User, VoiceState,
 };
 use tokio::time::Instant;
 
@@ -109,6 +109,11 @@ impl RoomState {
         self.rev >= PLAYING_REV
     }
 
+    /// The server takes pictures of a share and passes them on.
+    pub(super) fn stills(&self) -> bool {
+        self.rev >= STILL_REV
+    }
+
     /// Drops the notice once it expired; whether it did.
     pub(super) fn expire(&mut self, now: Instant) -> bool {
         let expired = self.notice.as_ref().is_some_and(|(_, until)| *until <= now);
@@ -140,6 +145,7 @@ impl RoomState {
             return false;
         }
         self.me_mut().user.channel = channel;
+        self.shares.left_channel();
         self.notice = None;
         true
     }
@@ -308,6 +314,15 @@ impl RoomState {
 
     pub(super) fn here(&self) -> ChannelId {
         self.me().user.channel
+    }
+
+    /// The other people in this user's channel, in its voice or not.
+    pub(super) fn others_here(&self) -> Vec<UserId> {
+        let here = self.here();
+        (self.members.iter().map(|m| &m.user))
+            .filter(|u| u.channel == here && u.id != self.me && !u.bot)
+            .map(|u| u.id)
+            .collect()
     }
 
     /// What the server's rules let this user ask for now, as it would
