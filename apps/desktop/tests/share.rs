@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "share/fullscreen.rs"]
+mod fullscreen;
 #[path = "share/layers.rs"]
 mod layers;
 #[path = "share/no_encoder.rs"]

@@ -6,7 +6,8 @@
 //! |            | chat panel, and in them the call bar, |                     |
 //! |            | 加入, the composer, the toast         |                     |
 //! | `Controls` | the dock                              | the window          |
-//! | `Cover`    | the picture viewer                    | the window          |
+//! | `Cover`    | the watched picture in 全屏, and over | the window          |
+//! |            | it the picture viewer                 |                     |
 //! | overlays   | popovers, menus, tooltips, the chip   | NSH's overlays, over|
 //! |            | of a dragged person                   | the window's views  |
 //! | windows    | settings, dialogs, the own share, the | windows of their own|

@@ -9,6 +9,7 @@ mod controls;
 mod dock;
 mod drag;
 mod extensions;
+mod fullscreen;
 mod idle;
 mod inbox;
 mod invites;

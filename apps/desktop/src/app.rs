@@ -17,10 +17,11 @@ use nsh_core::element::Root;
 use nsh_core::element::desktop::{OpenChange, on_app_quit, on_reopen, set_quit_mode, window};
 use nsh_core::prelude::*;
 
+use crate::fullscreen::under;
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, base, card_fill, fluent, mica};
 use crate::state::State;
-use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
+use crate::{chat, column, dock, drag, fullscreen, kept, rail, stage, tray, volume, welcome};
 
 /// Where the client keeps its files, the name to set, a server to add at
 /// start, and optional media: `None` runs silent `()` so tests never open real
@@ -240,6 +241,7 @@ fn main(state: State) -> View {
     effect(move || state.watch_when_asked());
     crate::call::mute_key(state);
     crate::share::media(state);
+    fullscreen::follow(state);
     view()
         .flex_1()
         .flex_row()
@@ -288,14 +290,18 @@ fn servers(state: State) -> View {
         .flex_row()
         .relative()
         .child(on(
-            rail::rail(state, SYSTEM_TITLE_BAR.get().is_some()),
+            under(state, rail::rail(state, SYSTEM_TITLE_BAR.get().is_some())),
             Layer::Base,
         ))
-        .child(on(card(state), Layer::Base))
-        .child(on(dock::dock(state), Layer::Controls))
+        .child(on(under(state, card(state)), Layer::Base))
+        .child(on(under(state, dock::dock(state)), Layer::Controls))
         .child(volume::popover(state))
         .child(crate::bot_card::popover(state, state.bot, || {}))
         .child(drag::chip(state.mover))
+        .child(when(
+            move || state.main_full(),
+            move || on(fullscreen::page(state), Layer::Cover),
+        ))
         .child(when(
             move || picture.mounted(),
             move || on(crate::viewer::viewer(state, picture), Layer::Cover),
@@ -316,7 +322,8 @@ fn card(state: State) -> View {
         .map(move |v| howl_ui::motion::change(v, move || state.live.server().map(|s| s.key)))
         .child(column::column(state))
         .child(stage::stage(state))
-        .child(chat::panel(state));
+        // 全屏 has it beside the picture.
+        .child(when(move || !state.main_full(), move || chat::panel(state)));
     if fluent() {
         return card
             .rounded_tl(px(theme::RADIUS_FLUENT))

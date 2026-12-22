@@ -20,7 +20,10 @@ use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::{scene, strings};
 use nsh_core::Checked;
 use nsh_core::desktop::{WindowAttributes, WindowLevel};
-use nsh_core::element::desktop::{MenuItem, OpenChange, popup_menu, window};
+use nsh_core::element::desktop::{
+    MenuItem, OpenChange, WindowRef, current_window, popup_menu, window,
+};
+use nsh_core::keymap::When;
 use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
@@ -97,7 +100,7 @@ fn shape() -> View {
 /// left and its keys at its top right; while it plays in a window of its
 /// own, the title, 已在新窗口中打开 and 收回.
 fn watched(state: State) -> impl IntoElement {
-    let watch = move || state.live.watch();
+    // Under 全屏 the tile keeps its shape, for the picture's way back.
     let tile = big_tile().child(when(move || !state.popped.get(), shape));
     motion::enter(tile.origin_top(), -theme::SPACE_4, 0.95).child(
         when(
@@ -105,50 +108,95 @@ fn watched(state: State) -> impl IntoElement {
             move || popped(state).into_element(),
         )
         .otherwise(move || {
+            when(move || !state.main_full(), move || on_stage(state)).into_element()
+        }),
+    )
+}
+
+/// The picture in its tile on the stage, with its keys.
+fn on_stage(state: State) -> View {
+    let watch = move || state.live.watch();
+    view()
+        .absolute()
+        .inset_0()
+        .child(picture(state, watch).flex_1())
+        .child(
             view()
                 .absolute()
-                .inset_0()
-                .child(picture(state, watch).flex_1())
-                .child(
-                    view()
-                        .absolute()
-                        .left(px(theme::SPACE_6))
-                        .bottom(px(theme::SPACE_6))
-                        .right(px(theme::SPACE_6))
-                        .items_start()
-                        .child(chip(title(state, theme::FONT_BODY_STRONG))),
-                )
-                .child(
-                    view()
-                        .absolute()
-                        .top(px(theme::SPACE_6))
-                        .right(px(theme::SPACE_6))
-                        .flex_row()
-                        .gap(px(theme::SPACE_3))
-                        .child(share_volume(state, |name, press| {
-                            stage_key(name, strings::SHARE_VOLUME, "share-volume", press)
-                        }))
-                        .child(stage_key(
-                            || "ellipsis",
-                            strings::MORE,
-                            "more",
-                            move || picture_menu(state, true),
-                        ))
-                        .child(stage_key(
-                            || "pop-out",
-                            strings::POP_OUT,
-                            "pop-out",
-                            move || state.popped.set(true),
-                        ))
-                        .child(stage_key(
-                            || "x",
-                            strings::STOP_WATCHING,
-                            "stop-watching",
-                            move || state.stop_watching(),
-                        )),
-                )
-                .into_element()
-        }),
+                .left(px(theme::SPACE_6))
+                .bottom(px(theme::SPACE_6))
+                .right(px(theme::SPACE_6))
+                .items_start()
+                .child(chip(title(state, theme::FONT_BODY_STRONG))),
+        )
+        .child(
+            view()
+                .absolute()
+                .top(px(theme::SPACE_6))
+                .right(px(theme::SPACE_6))
+                .flex_row()
+                .gap(px(theme::SPACE_3))
+                .child(share_volume(state, |name, press| {
+                    stage_key(name, || strings::SHARE_VOLUME, "share-volume", press)
+                }))
+                .child(stage_key(
+                    || "ellipsis",
+                    || strings::MORE,
+                    "more",
+                    move || picture_menu(state, true),
+                ))
+                .child(stage_key(
+                    || "pop-out",
+                    || strings::POP_OUT,
+                    "pop-out",
+                    move || state.popped.set(true),
+                ))
+                .child(full_key(state))
+                .child(stage_key(
+                    || "x",
+                    || strings::STOP_WATCHING,
+                    "stop-watching",
+                    move || state.stop_watching(),
+                )),
+        )
+}
+
+/// The picture over the whole main window, in 全屏.
+pub fn full(state: State) -> View {
+    view()
+        .relative()
+        .text_color(move || colors().media_text)
+        .child(picture(state, move || state.live.watch()).flex_1())
+        .child(
+            view()
+                .absolute()
+                .top(px(theme::SPACE_6))
+                .right(px(theme::SPACE_6))
+                .child(full_key(state)),
+        )
+}
+
+/// 全屏 over the picture, or 退出全屏 in it, for the window it is in.
+fn full_key(state: State) -> View {
+    let window = current_window();
+    let label = move || {
+        if state.full() {
+            strings::EXIT_FULLSCREEN
+        } else {
+            strings::FULLSCREEN
+        }
+    };
+    stage_key(
+        move || {
+            if state.full() {
+                "fullscreen-exit"
+            } else {
+                "fullscreen"
+            }
+        },
+        label,
+        "fullscreen-key",
+        move || state.toggle_full(&window),
     )
 }
 
@@ -228,14 +276,33 @@ fn small_tile(state: State, m: ReadSignal<Member>) -> impl IntoElement {
         }))
 }
 
+/// 全屏's keys for the window the picture is in: F, and Escape to leave.
+/// A field with the focus keeps them, and an open popover or list takes
+/// Escape first.
+fn full_keys(state: State, window: WindowRef) {
+    let keys = || KeyOptions {
+        when: When::NotEditing,
+        ..KeyOptions::default()
+    };
+    on_key_with("f", keys(), move |_| state.toggle_full(&window));
+    effect(move || {
+        if state.full() {
+            on_key_with("escape", keys(), move |_| state.leave_full());
+        }
+    });
+}
+
 /// The watch's picture, and over it the line that says why there is
-/// none and, while on, 统计信息.
+/// none and, while on, 统计信息. A double click takes it into 全屏 and
+/// back.
 fn picture(state: State, watch: impl Fn() -> Option<Watch> + Copy + 'static) -> View {
     let line = move || watch().and_then(|w| w.state.line());
     let overlay = move || {
         let server = (state.live.servers).with(|all| share::watch_away(all, None).map(|(k, _)| k));
         server.map(|k| state.live.watch_overlay(k))
     };
+    let window = current_window();
+    full_keys(state, window.clone());
     view()
         .relative()
         .overflow_hidden()
@@ -246,6 +313,16 @@ fn picture(state: State, watch: impl Fn() -> Option<Watch> + Copy + 'static) -> 
                 .role(AccessibilityRole::Image)
                 .label(move || watch().map(|w| w.label()).unwrap_or_default())
                 .test_id("share-view")
+                // The pointer's alone: 全屏 has its key for the rest.
+                .focusable(false)
+                .on_press(move |e: &PressEvent| {
+                    // The chat's field gives up the keys, as it does to a
+                    // press anywhere else.
+                    dismiss_keyboard();
+                    if e.clicks == 2 {
+                        state.toggle_full(&window);
+                    }
+                })
                 .child(screen(state.live, Shows::Watch)),
         )
         .child(dynamic(move || {
@@ -328,13 +405,13 @@ fn preview_tile(state: State) -> impl IntoElement {
                 .gap(px(theme::SPACE_3))
                 .child(stage_key(
                     || "ellipsis",
-                    strings::MORE,
+                    || strings::MORE,
                     "preview-more",
                     move || picture_menu(state, false),
                 ))
                 .child(stage_key(
                     || "x",
-                    strings::CLOSE,
+                    || strings::CLOSE,
                     "preview-close",
                     move || state.preview_big.set(false),
                 )),
@@ -496,7 +573,7 @@ fn title(state: State, font: theme::Font) -> impl IntoElement {
 /// A key over the picture, on a dark fill in every theme.
 fn stage_key(
     name: impl Fn() -> &'static str + 'static,
-    label: Word,
+    label: impl Fn() -> Word + Copy + 'static,
     id: &'static str,
     press: impl Fn() + 'static,
 ) -> View {
@@ -510,8 +587,8 @@ fn stage_key(
         .bg(move || colors().fill_on_picture)
         .key_feedback()
         .role(AccessibilityRole::Button)
-        .label(label)
-        .tooltip(tip(label))
+        .label(move || label().get())
+        .tooltip(tip(move || label().get()))
         .test_id(id)
         .on_press(press)
         .child(motion::symbol(name, |glyph| {
@@ -602,7 +679,8 @@ pub fn own_window(state: State) -> impl IntoElement {
         })
         .attributes(move || {
             let mut attributes = WindowAttributes::default();
-            attributes.level = Some(if state.on_top.get() {
+            // The system's full screen is over the rest by itself.
+            attributes.level = Some(if state.on_top.get() && !state.full() {
                 WindowLevel::Floating
             } else {
                 WindowLevel::Normal
@@ -693,6 +771,7 @@ fn window_keys(state: State) -> impl IntoElement {
             })
             .on_press(move || state.on_top.update(|on| *on = !*on)),
         )
+        .child(full_key(state))
         .child(
             key(Box::new(|| "pop-in"), strings::POP_IN, "pop-in-window")
                 .on_press(move || state.popped.set(false)),
