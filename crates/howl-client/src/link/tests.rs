@@ -196,6 +196,7 @@ fn me_user() -> howl_proto::User {
     howl_proto::User {
         availability: Default::default(),
         note: None,
+        playing: None,
         id: UserId(*me().public()),
         name: "Ann".into(),
         color: howl_proto::Color::default(),
@@ -497,6 +498,7 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
     let stranger = |channel| howl_proto::User {
         availability: Default::default(),
         note: None,
+        playing: None,
         id: UserId([1; 32]),
         name: "Bob".into(),
         color: howl_proto::Color::default(),
@@ -703,6 +705,15 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         },
         lane(me, 1),
         lane(UserId([1; 32]), 9),
+        // A game whose name does not show.
+        ServerMsg::Playing {
+            id: me,
+            playing: Some(nameless()),
+        },
+        ServerMsg::Joined(howl_proto::User {
+            playing: Some(nameless()),
+            ..stranger(1)
+        }),
     ];
     for msg in bad {
         let (_handle, mut events, _link, _voice) = log_in_with(std::slice::from_ref(&msg)).await;
@@ -779,6 +790,14 @@ async fn a_message_that_breaks_the_protocol_ends_the_link() {
         next(&mut events).await,
         Some(LinkEvent::Lost(Failure::Protocol))
     ));
+}
+
+fn nameless() -> Game {
+    Game {
+        app: 570,
+        name: String::new(),
+        name_zh: None,
+    }
 }
 
 /// A Welcome too large for one message comes in parts; the link passes

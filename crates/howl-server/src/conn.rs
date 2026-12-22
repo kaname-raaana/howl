@@ -1041,6 +1041,7 @@ mod tests {
         let user = |n: u8, channel: u32| howl_proto::User {
             availability: Default::default(),
             note: None,
+            playing: None,
             id: UserId([n; 32]),
             name: format!("u{n}"),
             voice: howl_proto::VoiceId(n.into()),

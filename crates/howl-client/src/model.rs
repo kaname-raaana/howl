@@ -1167,6 +1167,7 @@ impl Model {
             | ServerMsg::Removed(_)
             | ServerMsg::Avatar { .. }
             | ServerMsg::Availability { .. }
+            | ServerMsg::Playing { .. }
             | ServerMsg::Denied(_)) => {
                 let own_admin = match msg {
                     ServerMsg::Admin { id: who, admin } if who == me => Some(admin),

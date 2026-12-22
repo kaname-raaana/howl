@@ -619,6 +619,7 @@ impl Hub {
             bot: false,
             availability: Availability::Online,
             note: None,
+            playing: None,
         };
         users.push(me.clone());
         let info = self.book.info.clone();
@@ -2020,6 +2021,7 @@ impl Hub {
             bot: true,
             availability: Availability::Online,
             note: None,
+            playing: None,
         };
         let present = scopes.contains(Scopes::PRESENCE);
         if present {
@@ -2285,6 +2287,7 @@ impl Hub {
             bot: matches!(session.out, Out::Extension(_)),
             availability: session.availability,
             note: session.note.clone(),
+            playing: None,
         }
     }
 }

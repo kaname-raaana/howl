@@ -47,6 +47,7 @@ fn user(n: u8, channel: u32) -> User {
     User {
         availability: Default::default(),
         note: None,
+        playing: None,
         id: UserId([n; 32]),
         name: format!("user {n}"),
         color: Color::new(n % Color::COUNT).unwrap(),
