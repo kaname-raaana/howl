@@ -1,6 +1,8 @@
 //! What the codec tests share.
+// Each test program uses some of it.
+#![allow(dead_code)]
 
-use howl_video::{Codec, Frame};
+use howl_video::{Codec, Frame, Still};
 
 /// A stream's temporal units, each from its temporal delimiter OBU.
 pub fn av1_units(stream: &[u8]) -> Vec<Frame> {
@@ -26,4 +28,15 @@ pub fn av1_units(stream: &[u8]) -> Vec<Frame> {
             data,
         })
         .collect()
+}
+
+/// Whether the pixel of `still` at `x`, `y` is `want`, blue, green, red,
+/// as near as a codec keeps it.
+pub fn assert_pixel(still: &Still, (x, y): (u32, u32), want: [u8; 3]) {
+    let at = (y * still.width + x) as usize * 4;
+    let got = &still.bgra[at..at + 3];
+    assert!(
+        got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 8),
+        "{got:?} at {x},{y}, not {want:?}"
+    );
 }

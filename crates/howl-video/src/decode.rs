@@ -23,7 +23,7 @@ use objc2_video_toolbox::{
     kVTDecompressionPropertyKey_RealTime,
 };
 
-use crate::buffer::{NV12, Picture, dict, key, num, yes};
+use crate::buffer::{BGRA, NV12, Picture, dict, key, num, yes};
 use crate::obu::{self, SequenceHeader};
 use crate::{Codec, Error, Frame, Shows, annexb};
 
@@ -57,6 +57,7 @@ pub struct Decoder {
     // frame to the next keyframe.
     session: Option<Session>,
     sink: Arc<Sink>,
+    pixels: u32,
 }
 
 struct Sink {
@@ -81,7 +82,18 @@ impl Decoder {
     /// to show on the screen of `Shows`. A frame that fails gives its
     /// error instead, before `decode` returns or later on that thread.
     pub fn new(_: Shows, out: impl Fn(Result<Picture, Error>) + Send + Sync + 'static) -> Self {
+        Self::giving(NV12, out)
+    }
+
+    /// A decoder whose pictures are to be read: BGRA, which VideoToolbox
+    /// makes with the matrix and range the stream names.
+    pub(crate) fn for_still(out: impl Fn(Result<Picture, Error>) + Send + Sync + 'static) -> Self {
+        Self::giving(BGRA, out)
+    }
+
+    fn giving(pixels: u32, out: impl Fn(Result<Picture, Error>) + Send + Sync + 'static) -> Self {
         Self {
+            pixels,
             session: None,
             sink: Arc::new(Sink {
                 out: Box::new(out),
@@ -126,7 +138,7 @@ impl Decoder {
             && (self.session.as_ref()).is_none_or(|s| s.codec != frame.codec || s.params != params)
         {
             self.end();
-            self.session = Some(Session::new(frame.codec, &params, &self.sink)?);
+            self.session = Some(Session::new(frame.codec, &params, self.pixels, &self.sink)?);
         }
         let Some(s) = self.session.as_ref().filter(|s| s.codec == frame.codec) else {
             return Err(Error::BadFrame);
@@ -161,7 +173,7 @@ impl Decoder {
 }
 
 impl Session {
-    fn new(codec: Codec, params: &[&[u8]], sink: &Arc<Sink>) -> Result<Self, Error> {
+    fn new(codec: Codec, params: &[&[u8]], pixels: u32, sink: &Arc<Sink>) -> Result<Self, Error> {
         let format = format_of(codec, params).ok_or(Error::BadFrame)?;
         let record = VTDecompressionOutputCallbackRecord {
             decompressionOutputCallback: Some(on_decoded),
@@ -170,7 +182,7 @@ impl Session {
         let attributes = dict(&[
             (
                 key!(kCVPixelBufferPixelFormatTypeKey),
-                num(NV12 as i32).as_ref(),
+                num(pixels as i32).as_ref(),
             ),
             (
                 key!(kCVPixelBufferIOSurfacePropertiesKey),

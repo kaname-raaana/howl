@@ -58,7 +58,8 @@ use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::core::{GUID, HRESULT, Interface, PCSTR, w};
 
 use crate::wgc_rules::{self, Adapter};
-use crate::{Codec, Error, Frame, Shows, sps};
+use crate::yuv::{self, Colors, Matrix, Planes};
+use crate::{Codec, Error, Frame, Shows, Still, sps};
 
 /// Media Foundation's functions, found at run time: Windows N has no
 /// mfplat.dll until its Media Feature Pack is in, and a program that
@@ -502,6 +503,11 @@ impl Decoder {
         }
     }
 
+    /// A decoder whose pictures are to be read.
+    pub(crate) fn for_still(out: impl Fn(Result<Picture, Error>) + Send + Sync + 'static) -> Self {
+        Self::new(Shows::Watch, out)
+    }
+
     /// Decodes `frame`. After an error the decoder takes only a keyframe,
     /// as a frame that refers to a lost one would show garbage.
     pub fn decode(&mut self, frame: &Frame) {
@@ -773,6 +779,31 @@ impl Picture {
 
     pub fn height(&self) -> usize {
         self.height as usize
+    }
+
+    /// A copy of the picture in memory, in the colors the screen shows it
+    /// in.
+    pub(crate) fn read(&self) -> Option<Still> {
+        let (matrix, full) = match self.color {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601 => (Matrix::Bt601, false),
+            DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601 => (Matrix::Bt601, true),
+            DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 => (Matrix::Bt709, true),
+            _ => (Matrix::Bt709, false),
+        };
+        // NV12 is copied in whole 2x2 blocks.
+        let even = (
+            self.width.next_multiple_of(2),
+            self.height.next_multiple_of(2),
+        );
+        let (lines, shown) = (even.1 as usize, (0..self.width(), 0..self.height()));
+        self.gpu
+            .read_staging(&self.texture, self.index, Some(even), |base, stride| {
+                // SAFETY: a mapped NV12 texture holds its luma, `lines` rows
+                // of `stride` bytes, then half as many rows of chroma.
+                let bytes = unsafe { std::slice::from_raw_parts(base, stride * lines / 2 * 3) };
+                let planes = Planes::nv12(stride, lines);
+                yuv::to_still(bytes, &planes, shown, Colors { matrix, full })
+            })?
     }
 }
 

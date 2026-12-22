@@ -19,8 +19,7 @@ pub fn still(_: &Source) -> Option<Still> {
     None
 }
 
-/// The picture of a keyframe, at its own size. It blocks for as long as
-/// a decoder takes to start and decode one frame.
+/// No picture of a keyframe, as nothing decodes it.
 pub fn still_of(_: &Frame) -> Option<Still> {
     None
 }

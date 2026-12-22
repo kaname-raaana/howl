@@ -32,6 +32,9 @@ const H265: &[u8] = include_bytes!("../../tests/h265.265");
 /// See tests/codec.rs: 20 frames of 160x90, then 4 of 96x64.
 const AV1: &[u8] = include_bytes!("../../tests/av1.obu");
 const AV1_SMALL: &[u8] = include_bytes!("../../tests/av1-small.obu");
+/// See tests/stream.rs: 320x180 in four bars, red, green, blue and gray.
+const BARS_709: &[u8] = include_bytes!("../../tests/bars-709.h264");
+const BARS_601_FULL: &[u8] = include_bytes!("../../tests/bars-601-full.h264");
 
 /// A stream's frames, each from its access unit delimiter.
 fn access_units(codec: Codec, stream: &[u8]) -> Vec<Frame> {
@@ -457,6 +460,51 @@ fn a_keyframe_as_large_as_the_wire_carries_decodes() {
         decoder.decode(frame);
         assert_eq!(sizes.recv_timeout(WAIT), Ok(Some((320, 180))));
     }
+}
+
+/// A software decoder makes it, so it needs no hardware and no surface.
+#[test]
+fn a_still_has_the_size_and_the_colors_its_stream_names() {
+    for data in [BARS_709, BARS_601_FULL] {
+        let still = crate::still_of(&Frame {
+            codec: Codec::H264,
+            keyframe: true,
+            data: data.to_vec(),
+        })
+        .expect("a picture");
+        assert_eq!((still.width, still.height), (320, 180));
+        for y in [2, 90, 179] {
+            let bars = [[0, 0, 255], [0, 255, 0], [255, 0, 0], [128; 3]];
+            for (x, want) in [40, 120, 200, 280].into_iter().zip(bars) {
+                let got = &still.bgra[(y * 320 + x) * 4..][..3];
+                let near = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 8);
+                assert!(near, "{got:?} at {x},{y}, not {want:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_still_leaves_a_watch_alone_and_a_broken_keyframe_gives_none() {
+    let frames = access_units(Codec::H264, H264);
+    if !decoded(Codec::H264) {
+        return;
+    }
+    let reader = Reader::new();
+    surface::attach(Shows::Watch, reader.window(), None);
+    let (mut decoder, sizes) = showing();
+    for (number, frame) in frames[..5].iter().enumerate() {
+        decoder.decode(frame);
+        assert!(crate::still_of(&frames[0]).is_some());
+        assert_eq!(sizes.recv_timeout(WAIT), Ok(Some((320, 180))));
+        assert_eq!(reader.next(), number as u64);
+    }
+    let broken = Frame {
+        data: vec![7; 100],
+        ..frames[0].clone()
+    };
+    assert_eq!(crate::still_of(&broken), None);
+    assert_eq!(crate::still_of(&frames[1]), None, "no keyframe");
 }
 
 /// An encoder of 320x180 H.264 whose surface the decoder draws into, as
