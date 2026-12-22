@@ -2,11 +2,11 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::support::drive::{Fills, named, nodes, pressed, start, until};
+use crate::support::drive::{Fills, named, nodes, place, pressed, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::ShareSource;
-use howl_ui::theme::contrast;
+use howl_ui::theme::{self, contrast};
 use nsh_core::desktop::{DesktopCommand, WindowLevel};
 use nsh_core::prelude::{Rgba, rgba};
 use nsh_core::{AccessibilityRole, Checked, Command};
@@ -84,6 +84,9 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     });
     assert!(open(&mut app));
     assert_eq!(count(&app, "stop-watching"), 0, "the slim bar");
+    app.settle();
+    let (_, _, _, bar) = place(&app, "id:popped");
+    assert_eq!(bar, theme::LIVE_TILE_MIN, "the people take the room");
     // 统计信息's key works in the share's window, which has the focus.
     let focused = |a: &mut Headless, id| a.window_state(id).unwrap().is_some_and(|s| s.focused);
     assert!(focused(&mut app, "share") && !focused(&mut app, "main"));

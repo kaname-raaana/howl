@@ -160,7 +160,6 @@ fn body(state: State) -> impl IntoElement {
         .flex_1()
         .min_h(px(0.0))
         .px(px(theme::SPACE_6))
-        .pt(px(theme::SPACE_2))
         .pb(foot)
         .gap(px(theme::SPACE_4))
         .opacity(move || theme::dimmed(state.live.phase().dims_room()))
@@ -176,6 +175,7 @@ fn cards(state: State, notes: Memo<Vec<Member>>) -> impl IntoElement {
             Shell::chat_shown(state).is_some(),
             state.call_here(),
             state.live.watch().is_some(),
+            state.popped.get(),
             share::preview_big(state),
             notes.with(Vec::len),
         )

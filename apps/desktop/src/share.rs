@@ -11,7 +11,7 @@
 use howl_ui::core::Member;
 use howl_ui::feeds::Feed;
 use howl_ui::language::Word;
-use howl_ui::live::{Shell, core};
+use howl_ui::live::core;
 use howl_ui::media::Shows;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::share::{self, Watch};
@@ -31,19 +31,12 @@ use crate::volume;
 
 /// The live tiles at the stage's top: the watched share large, with its
 /// keys over the picture, then each share in this user's channel that
-/// this user does not watch, small, with 观看. The large one gets
-/// smaller while the chat is open, and gives way as the window gets
-/// short.
+/// this user does not watch, small, with 观看. The large one is as high as
+/// 16:9 of its width asks, and gives way to a row of people and the small
+/// tiles as the window gets short.
 pub fn tiles(state: State, live: Memo<Vec<Member>>) -> impl IntoElement {
     let watching = move || state.live.watch().is_some();
     let preview = move || preview_big(state);
-    let height = move || {
-        if Shell::chat_shown(state).is_some() {
-            theme::LIVE_TILE_CHAT
-        } else {
-            theme::LIVE_TILE
-        }
-    };
     let big = move || watching() || preview();
     let notes = move || live.with(|m| !m.is_empty());
     when(
@@ -55,7 +48,6 @@ pub fn tiles(state: State, live: Memo<Vec<Member>>) -> impl IntoElement {
                 .gap(px(theme::SPACE_4))
                 .child(when(big, move || {
                     view()
-                        .h(move || px(height()))
                         .flex_shrink(1.0)
                         .min_h(px(theme::LIVE_TILE_MIN))
                         .flex_row()
@@ -78,19 +70,35 @@ pub fn tiles(state: State, live: Memo<Vec<Member>>) -> impl IntoElement {
     )
 }
 
-/// The watched share: the picture with LIVE and the title at its bottom
-/// left and its keys at its top right; while it plays in a window of its
-/// own, the title, 已在新窗口中打开 and 收回.
-fn watched(state: State) -> impl IntoElement {
-    let watch = move || state.live.watch();
-    let tile = view()
+fn big_tile() -> View {
+    view()
         .relative()
         .flex_1()
         .min_w(px(0.0))
         .overflow_hidden()
         .rounded(px(look::radius_tile()))
         .bg(move || colors().surface_media)
-        .text_color(move || colors().media_text);
+        .text_color(move || colors().media_text)
+}
+
+/// Makes the big tile it is in as high as 16:9 of its width asks, most
+/// screens' shape, until the tiles' row has to give way. A child holds
+/// the shape, as the layout gives a flexed view no height from an aspect
+/// ratio of its own.
+fn shape() -> View {
+    view()
+        .w_full()
+        .flex_shrink(0.0)
+        .aspect_ratio(16.0 / 9.0)
+        .pointer_events(PointerEvents::None)
+}
+
+/// The watched share: the picture with LIVE and the title at its bottom
+/// left and its keys at its top right; while it plays in a window of its
+/// own, the title, 已在新窗口中打开 and 收回.
+fn watched(state: State) -> impl IntoElement {
+    let watch = move || state.live.watch();
+    let tile = big_tile().child(when(move || !state.popped.get(), shape));
     motion::enter(tile.origin_top(), -theme::SPACE_4, 0.95).child(
         when(
             move || state.popped.get(),
@@ -99,17 +107,15 @@ fn watched(state: State) -> impl IntoElement {
         .otherwise(move || {
             view()
                 .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
+                .inset_0()
                 .child(picture(state, watch).flex_1())
                 .child(
                     view()
                         .absolute()
                         .left(px(theme::SPACE_6))
                         .bottom(px(theme::SPACE_6))
-                        .max_w(px(theme::LIVE_TILE))
+                        .right(px(theme::SPACE_6))
+                        .items_start()
                         .child(chip(title(state, theme::FONT_BODY_STRONG))),
                 )
                 .child(
@@ -284,19 +290,14 @@ pub fn preview_big(state: State) -> bool {
 /// bottom left, its menu and 关闭, which puts it back in the card, at its
 /// top right.
 fn preview_tile(state: State) -> impl IntoElement {
-    view()
-        .relative()
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .rounded(px(look::radius_tile()))
-        .bg(move || colors().surface_media)
-        .text_color(move || colors().media_text)
+    big_tile()
         .test_id("preview-big")
         .map(|v| motion::enter(v.origin_bottom(), theme::SPACE_4, 0.95))
+        .child(shape())
         .child(
             view()
-                .size_full()
+                .absolute()
+                .inset_0()
                 .accessible(true)
                 .role(AccessibilityRole::Image)
                 .label(strings::PREVIEW)
