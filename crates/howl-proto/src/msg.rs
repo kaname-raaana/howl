@@ -72,8 +72,7 @@ pub const PRESENCE_LINES: usize = 4 * HISTORY;
 /// A server answers at most `PAGE_BURST` pages of one link in any
 /// `PAGE_WINDOW`, as each one costs a read of the disk and up to about
 /// 64 KB. A client that scrolls back fast asks for about 4 pages a second,
-/// 96 messages. A page beyond that waits, and the requests after it wait
-/// behind it.
+/// 96 messages. A page beyond that waits, and holds back only later pages.
 pub const PAGE_BURST: usize = 8;
 pub const PAGE_WINDOW: Duration = Duration::from_secs(2);
 /// A server reads at most `RATE_BURST` messages from one link in any
@@ -83,28 +82,30 @@ pub const RATE_BURST: usize = 10;
 pub const RATE_WINDOW: Duration = Duration::from_secs(1);
 /// A server also passes on at most `MOVE_BURST` moves of one link in any
 /// `MOVE_WINDOW`, as each move costs a `History` of up to about 64 KB. A move
-/// beyond that waits, and the requests after it wait behind it. A move to the
-/// user's own channel does not count.
+/// to the user's own channel does not count. A move beyond that waits, and so
+/// does a later request that acts in the user's channel: a `Say` that names
+/// none, a `Share`, a `Watch`, or a `SetState` back into voice. A newer move
+/// replaces the one that waits, unless such a request waits behind it. Every
+/// other request goes at once.
 pub const MOVE_BURST: usize = 4;
 pub const MOVE_WINDOW: Duration = Duration::from_secs(10);
 /// A server also passes on at most `RENAME_BURST` renames of one link in any
 /// `RENAME_WINDOW`, as each one goes to every user online. A rename beyond
-/// that waits, and the requests after it wait behind it. A rename to the
+/// that waits, and holds back only later renames and avatars. A rename to the
 /// user's own name does not count.
 pub const RENAME_BURST: usize = 2;
 pub const RENAME_WINDOW: Duration = Duration::from_secs(10);
 /// A server also passes on at most `STATUS_BURST` availability changes of
 /// one link in any `STATUS_WINDOW`, as each one goes to every user online.
-/// One beyond that waits apart, and only the newest one, so a user who
-/// clicks through the statuses never holds back their chat, moves or
-/// mute.
+/// One beyond that waits, and only the newest one, and holds back no other
+/// request.
 pub const STATUS_BURST: usize = 2;
 pub const STATUS_WINDOW: Duration = Duration::from_secs(10);
 /// A server passes on at most `MANAGE_BURST` requests about the server
 /// itself (`Members`, `Invite`, and the admin requests) per connection in
 /// any `MANAGE_WINDOW`: each one costs a write, a broadcast, or a member
 /// list of up to about 45 KB. Requests beyond `MANAGE_BURST` wait for the
-/// window to pass, and later requests on that link wait behind them.
+/// window to pass, and hold back only later ones about the server.
 pub const MANAGE_BURST: usize = 8;
 pub const MANAGE_WINDOW: Duration = Duration::from_secs(10);
 /// The members a server keeps. A new identity beyond it is refused with
@@ -121,8 +122,8 @@ pub const MAX_INVITES: usize = MAX_MEMBERS + MAX_ADMIN_INVITES;
 pub const INVITE_DAYS: RangeInclusive<u8> = 1..=30;
 /// A server also passes on at most `WATCH_BURST` watches of one link in any
 /// `WATCH_WINDOW`, as each one can make a sharer restart its capture and
-/// encoder. A watch beyond that waits, and the requests after it wait behind
-/// it. A watch of the share the link last asked to watch, with no unwatch
+/// encoder. A watch beyond that waits, and holds back only later watches and
+/// unwatches. A watch of the share the link last asked to watch, with no unwatch
 /// between them, does not count. Unwatches never count, so stopping or an
 /// unreachable watch's cleanup does not spend the user's budget.
 pub const WATCH_BURST: usize = 4;
@@ -186,8 +187,9 @@ pub const EXTENSION_LOGIN_WINDOW: Duration = Duration::from_secs(60);
 /// gets the first message's `Done` and stores nothing.
 pub const KEPT_SAYS: usize = 256;
 
-// A held request holds the link's later Pings, so the client can hear no
-// Pong for a window and a ping interval, and must not time out.
+// A link with as many requests waiting as a server holds is read no more
+// until one goes, so the client can hear no Pong for a window and a ping
+// interval, and must not time out.
 const _: () = {
     let idle = IDLE_TIMEOUT.as_secs();
     assert!(MOVE_WINDOW.as_secs() + PING_INTERVAL.as_secs() < idle);
@@ -1063,8 +1065,9 @@ pub enum ClientMsg {
     Ping,
     /// Asks to move to another channel. Each one gets a `Moved` of this
     /// user with no `by`: of the channel the user stays in when they are
-    /// there already or the server lacks it. A user out of voice stays out
-    /// of it: a `SetState` brings them back.
+    /// there already, the server lacks it, or a newer `Move` replaced this
+    /// one while it waited. A user out of voice stays out of it: a
+    /// `SetState` brings them back.
     Move(ChannelId),
     /// Reports this user's own voice state. A new session is in voice;
     /// one with `off` leaves it and stays online.
@@ -1286,7 +1289,6 @@ pub enum ClientMsg {
     RemoveExtension(UserId),
     /// Tells everyone whether to reach this user. `note`, if any, must
     /// hold `valid_name`, or the server closes the link with `BadMessage`.
-    /// It spends the renames' budget.
     #[wire(since = 3)]
     SetAvailability {
         availability: Availability,

@@ -159,6 +159,8 @@ pub enum Act {
     /// Where the session's media sockets may be reached, as the link
     /// checked them.
     Candidates(Vec<Candidate>),
+    /// A `Move` that a newer one replaced while it waited.
+    Stay,
 }
 
 pub struct Login {
@@ -712,6 +714,7 @@ impl Hub {
                 self.deliver(news);
                 return;
             }
+            Act::Stay => return self.stays(id, place.channel),
             Act::Msg(msg) => msg,
         };
         match msg {
@@ -722,19 +725,8 @@ impl Hub {
                 self.relocate(id, channel, None);
             }
             // The user is there already, as an admin moved them, or the
-            // channel went since they asked. Each Move has its answer, so
-            // a client counts the ones on their way.
-            ClientMsg::Move(_) => {
-                let channel = place.channel;
-                self.send(
-                    To::User(id),
-                    ServerMsg::Moved {
-                        id,
-                        channel,
-                        by: None,
-                    },
-                );
-            }
+            // channel went since they asked.
+            ClientMsg::Move(_) => self.stays(id, place.channel),
             ClientMsg::SetState(state) if state != place.state => {
                 // Out of voice, a user holds no share and watches none.
                 if state.off {
@@ -917,6 +909,13 @@ impl Hub {
                 self.tell_admins();
             }
         }
+    }
+
+    /// Answers a `Move` that leaves the user in `channel`: each has its
+    /// answer, so a client counts the ones on their way.
+    fn stays(&mut self, id: UserId, channel: ChannelId) {
+        let by = None;
+        self.send(To::User(id), ServerMsg::Moved { id, channel, by });
     }
 
     /// Moves the user online as `id` to `channel`, as they asked or, `by`

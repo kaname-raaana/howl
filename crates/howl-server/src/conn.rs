@@ -25,15 +25,41 @@ use crate::hub::{Act, Ending, Login, OUTBOX, Outbox, ToHub};
 use crate::pace::Window;
 use crate::store::{Lines, PageRead};
 
-/// A request read from the link: most go to the hub, and a page goes to
-/// the disk.
+/// The requests of one link that wait, at most: it reads no more until one
+/// goes, so a client cannot make the server hold what it sends.
+const MAX_WAITING: usize = 16;
+
+/// What a link reads: most requests go to the hub, and a page goes to the
+/// disk.
 #[expect(
     clippy::large_enum_variant,
-    reason = "a link holds two at most, so a page's request may take a message's room"
+    reason = "a link holds `MAX_WAITING` at most, so a page's request may take a message's room"
 )]
 enum Request {
     Hub(Act),
-    Page { channel: ChannelId, before: u64 },
+    Page {
+        channel: ChannelId,
+        before: u64,
+    },
+    /// The client's last word, or the link's end.
+    End(Ending),
+}
+
+/// What a request changes or asks for. Requests of one topic reach the hub
+/// in the order the client sent them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Topic {
+    /// Where the user is, by their own move or theirs as an admin.
+    Move,
+    State,
+    Share,
+    Watch,
+    Say,
+    /// The name and the avatar.
+    Profile,
+    Availability,
+    Manage,
+    Page,
 }
 
 /// A page asked of the disk, which the link sends once it hears.
@@ -151,65 +177,52 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let mut idle = Instant::now() + IDLE_TIMEOUT;
     let mut reads = Window::new(RATE_BURST, RATE_WINDOW);
-    let mut budgets = Budgets::new(name, avatar);
-    // A request read but not passed on, as its own budget is spent. Reads
-    // wait behind it, so the hub gets the requests in order.
-    let mut held: Option<Request> = None;
-    // The newest availability read and not passed on. It waits apart, as
-    // only the newest one matters and none must hold back the rest.
-    let mut status: Option<Request> = None;
+    let mut budgets = Budgets::new(id, name, avatar, off);
+    // Requests read but not passed on, oldest first: each waits for its own
+    // budget or behind one it follows, and holds back no other.
+    let mut waiting: VecDeque<Request> = VecDeque::new();
     // Oldest first; each waits for the disk, and for the Welcome to go.
     let mut pages: VecDeque<Paging> = VecDeque::new();
-    loop {
+    'link: loop {
         let now = Instant::now();
-        let mut paused = reads.wait(1, now);
-        let mut status_at = None;
-        if let Some(request) = status.take() {
-            if unsaved.is_some() {
-                status = Some(request);
-            } else if let Some(at) = budgets.wait(&request, now) {
-                status_at = Some(at);
-                status = Some(request);
-            } else {
-                budgets.spend(&request, now);
-                let Request::Hub(act) = request else {
-                    unreachable!("a status goes to the hub")
-                };
-                if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
-                    break Ending::Lost;
-                }
+        // Only once the hub let the user in: the disk reads a page only for
+        // a member, and the hub may take the login after a request sent
+        // with it. An end waits for no login.
+        let let_in = unsaved.is_none() || matches!(waiting.front(), Some(Request::End(_)));
+        let wake = loop {
+            if !let_in {
+                break None;
             }
-        }
-        if let Some(request) = held.take() {
-            // Only once the hub let the user in: the disk reads a page only
-            // for a member, and the hub may take the login after a request
-            // sent with it.
-            if unsaved.is_some() {
-                held = Some(request);
-            } else if let Some(at) = budgets.wait(&request, now) {
-                paused = Some(at);
-                held = Some(request);
-            } else {
-                budgets.spend(&request, now);
-                match request {
-                    Request::Hub(act) => {
-                        if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
-                            break Ending::Lost;
-                        }
-                    }
-                    Request::Page { channel, before } => {
-                        let (found, read) = oneshot::channel();
-                        (shared.disk()).page(PageRead {
-                            channel,
-                            before,
-                            events: link.rev() >= PRESENCE_REV,
-                            found,
-                        });
-                        pages.push_back((channel, before, read));
+            // A client asks for one page at a time; the pages of one that
+            // asks for more while the disk is slow wait, so the reads it
+            // queues stay few.
+            match budgets.next(&mut waiting, now, pages.len() < PAGE_BURST) {
+                Ok(Request::Hub(act)) => {
+                    if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
+                        break 'link Ending::Lost;
                     }
                 }
+                Ok(Request::Page { channel, before }) => {
+                    let (found, read) = oneshot::channel();
+                    (shared.disk()).page(PageRead {
+                        channel,
+                        before,
+                        events: link.rev() >= PRESENCE_REV,
+                        found,
+                    });
+                    pages.push_back((channel, before, read));
+                }
+                Ok(Request::End(ending)) => break 'link ending,
+                Err(at) => break at,
             }
-        }
+        };
+        let paused = reads.wait(1, now);
+        let wake = [paused, wake].into_iter().flatten().min();
+        // One request may wait for the login, and none follows an end.
+        let room = if unsaved.is_some() { 1 } else { MAX_WAITING };
+        let reading = paused.is_none()
+            && waiting.len() < room
+            && !matches!(waiting.back(), Some(Request::End(_)));
         tokio::select! {
             // First, so a dropped link sends nothing more from its queue.
             biased;
@@ -227,7 +240,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             // Before reads, so a client's requests cannot keep its queue from
             // draining.
             Some(out) = rx.recv(), if unsaved.is_none() => {
-                budgets.heard(id, &out);
+                budgets.heard(&out);
                 if !send(&mut link, &out).await {
                     break Ending::Lost;
                 }
@@ -250,55 +263,48 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     break Ending::Lost;
                 }
             }
-            // A client asks for one page at a time; one that asks for more
-            // while the disk is slow waits, so the reads it queues stay few.
-            msg = link.recv::<ClientMsg>(),
-                if held.is_none() && paused.is_none() && pages.len() < PAGE_BURST =>
-            {
+            msg = link.recv::<ClientMsg>(), if reading => {
                 let now = Instant::now();
                 reads.spend(1, now);
                 idle = now + IDLE_TIMEOUT;
-                match msg {
-                    Ok(ClientMsg::Page { channel, before }) => {
-                        held = Some(Request::Page { channel, before });
-                        continue;
+                let request = match msg {
+                    Ok(ClientMsg::Page { channel, before }) => Request::Page { channel, before },
+                    Ok(ClientMsg::Bye) => Request::End(Ending::HungUp),
+                    // Through the hub like every answer, so it keeps its place
+                    // after the Welcome and the news queued before it.
+                    Ok(ClientMsg::Candidates(claims)) if claims.len() <= MAX_CANDIDATES => {
+                        Request::Hub(Act::Candidates(checked(claims, ip)))
                     }
-                    Ok(msg @ ClientMsg::SetAvailability { .. }) => {
-                        match validate(&msg, &bounds) {
-                            Ok(()) => status = Some(Request::Hub(Act::Msg(msg))),
-                            Err(reason) => break send_closed(&mut link, reason).await,
-                        }
-                        continue;
-                    }
-                    Ok(ClientMsg::Bye) => break Ending::HungUp,
+                    Ok(msg) => match validate(&msg, &bounds) {
+                        Ok(()) => Request::Hub(Act::Msg(msg)),
+                        Err(reason) => break send_closed(&mut link, reason).await,
+                    },
                     // A later revision's message, from a client that skipped
                     // its own check: it costs the read budget and nothing more.
                     Err(LinkError::Unknown(e)) => {
                         eprintln!("dropped a message from {id}: {e}");
                         continue;
                     }
-                    _ => {}
-                }
-                held = Some(Request::Hub(match msg {
-                    // Through the hub like every answer, so it keeps its place
-                    // after the Welcome and the news queued before it.
-                    Ok(ClientMsg::Candidates(claims)) if claims.len() <= MAX_CANDIDATES => {
-                        Act::Candidates(checked(claims, ip))
-                    }
-                    Ok(msg) => match validate(&msg, &bounds) {
-                        Ok(()) => Act::Msg(msg),
-                        Err(reason) => break send_closed(&mut link, reason).await,
-                    },
                     Err(LinkError::Decode(_)) => {
                         break send_closed(&mut link, CloseReason::BadMessage).await;
                     }
                     // A proxy or a NAT that drops the path closes or resets
                     // the link too, so only a `Bye` is a hang-up.
-                    Err(_) => break Ending::Lost,
-                }));
+                    Err(_) => Request::End(Ending::Lost),
+                };
+                if let Some(old) = budgets.replaced(&request, &waiting) {
+                    let old = waiting.remove(old).unwrap();
+                    // A client counts the answers to its moves.
+                    if matches!(old, Request::Hub(Act::Msg(ClientMsg::Move(_)))) {
+                        let act = Act::Stay;
+                        if hub.send(ToHub::Act { id, conn, act }).await.is_err() {
+                            break Ending::Lost;
+                        }
+                    }
+                }
+                waiting.push_back(request);
             }
-            () = sleep_until(paused.unwrap_or(idle)), if paused.is_some() => {}
-            () = sleep_until(status_at.unwrap_or(idle)), if status_at.is_some() => {}
+            () = sleep_until(wake.unwrap_or(idle)), if wake.is_some() => {}
             () = sleep_until(idle) => break Ending::Lost,
         }
     }
@@ -452,12 +458,12 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &Serve
 }
 
 /// The requests that cost the server more than a read, each with a budget
-/// of its own on top of the reads'. A move, rename or avatar that changes
-/// nothing spends none: the hub answers it with nothing, so a held one
-/// would keep the link silent for a window. The link cannot tell whether a
-/// request about the server changes anything, so each one spends. An
-/// avatar goes to everyone, as a name does, so the two share a budget; an
-/// availability has its own, as the device's idleness changes it too.
+/// of its own on top of the reads', and the order in which requests that
+/// wait go. A move, rename or avatar that changes nothing spends none, as
+/// it costs no more than a read. The link cannot tell whether a request
+/// about the server changes anything, so each one spends. An avatar goes to
+/// everyone, as a name does, so the two share a budget; an availability has
+/// its own, as the device's idleness changes it too.
 struct Budgets {
     moves: Window,
     renames: Window,
@@ -465,6 +471,10 @@ struct Budgets {
     manage: Window,
     watches: Window,
     pages: Window,
+    me: UserId,
+    /// Whether the session is out of voice, as the hub has it: only this
+    /// link's requests change that.
+    off: bool,
     /// The session's channel, name, avatar and availability as the hub
     /// has them, but for an avatar it refused. This link's requests change
     /// them, and the channel follows the hub's word too, as an admin may
@@ -482,7 +492,7 @@ struct Budgets {
 
 impl Budgets {
     /// For a session the hub starts as `Open` asked, `Online` with no note.
-    fn new(name: String, avatar: Option<Hash>) -> Self {
+    fn new(me: UserId, name: String, avatar: Option<Hash>, off: bool) -> Self {
         Self {
             moves: Window::new(MOVE_BURST, MOVE_WINDOW),
             renames: Window::new(RENAME_BURST, RENAME_WINDOW),
@@ -490,6 +500,8 @@ impl Budgets {
             manage: Window::new(MANAGE_BURST, MANAGE_WINDOW),
             watches: Window::new(WATCH_BURST, WATCH_WINDOW),
             pages: Window::new(PAGE_BURST, PAGE_WINDOW),
+            me,
+            off,
             channel: None,
             name,
             avatar,
@@ -498,12 +510,104 @@ impl Budgets {
         }
     }
 
+    /// Takes from `waiting` the oldest request that may go now, and spends
+    /// its budget; else says when the next one's budget lets it go. A page
+    /// waits unless the disk `takes_pages`.
+    fn next(
+        &mut self,
+        waiting: &mut VecDeque<Request>,
+        now: Instant,
+        takes_pages: bool,
+    ) -> Result<Request, Option<Instant>> {
+        let mut next: Option<Instant> = None;
+        for i in 0..waiting.len() {
+            let request = &waiting[i];
+            if waiting.range(..i).any(|r| self.follows(request, r))
+                || (!takes_pages && self.topic(request) == Some(Topic::Page))
+            {
+                continue;
+            }
+            let Some(at) = self.wait(request, now) else {
+                let request = waiting.remove(i).unwrap();
+                self.spend(&request, now);
+                return Ok(request);
+            };
+            next = Some(next.map_or(at, |next| next.min(at)));
+        }
+        Err(next)
+    }
+
+    /// `None` for one that no other must wait for.
+    fn topic(&self, request: &Request) -> Option<Topic> {
+        let msg = match request {
+            Request::Page { .. } => return Some(Topic::Page),
+            Request::Hub(Act::Msg(msg)) => msg,
+            Request::Hub(_) | Request::End(_) => return None,
+        };
+        match msg {
+            ClientMsg::Move(_) => Some(Topic::Move),
+            ClientMsg::MoveUser { id, .. } if *id == self.me => Some(Topic::Move),
+            ClientMsg::SetState(_) => Some(Topic::State),
+            ClientMsg::Share { .. } | ClientMsg::StopShare => Some(Topic::Share),
+            ClientMsg::Watch { .. } | ClientMsg::Unwatch => Some(Topic::Watch),
+            ClientMsg::Say { .. } => Some(Topic::Say),
+            ClientMsg::Rename(_) | ClientMsg::SetAvatar(_) => Some(Topic::Profile),
+            ClientMsg::SetAvailability { .. } => Some(Topic::Availability),
+            msg if is_manage(msg) => Some(Topic::Manage),
+            _ => None,
+        }
+    }
+
+    /// Whether `later` means something else before `earlier` than after it,
+    /// so it must not pass it.
+    fn follows(&self, later: &Request, earlier: &Request) -> bool {
+        let topic = self.topic(earlier);
+        // A session's end voids the rest of what it asked, but not what it
+        // said or asked of the server.
+        if let Request::End(_) = later {
+            return matches!(topic, Some(Topic::Say | Topic::Manage));
+        }
+        (topic.is_some() && topic == self.topic(later))
+            || (topic == Some(Topic::Move) && self.acts_in_channel(later))
+    }
+
+    /// Whether `request` acts in the channel the user is in when the hub
+    /// takes it. Back into voice is into that channel's voice: before a
+    /// move out of it, those in it would hear the user. A mute, or leaving
+    /// voice, is the same in each.
+    fn acts_in_channel(&self, request: &Request) -> bool {
+        let Request::Hub(Act::Msg(msg)) = request else {
+            return false;
+        };
+        match msg {
+            ClientMsg::SetState(state) => self.off && !state.off,
+            ClientMsg::Say { channel, .. } => channel.is_none(),
+            ClientMsg::Share { .. } | ClientMsg::Watch { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Which of `waiting` the `newer` request makes void: the move or
+    /// availability before it, as only the newest one matters, unless
+    /// another request waits behind that move.
+    fn replaced(&self, newer: &Request, waiting: &VecDeque<Request>) -> Option<usize> {
+        let replaces = |r: &Request| {
+            let Request::Hub(Act::Msg(msg)) = r else {
+                return false;
+            };
+            matches!(msg, ClientMsg::Move(_) | ClientMsg::SetAvailability { .. })
+        };
+        let topic = self.topic(newer).filter(|_| replaces(newer))?;
+        let old = waiting.iter().rposition(|r| self.topic(r) == Some(topic))?;
+        let mut behind = waiting.range(old + 1..);
+        (replaces(&waiting[old]) && !behind.any(|r| self.follows(r, &waiting[old]))).then_some(old)
+    }
+
     fn of(&mut self, request: &Request) -> Option<&mut Window> {
-        let Act::Msg(msg) = (match request {
+        let msg = match request {
             Request::Page { .. } => return Some(&mut self.pages),
-            Request::Hub(act) => act,
-        }) else {
-            return None;
+            Request::Hub(Act::Msg(msg)) => msg,
+            _ => return None,
         };
         match msg {
             ClientMsg::Move(channel) if Some(*channel) != self.channel => Some(&mut self.moves),
@@ -536,6 +640,7 @@ impl Budgets {
         };
         match msg {
             ClientMsg::Move(channel) => self.channel = Some(*channel),
+            ClientMsg::SetState(state) => self.off = state.off,
             ClientMsg::Rename(name) => self.name.clone_from(name),
             ClientMsg::SetAvatar(avatar) => self.avatar = *avatar,
             ClientMsg::SetAvailability { availability, note } => {
@@ -547,8 +652,9 @@ impl Budgets {
         }
     }
 
-    /// Follows where the hub puts the user `me`, as it tells the link.
-    fn heard(&mut self, me: UserId, msg: &ServerMsg) {
+    /// Follows where the hub puts this user, as it tells the link.
+    fn heard(&mut self, msg: &ServerMsg) {
+        let me = self.me;
         match msg {
             // A split Welcome may carry the user in an `Online` after it.
             ServerMsg::Welcome { users, .. } | ServerMsg::Online(users) => {
@@ -784,32 +890,72 @@ mod tests {
         ClientMsg::Move(ChannelId(2 - n as u32 % 2))
     }
 
-    /// Sends all of `sent` at once, and says how long after that the hub
-    /// got each request.
+    /// Sends all of `sent` at once. Returns the requests in the order the
+    /// hub got them, each with how long after that.
+    async fn passed(
+        link: &mut Link<DuplexStream>,
+        hub: &mut mpsc::Receiver<ToHub>,
+        sent: &[ClientMsg],
+    ) -> Vec<(ClientMsg, Duration)> {
+        for msg in sent {
+            link.send(msg).await.unwrap();
+        }
+        let start = Instant::now();
+        let mut got = Vec::new();
+        for _ in sent {
+            let Some(ToHub::Act {
+                act: Act::Msg(msg), ..
+            }) = hub.recv().await
+            else {
+                panic!("no Act")
+            };
+            got.push((msg, start.elapsed()));
+        }
+        got
+    }
+
+    /// As `passed`, of requests the hub gets in the order sent.
     async fn arrivals(
         link: &mut Link<DuplexStream>,
         hub: &mut mpsc::Receiver<ToHub>,
         sent: &[ClientMsg],
     ) -> Vec<Duration> {
-        for msg in sent {
-            link.send(msg).await.unwrap();
-        }
-        let start = Instant::now();
-        let mut at = Vec::new();
-        for _ in sent {
-            let Some(ToHub::Act { .. }) = hub.recv().await else {
-                panic!("no Act")
-            };
-            at.push(start.elapsed());
-        }
+        let (got, at): (Vec<_>, Vec<_>) = passed(link, hub, sent).await.into_iter().unzip();
+        assert_eq!(got, sent);
         at
+    }
+
+    /// `msgs`, each as the hub got it `after` they were sent.
+    fn all_at(after: Duration, msgs: &[ClientMsg]) -> Vec<(ClientMsg, Duration)> {
+        msgs.iter().map(|msg| (msg.clone(), after)).collect()
+    }
+
+    fn say(channel: Option<ChannelId>) -> ClientMsg {
+        ClientMsg::Say {
+            channel,
+            say_id: SayId::generate(),
+            text: "hi".into(),
+            mentions: Vec::new(),
+            image: None,
+            file: None,
+            command: None,
+        }
+    }
+
+    fn state(off: bool, muted: bool) -> ClientMsg {
+        ClientMsg::SetState(howl_proto::VoiceState {
+            off,
+            muted,
+            ..Default::default()
+        })
     }
 
     /// The user's channel comes from whichever part of a split Welcome
     /// holds them, so a move there is free and a move away is not.
     #[test]
     fn the_channel_follows_the_user_through_a_split_welcome() {
-        let mut budgets = Budgets::new("Ann".into(), None);
+        let me = UserId([2; 32]);
+        let mut budgets = Budgets::new(me, "Ann".into(), None, false);
         let user = |n: u8, channel: u32| howl_proto::User {
             availability: Default::default(),
             note: None,
@@ -824,53 +970,215 @@ mod tests {
             silenced: false,
             bot: false,
         };
-        let me = UserId([2; 32]);
-        budgets.heard(
-            me,
-            &ServerMsg::Welcome {
-                users: vec![user(1, 1)],
-                server: Default::default(),
-                voice: howl_proto::VoiceSetup::generate(howl_proto::VoiceId(2)),
-                more: 1,
-            },
-        );
-        budgets.heard(me, &ServerMsg::Online(vec![user(2, 7)]));
+        budgets.heard(&ServerMsg::Welcome {
+            users: vec![user(1, 1)],
+            server: Default::default(),
+            voice: howl_proto::VoiceSetup::generate(howl_proto::VoiceId(2)),
+            more: 1,
+        });
+        budgets.heard(&ServerMsg::Online(vec![user(2, 7)]));
         assert_eq!(budgets.channel, Some(ChannelId(7)));
     }
 
+    /// The requests that mean the same wherever the user is go at once.
     #[tokio::test(start_paused = true)]
-    async fn moves_beyond_their_budget_wait_and_what_follows_waits_behind() {
+    async fn a_move_beyond_the_budget_waits_alone() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let say = || ClientMsg::Say {
-            channel: None,
-            say_id: SayId::generate(),
-            text: "hi".into(),
-            mentions: Vec::new(),
-            image: None,
-            file: None,
-            command: None,
-        };
-        let mut sent = vec![ClientMsg::SetState(Default::default())];
-        sent.extend((0..MOVES).map(move_away));
-        sent.extend([say(), say(), move_away(MOVES), say()]);
-        let mut want = vec![Duration::ZERO; sent.len() - 2];
-        want.extend([WINDOW, WINDOW]);
-        assert_eq!(arrivals(&mut link, &mut hub, &sent).await, want);
+        let mut sent: Vec<_> = (0..=MOVES).map(move_away).collect();
+        sent.extend([
+            ClientMsg::DeleteChannel(ChannelId(2)),
+            state(false, true),
+            say(Some(ChannelId(2))),
+            ClientMsg::Rename("Bob".into()),
+            ClientMsg::Ping,
+        ]);
+        let got = passed(&mut link, &mut hub, &sent).await;
+        let waited = sent.remove(MOVES);
+        let mut want = all_at(Duration::ZERO, &sent);
+        want.push((waited, WINDOW));
+        assert_eq!(got, want);
     }
 
-    /// The moves after the renames show that renames spend none of the
-    /// moves' budget.
+    /// The user shares, watches, speaks and says in the channel they asked
+    /// for, never in the one they leave.
     #[tokio::test(start_paused = true)]
-    async fn renames_beyond_their_budget_wait_and_what_follows_waits_behind() {
+    async fn what_acts_in_the_users_channel_waits_behind_a_move() {
+        let share = ClientMsg::Share {
+            id: ShareId(9),
+            kind: howl_proto::ShareKind::Window,
+            paused: false,
+            encodes: Default::default(),
+        };
+        for (first, behind) in [
+            (ClientMsg::Ping, vec![say(None), say(Some(ChannelId(1)))]),
+            (ClientMsg::Ping, vec![share, ClientMsg::StopShare]),
+            (ClientMsg::Ping, vec![watch(2), ClientMsg::Unwatch]),
+            (ClientMsg::Ping, vec![say(None), move_away(MOVES + 1)]),
+            (
+                state(true, false),
+                vec![state(false, false), state(false, true), state(true, true)],
+            ),
+        ] {
+            let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+            let mut sent = vec![first];
+            sent.extend((0..=MOVES).map(move_away));
+            sent.extend(behind);
+            let at = arrivals(&mut link, &mut hub, &sent).await;
+            let mut want = vec![Duration::ZERO; 1 + MOVES];
+            want.resize(sent.len(), WINDOW);
+            assert_eq!(at, want, "{:?}", &sent[2 + MOVES..]);
+        }
+    }
+
+    /// An admin may move themselves, and the last move sent wins; their
+    /// other requests, a move of someone else too, wait for none.
+    #[tokio::test(start_paused = true)]
+    async fn an_admins_move_of_themselves_keeps_its_place_among_their_moves() {
+        let (mut link, mut hub) = served(1 << 20).await;
+        link.send(&hello()).await.unwrap();
+        let Some(ToHub::Join(login)) = hub.recv().await else {
+            panic!("no Join")
+        };
+        login.saved.send(()).unwrap();
+        let _out = login.out;
+        let move_user = |id| ClientMsg::MoveUser {
+            id,
+            channel: ChannelId(3),
+        };
+        let mut sent: Vec<_> = (0..=MOVES).map(move_away).collect();
+        sent.extend([move_user(login.id), move_away(MOVES + 1)]);
+        let other = move_user(UserId([1; 32]));
+        let mut want = all_at(Duration::ZERO, &sent[..MOVES]);
+        want.push((other.clone(), Duration::ZERO));
+        want.extend(all_at(WINDOW, &sent[MOVES..]));
+        sent.push(other);
+        assert_eq!(passed(&mut link, &mut hub, &sent).await, want);
+    }
+
+    /// Only the newest of the moves that wait goes, and each of the others
+    /// is answered at once. One back to where the user is changes nothing,
+    /// so it does not wait at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_move_replaces_one_that_waits() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
-        let rename = |n: usize| ClientMsg::Rename(format!("Ann {n}"));
-        let mut sent: Vec<_> = (0..RENAMES).map(rename).collect();
+        let to = |n| ClientMsg::Move(ChannelId(n));
+        for msg in (0..MOVES)
+            .map(move_away)
+            .chain([to(2), to(3), to(1), to(4)])
+        {
+            link.send(&msg).await.unwrap();
+        }
+        let start = Instant::now();
+        let mut got = Vec::new();
+        for _ in 0..MOVES + 4 {
+            let Some(ToHub::Act { act, .. }) = hub.recv().await else {
+                panic!("no Act")
+            };
+            let to = match act {
+                Act::Msg(ClientMsg::Move(channel)) => Some(channel.0),
+                Act::Stay => None,
+                _ => panic!("neither a move nor its answer"),
+            };
+            got.push((to, start.elapsed()));
+        }
+        let now = Duration::ZERO;
+        let want = [None, None, Some(1), Some(4)].map(|to| (to, now));
+        assert_eq!(got[MOVES..MOVES + 3], want[..3]);
+        assert_eq!(got[MOVES + 3], (Some(4), WINDOW));
+    }
+
+    /// However a client mixes its moves, no window has more than the
+    /// budget, and each move goes or is answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_flood_of_moves_gets_no_more_than_the_budget() {
+        const SENT: usize = 60;
+        let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+        for n in 0..SENT {
+            link.send(&ClientMsg::Move(ChannelId(n as u32)))
+                .await
+                .unwrap();
+            if n % 3 == 0 {
+                link.send(&say(None)).await.unwrap();
+            }
+        }
+        let (mut went, mut stayed) = (Vec::new(), 0);
+        while went.len() + stayed < SENT {
+            match hub.recv().await {
+                Some(ToHub::Act { act: Act::Stay, .. }) => stayed += 1,
+                Some(ToHub::Act {
+                    act: Act::Msg(ClientMsg::Move(_)),
+                    ..
+                }) => went.push(Instant::now()),
+                Some(ToHub::Act { .. }) => {}
+                _ => panic!("the link ended"),
+            }
+        }
+        assert!(went.len() > MOVES);
+        assert!(went.windows(MOVES + 1).all(|w| w[MOVES] - w[0] >= WINDOW));
+    }
+
+    /// The link reads on while requests wait, up to its bound; then the
+    /// next one stays unread until one goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_holds_only_so_many_requests_that_wait() {
+        for (waits, full) in [(MAX_WAITING - 1, false), (MAX_WAITING, true)] {
+            let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+            for n in 0..RENAMES + waits {
+                let rename = ClientMsg::Rename(format!("Ann {n}"));
+                link.send(&rename).await.unwrap();
+            }
+            link.send(&ClientMsg::Ping).await.unwrap();
+            let start = Instant::now();
+            loop {
+                match hub.recv().await {
+                    Some(ToHub::Act {
+                        act: Act::Msg(ClientMsg::Ping),
+                        ..
+                    }) => break,
+                    Some(_) => {}
+                    None => panic!("the link ended"),
+                }
+            }
+            assert_eq!(start.elapsed() >= WINDOW, full, "{waits} wait");
+        }
+    }
+
+    /// What the user asked of the server or said still goes after their
+    /// `Bye`; a move that waits does not keep them online.
+    #[tokio::test(start_paused = true)]
+    async fn a_bye_waits_for_what_outlasts_the_session_alone() {
+        let kick = ClientMsg::Kick(UserId([1; 32]));
+        for (sent, waits) in [
+            ((0..=MOVES).map(move_away).collect(), 0),
+            (vec![kick; MANAGES + 1], 1),
+        ] {
+            let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+            for msg in sent.iter().chain([&ClientMsg::Bye]) {
+                link.send(msg).await.unwrap();
+            }
+            let start = Instant::now();
+            let mut got = 0;
+            while hub.recv().await.is_some() {
+                got += 1;
+            }
+            assert_eq!(got, sent.len() - 1 + waits);
+            assert_eq!(start.elapsed(), WINDOW * waits as u32);
+        }
+    }
+
+    /// The moves show that renames spend none of the moves' budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_rename_beyond_the_budget_waits_alone() {
+        let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+        let mut sent: Vec<_> = (0..=RENAMES)
+            .map(|n| ClientMsg::Rename(format!("Ann {n}")))
+            .collect();
         sent.extend((0..MOVES).map(move_away));
-        sent.extend([rename(RENAMES), ClientMsg::SetState(Default::default())]);
-        let at = arrivals(&mut link, &mut hub, &sent).await;
-        let mut want = vec![Duration::ZERO; RENAMES + MOVES];
-        want.extend([WINDOW, WINDOW]);
-        assert_eq!(at, want);
+        let got = passed(&mut link, &mut hub, &sent).await;
+        let waited = sent.remove(RENAMES);
+        let mut want = all_at(Duration::ZERO, &sent);
+        want.push((waited, WINDOW));
+        assert_eq!(got, want);
     }
 
     /// An avatar goes to everyone, as a name does, so the two share a
@@ -884,20 +1192,17 @@ mod tests {
             avatar(1),
             ClientMsg::Rename("Bob".into()),
             avatar(2),
-            ClientMsg::Ping,
         ];
         let at = arrivals(&mut link, &mut hub, &sent).await;
         let now = Duration::ZERO;
-        assert_eq!(at, [now, now, now, WINDOW, WINDOW]);
+        assert_eq!(at, [now, now, now, WINDOW]);
     }
 
     /// An availability has a budget of its own; one the session has
-    /// already spends none, the first `Online` with no note included. One
-    /// beyond the budget waits apart and holds back nothing: the requests
-    /// after it go at once, and of those that wait only the newest goes,
-    /// once the window allows.
+    /// already spends none, the first `Online` with no note included. Of
+    /// those that wait only the newest goes, once the window allows.
     #[tokio::test(start_paused = true)]
-    async fn availabilities_beyond_their_budget_wait_apart_and_only_the_newest_goes() {
+    async fn of_the_availabilities_beyond_their_budget_only_the_newest_goes() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         let set = |availability, note: Option<&str>| ClientMsg::SetAvailability {
             availability,
@@ -978,7 +1283,7 @@ mod tests {
             days: 1,
             admin: n % 2 == 0,
         }));
-        sent.extend([ClientMsg::Members, ClientMsg::Ping]);
+        sent.extend([ClientMsg::Members, ClientMsg::Bans]);
         let at = arrivals(&mut link, &mut hub, &sent).await;
         let mut want = vec![Duration::ZERO; MANAGES];
         want.extend([WINDOW, WINDOW]);
@@ -992,11 +1297,11 @@ mod tests {
         }
     }
 
-    /// Only watches spend the watch budget; unwatches never wait and do not
-    /// spend it, so two failed watches do not lock the link. The moves after
-    /// them show that watches spend none of the moves' budget.
+    /// Only watches spend the watch budget; an unwatch spends none and waits
+    /// only behind a watch that waits, which it must end. The moves show
+    /// that watches spend none of the moves' budget.
     #[tokio::test(start_paused = true)]
-    async fn watches_beyond_their_budget_wait_and_what_follows_waits_behind() {
+    async fn a_watch_beyond_the_budget_waits_and_only_an_unwatch_waits_behind() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
         // Two failed watches (Watch + Unwatch each), then two more watches:
         // four watches in all, none waiting, within RATE_BURST with the moves.
@@ -1008,13 +1313,14 @@ mod tests {
             watch(3),
             watch(2),
         ];
-        let free = sent.len();
-        sent.extend((0..MOVES).map(move_away));
-        sent.extend([watch(3), ClientMsg::SetState(Default::default())]);
-        let at = arrivals(&mut link, &mut hub, &sent).await;
-        let mut want = vec![Duration::ZERO; free + MOVES];
-        want.extend([WINDOW, WINDOW]);
-        assert_eq!(at, want);
+        let behind = [watch(3), ClientMsg::Unwatch];
+        let after = [move_away(0), move_away(1)];
+        let mut want = all_at(Duration::ZERO, &sent);
+        want.extend(all_at(Duration::ZERO, &after));
+        want.extend(all_at(WINDOW, &behind));
+        sent.extend(behind);
+        sent.extend(after);
+        assert_eq!(passed(&mut link, &mut hub, &sent).await, want);
     }
 
     /// An unwatch clears the remembered share, so watching the same share
@@ -1045,8 +1351,6 @@ mod tests {
         assert_eq!(at, vec![Duration::ZERO; sent.len()]);
     }
 
-    /// The hub answers such a request with nothing, so one held back would
-    /// hold the Pings behind it and keep the link silent.
     #[tokio::test(start_paused = true)]
     async fn a_move_or_rename_that_changes_nothing_never_waits() {
         let (mut link, _out, mut hub) = logged_in(1 << 20).await;
