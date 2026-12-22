@@ -3,7 +3,7 @@
 //! share and the preview each show in a screen of the device's, a native
 //! view whose visual NSH composes with its own drawing. The app's login
 //! item is a value of the `Run` key. The session's last input tells when
-//! the device is idle.
+//! the device is idle, and Steam's registry keys tell which game runs.
 
 #[allow(unsafe_code)]
 #[path = "win/idle.rs"]
@@ -14,6 +14,12 @@ mod login;
 #[allow(unsafe_code)]
 #[path = "win/os.rs"]
 mod os;
+#[allow(unsafe_code)]
+#[path = "win/registry.rs"]
+mod registry;
+#[allow(unsafe_code)]
+#[path = "win/steam.rs"]
+mod steam;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -54,6 +60,7 @@ pub fn run() -> std::process::ExitCode {
     howl_desktop::configure(config);
     howl_desktop::use_login_mark(|| login::mark(APP_ID));
     howl_desktop::use_input_mark(idle::input_mark);
+    howl_desktop::use_steam(steam::read);
     set_components(register);
     howl_desktop::use_screens();
     howl_desktop::use_system_title_bar();

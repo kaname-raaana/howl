@@ -1,7 +1,7 @@
 //! Runs the app on the platform's backend.
 
-// No console window behind the app window. The app writes nothing to the
-// console; a panic message still reaches a redirected stderr (`2> log.txt`).
+// No console window behind the app window. A panic and each line the app
+// logs still reach a redirected stderr (`2> log.txt`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(target_os = "macos")]
