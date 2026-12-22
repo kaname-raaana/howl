@@ -4,7 +4,7 @@
 use crate::common::{Session, held, start_at, start_running, start_with, wait_for};
 use howl_proto::{
     ChannelId, ChannelInfo, ClientMsg, Codec, Denied, Keypair, MANAGE_BURST, MANAGE_WINDOW,
-    MAX_CHANNELS, SayId, ServerMsg, ShareEnd, ShareId, ShareKind, UserId,
+    MAX_CHANNELS, MOVE_BURST, MOVE_WINDOW, SayId, ServerMsg, ShareEnd, ShareId, ShareKind, UserId,
 };
 
 const LOBBY: ChannelId = ChannelId(1);
@@ -220,6 +220,31 @@ async fn only_an_admin_changes_channels_or_moves_others_and_within_bounds() {
                 assert_eq!(answer, ServerMsg::Denied(Denied::TooManyChannels));
             }
         }
+    })
+    .await;
+}
+
+/// The move that waits still gets its answer: its channel went, so the
+/// admin stays.
+#[tokio::test(start_paused = true)]
+async fn an_admin_whose_move_waits_deletes_a_channel_at_once() {
+    held(async {
+        let (addr, key, admin) = start_with(&["Lobby", "Side", "Back"]).await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        for n in 0..=MOVE_BURST {
+            ann.send(ClientMsg::Move([SIDE, LOBBY][n % 2])).await;
+        }
+        ann.send(ClientMsg::DeleteChannel(SIDE)).await;
+        let left = [(1, "Lobby"), (3, "Back")];
+        assert_eq!(names(&next_channels(&mut ann).await), left);
+
+        tokio::time::advance(MOVE_WINDOW).await;
+        let stays = ServerMsg::Moved {
+            id: ann.id,
+            channel: LOBBY,
+            by: None,
+        };
+        assert_eq!(ann.answer().await, stays);
     })
     .await;
 }
