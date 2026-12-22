@@ -5,8 +5,8 @@
 use howl_proto::{
     Availability, BLOB_LINKS, BanTarget, Candidate, ChannelId, ChannelInfo, Chat, ChatFile,
     ClientMsg, CloseReason, Color, Denied, EXTENSION_LOGIN_WINDOW, EXTENSION_LOGINS, ExtAct,
-    ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, HISTORY, Hash, Invoke, KEPT_MENTIONS, KEPT_SAYS,
-    LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
+    ExtEvent, GET_BURST, GET_BYTES, GET_WINDOW, Game, HISTORY, Hash, Invoke, KEPT_MENTIONS,
+    KEPT_SAYS, LaneId, MANAGE_BURST, MAX_CHANNELS, MAX_FILE, MAX_INVITES, MAX_ONLINE, MAX_PICTURE,
     PRESENCE_LINES, PRESENCE_REV, PUT_BURST, PUT_REFILL, Picture, Posted, Presence, Purpose,
     RELAY_BITRATES, SayId, Scopes, ServerInfo, ServerMsg, ShareEnd, ShareRefusal, Spot, Token,
     UNREAD_PARTS, User, UserId, VoiceId, VoiceSetup, VoiceState, WELCOME_PARTS, WIRE_REV, Wants,
@@ -244,6 +244,9 @@ struct Session {
     /// note, and the client sends its own.
     availability: Availability,
     note: Option<String>,
+    /// As the client last told it, and nothing at first. Never written to
+    /// the disk.
+    playing: Option<Game>,
     /// Where the other end of each of its lanes may punch it.
     candidates: Vec<Candidate>,
     /// Dropped with the session, which ends its blob links; its receivers
@@ -649,6 +652,7 @@ impl Hub {
             place,
             availability: Availability::Online,
             note: None,
+            playing: None,
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
             stored: VecDeque::new(),
@@ -759,6 +763,12 @@ impl Hub {
                         note,
                     };
                     self.send(To::All, news);
+                }
+            }
+            ClientMsg::SetPlaying(playing) => {
+                if playing != s.playing {
+                    s.playing.clone_from(&playing);
+                    self.send(To::All, ServerMsg::Playing { id, playing });
                 }
             }
             ClientMsg::Say {
@@ -2046,6 +2056,7 @@ impl Hub {
             place,
             availability: Availability::Online,
             note: None,
+            playing: None,
             candidates: Vec::new(),
             blobs: watch::Sender::new(()),
             stored: VecDeque::new(),
@@ -2252,7 +2263,8 @@ const NO_VOICE: VoiceState = VoiceState {
 
 /// `user` as an extension of `scopes` sees them: in voice or not only
 /// with `PRESENCE_READ`, else out of it, as everyone, so the state tells
-/// nothing. A bot holds no voice, so it is never in it.
+/// nothing. A bot holds no voice, so it is never in it. What a user plays
+/// is for people: no scope shows it.
 fn seen_by(user: &User, scopes: Scopes) -> User {
     let state = match scopes.contains(Scopes::PRESENCE_READ) && !user.bot {
         true => user.state,
@@ -2260,6 +2272,7 @@ fn seen_by(user: &User, scopes: Scopes) -> User {
     };
     User {
         state,
+        playing: None,
         ..user.clone()
     }
 }
@@ -2287,7 +2300,7 @@ impl Hub {
             bot: matches!(session.out, Out::Extension(_)),
             availability: session.availability,
             note: session.note.clone(),
-            playing: None,
+            playing: session.playing.clone(),
         }
     }
 }
@@ -4994,6 +5007,53 @@ mod tests {
         assert_eq!(seen.note.as_deref(), Some("lunch"));
         let me = users.iter().find(|u| u.id == cy.id).unwrap();
         assert_eq!((me.availability, me.note.clone()), Default::default());
+    }
+
+    /// The game played reaches every member once it changes, its user
+    /// included, and one who comes later in the Welcome; it ends with the
+    /// session. No extension hears of it, whatever its scopes.
+    #[test]
+    fn a_game_played_reaches_members_and_no_extension() {
+        let (mut hub, _voice) = hub();
+        let all = Scopes::PRESENCE | Scopes::PRESENCE_READ;
+        let mut bot = join_ext(&mut hub, ([9; 32], 9), "feed", (all, all), &[]);
+        let mut ann = join(&mut hub, [1; 32], 1, 64);
+        let mut bob = join(&mut hub, [2; 32], 2, 64);
+        ann.received();
+        bob.received();
+        let game = Game::new(570, "Dota 2", Some("刀塔 2"));
+        let set = |playing| Act::Msg(ClientMsg::SetPlaying(playing));
+        let id = ann.id;
+        let news = |playing| ServerMsg::Playing { id, playing };
+
+        hub.act(id, 1, set(None));
+        assert!(ann.received().is_empty(), "a session starts so");
+        hub.act(id, 1, set(game.clone()));
+        assert_eq!(ann.received(), [news(game.clone())]);
+        assert_eq!(bob.received(), [news(game.clone())]);
+        hub.act(id, 1, set(game.clone()));
+        assert!(bob.received().is_empty(), "nothing changed");
+
+        let seen = |link: &mut Link| {
+            let ServerMsg::Welcome { users, .. } = &link.received()[0] else {
+                panic!("no Welcome")
+            };
+            let ann = users.iter().find(|u| u.id == id).unwrap();
+            ann.playing.clone()
+        };
+        assert_eq!(seen(&mut join(&mut hub, [3; 32], 3, 64)), game);
+        let (login, mut late) = ext_login(&mut hub, ([8; 32], 8), "late", (all, all), &[]);
+        hub.join_extension(login);
+        let Ok(ExtEvent::Welcome { users, .. }) = late.try_recv() else {
+            panic!("no Welcome")
+        };
+        let ann = users.iter().find(|u| u.id == id).unwrap();
+        assert_eq!(ann.playing, None);
+        while let Ok(event) = bot.try_recv() {
+            assert!(!format!("{event:?}").contains("Dota"), "{event:?}");
+        }
+
+        assert_eq!(seen(&mut join(&mut hub, [1; 32], 4, 64)), None);
     }
 
     /// The time from a `Say` to a reader's `Chat` through the hub's own

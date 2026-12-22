@@ -7,12 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use howl_proto::{
-    Availability, BanTarget, Candidate, ChannelId, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT,
-    INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_REFILL, MAX_CANDIDATES,
-    MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST, PAGE_WINDOW,
-    PRESENCE_REV, RATE_BURST, RATE_WINDOW, RENAME_BURST, RENAME_REFILL, Reach, STATUS_BURST,
-    STATUS_REFILL, ServerMsg, ShareId, UserId, VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4,
-    global_v6, private_ip, valid_mentions, valid_name, valid_say,
+    Availability, BanTarget, Candidate, ChannelId, ClientMsg, CloseReason, Game, Hash,
+    IDLE_TIMEOUT, INVITE_DAYS, Keypair, Link, LinkError, MANAGE_BURST, MANAGE_REFILL,
+    MAX_CANDIDATES, MIN_PEER_REV, MOVE_BURST, MOVE_REFILL, Open, OutOfWindow, PAGE_BURST,
+    PAGE_WINDOW, PLAYING_BURST, PLAYING_REFILL, PRESENCE_REV, RATE_BURST, RATE_WINDOW,
+    RENAME_BURST, RENAME_REFILL, Reach, STATUS_BURST, STATUS_REFILL, ServerMsg, ShareId, UserId,
+    VERSION, WATCH_BURST, WATCH_REFILL, benchmarking_v4, global_v6, private_ip, valid_mentions,
+    valid_name, valid_say,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -58,6 +59,7 @@ enum Topic {
     /// The name and the avatar.
     Profile,
     Availability,
+    Playing,
     Manage,
     Page,
 }
@@ -335,6 +337,7 @@ fn validate(msg: &ClientMsg, bounds: &Bounds) -> Result<(), CloseReason> {
         | ClientMsg::SetAvailability {
             note: Some(name), ..
         } if !valid_name(name) => Err(CloseReason::BadMessage),
+        ClientMsg::SetPlaying(Some(game)) if !game.valid() => Err(CloseReason::BadMessage),
         ClientMsg::SetRelayBitrate(bitrate) if !bounds.relay_bitrates.contains(bitrate) => {
             Err(CloseReason::BadMessage)
         }
@@ -464,11 +467,13 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(link: &mut Link<S>, msg: &Serve
 /// it costs no more than a read. The link cannot tell whether a request
 /// about the server changes anything, so each one spends. An avatar goes to
 /// everyone, as a name does, so the two share a budget; an availability has
-/// its own, as the device's idleness changes it too.
+/// its own, as the device's idleness changes it too, and so has the game
+/// played.
 struct Budgets {
     moves: Bucket,
     renames: Bucket,
     statuses: Bucket,
+    games: Bucket,
     manage: Bucket,
     watches: Bucket,
     pages: Window,
@@ -476,7 +481,7 @@ struct Budgets {
     /// Whether the session is out of voice, as the hub has it: only this
     /// link's requests change that.
     off: bool,
-    /// The session's channel, name, avatar and availability as the hub
+    /// The session's channel, name, avatar, availability and game as the hub
     /// has them, but for an avatar it refused. This link's requests change
     /// them, and the channel follows the hub's word too, as an admin may
     /// move the user.
@@ -487,6 +492,7 @@ struct Budgets {
     name: String,
     avatar: Option<Hash>,
     availability: (Availability, Option<String>),
+    playing: Option<Game>,
     /// The share this link last asked to watch. The hub can refuse a watch,
     /// or end it when the sharer stops or either end moves. A watch of the
     /// same share after that goes free, but each one needs such an event
@@ -495,12 +501,14 @@ struct Budgets {
 }
 
 impl Budgets {
-    /// For a session the hub starts as `Open` asked, `Online` with no note.
+    /// For a session the hub starts as `Open` asked, `Online` with no note
+    /// and no game.
     fn new(me: UserId, name: String, avatar: Option<Hash>, off: bool) -> Self {
         Self {
             moves: Bucket::new(MOVE_REFILL * MOVE_BURST as u32),
             renames: Bucket::new(RENAME_REFILL * RENAME_BURST as u32),
             statuses: Bucket::new(STATUS_REFILL * STATUS_BURST as u32),
+            games: Bucket::new(PLAYING_REFILL * PLAYING_BURST as u32),
             manage: Bucket::new(MANAGE_REFILL * MANAGE_BURST as u32),
             watches: Bucket::new(WATCH_REFILL * WATCH_BURST as u32),
             pages: Window::new(PAGE_BURST, PAGE_WINDOW),
@@ -511,6 +519,7 @@ impl Budgets {
             name,
             avatar,
             availability: (Availability::Online, None),
+            playing: None,
             watching: None,
         }
     }
@@ -558,6 +567,7 @@ impl Budgets {
             ClientMsg::Say { .. } => Some(Topic::Say),
             ClientMsg::Rename(_) | ClientMsg::SetAvatar(_) => Some(Topic::Profile),
             ClientMsg::SetAvailability { .. } => Some(Topic::Availability),
+            ClientMsg::SetPlaying(_) => Some(Topic::Playing),
             msg if is_manage(msg) => Some(Topic::Manage),
             _ => None,
         }
@@ -592,15 +602,18 @@ impl Budgets {
         }
     }
 
-    /// Which of `waiting` the `newer` request makes void: the move or
-    /// availability before it, as only the newest one matters, unless
+    /// Which of `waiting` the `newer` request makes void: the move,
+    /// availability or game before it, as only the newest one matters, unless
     /// another request waits behind that move.
     fn replaced(&self, newer: &Request, waiting: &VecDeque<Request>) -> Option<usize> {
         let replaces = |r: &Request| {
             let Request::Hub(Act::Msg(msg)) = r else {
                 return false;
             };
-            matches!(msg, ClientMsg::Move(_) | ClientMsg::SetAvailability { .. })
+            matches!(
+                msg,
+                ClientMsg::Move(_) | ClientMsg::SetAvailability { .. } | ClientMsg::SetPlaying(_)
+            )
         };
         let topic = self.topic(newer).filter(|_| replaces(newer))?;
         let old = waiting.iter().rposition(|r| self.topic(r) == Some(topic))?;
@@ -627,6 +640,9 @@ impl Budgets {
                 if (*availability, note) != (self.availability.0, &self.availability.1) =>
             {
                 Some((&mut self.statuses, STATUS_REFILL))
+            }
+            ClientMsg::SetPlaying(playing) if *playing != self.playing => {
+                Some((&mut self.games, PLAYING_REFILL))
             }
             msg if is_manage(msg) => Some((&mut self.manage, MANAGE_REFILL)),
             ClientMsg::Watch { share, .. } if self.watching != Some(*share) => {
@@ -665,6 +681,7 @@ impl Budgets {
             ClientMsg::SetAvailability { availability, note } => {
                 self.availability = (*availability, note.clone());
             }
+            ClientMsg::SetPlaying(playing) => self.playing.clone_from(playing),
             ClientMsg::Watch { share, .. } => self.watching = Some(*share),
             ClientMsg::Unwatch => self.watching = None,
             _ => {}
@@ -1381,6 +1398,68 @@ mod tests {
         let mut want = all_at(Duration::ZERO, &others);
         want.push((newest, NEXT_STATUS));
         assert_eq!(got, want);
+    }
+
+    /// The game played has a budget of its own, apart from the
+    /// availability's, and of those that wait only the newest goes.
+    #[tokio::test(start_paused = true)]
+    async fn of_the_games_beyond_their_budget_only_the_newest_goes() {
+        let (mut link, _out, mut hub) = logged_in(1 << 20).await;
+        let set = |app| ClientMsg::SetPlaying(Game::new(app, "Dota 2", None));
+        // App 0 is none, as a session starts, and spends nothing.
+        let mut sent = vec![set(0)];
+        sent.extend((1..=PLAYING_BURST as u32).map(set));
+        let at = arrivals(&mut link, &mut hub, &sent).await;
+        assert_eq!(at, vec![Duration::ZERO; sent.len()]);
+
+        let away = ClientMsg::SetAvailability {
+            availability: Availability::Away,
+            note: None,
+        };
+        for msg in [&set(570), &away, &set(0)] {
+            link.send(msg).await.unwrap();
+        }
+        let start = Instant::now();
+        let mut got = Vec::new();
+        while let Ok(Some(ToHub::Act { act, .. })) = timeout(2 * PLAYING_REFILL, hub.recv()).await {
+            let Act::Msg(msg) = act else {
+                panic!("not a message")
+            };
+            got.push((msg, start.elapsed()));
+        }
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0], (away, Duration::ZERO));
+        assert_eq!(got[1].0, set(0));
+        assert!(got[1].1 >= PLAYING_REFILL, "{got:?}");
+    }
+
+    /// Only a game of Steam's with names that show passes.
+    #[tokio::test(start_paused = true)]
+    async fn a_game_that_does_not_hold_closes_with_bad_message() {
+        let long = "x".repeat(howl_proto::MAX_GAME_NAME_CHARS + 1);
+        let game = |app, name: &str, zh: Option<&str>| Game {
+            app,
+            name: name.into(),
+            name_zh: zh.map(Into::into),
+        };
+        for bad in [
+            game(0, "Dota 2", None),
+            game(1 << 31, "Dota 2", None),
+            game(570, "", None),
+            game(570, &long, None),
+            game(570, "Dota 2", Some("刀\n塔")),
+            game(570, "Dota 2", Some(&long)),
+        ] {
+            let (mut link, _out, _hub) = logged_in(1 << 20).await;
+            link.send(&ClientMsg::SetPlaying(Some(bad.clone())))
+                .await
+                .unwrap();
+            assert_eq!(
+                link.recv::<ServerMsg>().await.unwrap(),
+                ServerMsg::Closed(CloseReason::BadMessage),
+                "{bad:?}"
+            );
+        }
     }
 
     /// A note holds as a name does.
