@@ -27,6 +27,7 @@ fn two_cli_clients_share_an_avatar_and_a_picture() {
     let spawn = |name: &str, invite: &str| {
         let config = dir.path().join(name);
         Cli::spawn(&[
+            "--silent",
             "--config",
             config.to_str().unwrap(),
             "--name",

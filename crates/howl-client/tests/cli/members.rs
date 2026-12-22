@@ -17,6 +17,7 @@ fn two_cli_clients_exercise_invite_refusal_and_admin_actions() {
 
     // 1. Ann joins using the startup admin invite and becomes admin.
     let mut ann = Cli::spawn(&[
+        "--silent",
         "--config",
         ann_dir.to_str().unwrap(),
         "--name",
@@ -32,6 +33,7 @@ fn two_cli_clients_exercise_invite_refusal_and_admin_actions() {
     let addr_str = admin.addr.clone();
     let key_hex = howl_client::hex(&admin.key.0);
     let bob_uninvited = Cli::spawn(&[
+        "--silent",
         "--config",
         bob_dir.to_str().unwrap(),
         "--name",
@@ -52,6 +54,7 @@ fn two_cli_clients_exercise_invite_refusal_and_admin_actions() {
     let member_link = invite_line.strip_prefix("invite: ").unwrap().to_owned();
 
     let mut bob = Cli::spawn(&[
+        "--silent",
         "--config",
         bob_dir.to_str().unwrap(),
         "--name",
@@ -72,6 +75,7 @@ fn two_cli_clients_exercise_invite_refusal_and_admin_actions() {
 
     // 4. Cy joins with the same link: a member link stays open.
     let cy = Cli::spawn(&[
+        "--silent",
         "--config",
         cy_dir.to_str().unwrap(),
         "--name",
