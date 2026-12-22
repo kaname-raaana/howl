@@ -613,7 +613,8 @@ impl State {
         }
     }
 
-    /// Turns the watch page into fullscreen, its chat closed, or back.
+    /// Turns the watch page into fullscreen, its chat closed, or back,
+    /// where a chat beside the picture stays open.
     pub fn set_fullscreen(&self, on: bool) {
         let beside = !on && untracked(|| wide() && self.side_chat());
         self.reroute(|r| {
@@ -632,11 +633,21 @@ impl State {
         let Some(view) = untracked(|| self.watch_view()) else {
             return;
         };
-        if beside && untracked(|| self.fullscreen()) == Some(Orientation::Portrait) {
-            self.set_fullscreen(false);
-        } else {
-            self.reroute(|r| r.watching(WatchView { beside, ..view }));
-        }
+        let view = match untracked(|| self.fullscreen()) {
+            // A tablet may stay wide as the page comes back.
+            Some(Orientation::Portrait) if beside => WatchView {
+                fullscreen: false,
+                beside: untracked(wide),
+            },
+            Some(_) => WatchView { beside, ..view },
+            // A share that turned upright left fullscreen for its chat:
+            // closing the chat must not fill the screen again.
+            None => WatchView {
+                fullscreen: view.fullscreen && beside,
+                beside,
+            },
+        };
+        self.reroute(|r| r.watching(view));
     }
 
     /// Opens the room page for `place` (falling back to this user's current

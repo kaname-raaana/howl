@@ -3777,6 +3777,27 @@ fn fullscreen_follows_a_sharer_who_turns_their_phone() {
         until(&mut app, "the chat beside the picture again", |a| {
             system_ui(a) == LYING && a.count("id:close-chat") == 1 && draft(a)
         });
+
+        // On a page that stays wide, closing the chat of a share that
+        // turned upright keeps the page, and 聊天 over an upright picture
+        // in fullscreen opens the chat at once.
+        let (_, _, width, height) = place(&app, "id:page-watch");
+        app.set_viewport(size(px(width.max(height)), px(width.min(height))))
+            .unwrap();
+        phone.turn();
+        until(&mut app, "the page with its chat", |a| {
+            system_ui(a) == PAGE && a.count("id:close-chat") == 1
+        });
+        app.tap("id:close-chat");
+        until(&mut app, "the page alone", |a| {
+            system_ui(a) == PAGE && a.count("id:messages") == 0
+        });
+        watch_key(&mut app, "全屏");
+        until(&mut app, "upright fullscreen", |a| system_ui(a) == UPRIGHT);
+        watch_key(&mut app, "聊天");
+        until(&mut app, "the page and its chat", |a| {
+            system_ui(a) == PAGE && a.count("id:close-chat") == 1
+        });
         assert_eq!(xu.watchers(), 1, "{os:?}: one watch all along");
     });
 }

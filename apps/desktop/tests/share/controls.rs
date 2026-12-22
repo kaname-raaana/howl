@@ -105,6 +105,18 @@ fn a_retiring_stop_key_leaves_the_press_to_the_picture() {
     assert!(shown(&app));
 }
 
+/// The level's clip cuts nothing off the tick at 0 dB under the slider.
+#[test]
+fn the_volumes_tick_shows_whole() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
+    let (_, key_y, _, key_h) = place(&app, "id:share-mute");
+    let (_, y, _, h) = place(&app, "id:watch-controls >> id:zero");
+    let (_, clip_y, _, clip_h) = place(&app, "id:level-clip");
+    assert!(clip_y <= y && y + h <= clip_y + clip_h);
+    assert_eq!((clip_y, clip_h), (key_y, key_h));
+}
+
 #[test]
 fn full_screen_chat_reverses_and_reduced_motion_skips_the_exit() {
     use howl_ui::theme;

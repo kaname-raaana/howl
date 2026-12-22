@@ -724,8 +724,13 @@ fn sound(c: Controls) -> View {
             .on_press(move || c.mute()),
         )
         .child(
+            // As high as the keys: the tick at 0 dB and the focus ring
+            // reach past the slider.
             view()
+                .test_id("level-clip")
                 .overflow_hidden()
+                .h(px(theme::WATCH_KEY))
+                .justify_center()
                 .w(move || px(if level.is_open() { LEVEL_WIDTH } else { 0.0 }))
                 .child(when(
                     move || level.mounted(),
