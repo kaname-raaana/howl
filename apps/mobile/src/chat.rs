@@ -222,6 +222,8 @@ fn timeline(state: State) -> impl IntoElement {
                 .on_layout(move |b: &Bounds<Points>| {
                     let mut seen = at.get();
                     let content = b.size.height.0;
+                    let turned = b.size.width.0 != seen.width;
+                    seen.width = b.size.width.0;
                     if let Some(before) = seen.landing.take()
                         && content > before
                     {
@@ -231,6 +233,9 @@ fn timeline(state: State) -> impl IntoElement {
                     } else if !seen.opened && content > seen.view {
                         // Its end is known only now.
                         seen.opened = true;
+                        list.scroll_to_end(false);
+                    } else if turned && follow.with_untracked(|f| f.at_end()) {
+                        // The phone turned, and the messages wrap anew.
                         list.scroll_to_end(false);
                     }
                     seen.content = content;
@@ -285,6 +290,7 @@ fn timeline(state: State) -> impl IntoElement {
 struct Seen {
     offset: f32,
     content: f32,
+    width: f32,
     view: f32,
     /// The content's height before a page of older messages, until the
     /// page is laid out.
