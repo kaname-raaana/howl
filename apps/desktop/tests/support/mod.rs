@@ -8,6 +8,7 @@ pub mod keys;
 pub mod notes;
 pub mod path;
 pub mod pictures;
+pub mod steam;
 pub mod tray;
 pub mod video;
 
