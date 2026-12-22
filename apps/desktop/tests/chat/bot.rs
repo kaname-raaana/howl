@@ -1,17 +1,18 @@
-//! A bot, which the server marks: 机器人 after its name in its channel,
-//! after the people there, and on its messages, which keep it after it
-//! goes; its coming and going shows no notice.
+//! A bot, which the server marks: 机器人 after its name in the tree's
+//! group of bots, after the people, and on its messages, which keep it
+//! after it goes; its coming and going shows no notice.
 
 use howl_client::Scopes;
 use howl_client::harness::Extension;
 use howl_server::Keypair;
+use nsh_testing::Headless;
 
 use crate::support::drive::{message_row, named, open_chat, start, until};
 use crate::support::{Peer, id_of, members_only_server_granting};
 
 /// Drives `flows::BOT_MARK`.
 #[test]
-fn a_bot_shows_its_mark_in_its_channel_and_on_its_messages() {
+fn a_bot_shows_its_mark_in_its_group_and_on_its_messages() {
     crate::support::drives(&[howl_ui::flows::BOT_MARK]);
     let keys = Keypair::generate();
     let scopes = Scopes(Scopes::PRESENCE.0 | Scopes::CHAT_WRITE.0);
@@ -37,11 +38,21 @@ fn a_bot_shows_its_mark_in_its_channel_and_on_its_messages() {
     );
     until(&mut app, "Eve in", |a| named(a, "Eve").is_some());
     open_chat(&mut app);
+    let group = |a: &Headless| a.screen().count("id:bots").unwrap();
+    assert_eq!(group(&app), 0, "no bot, no group");
 
     let dice = Extension::open(addr, key, keys, None, "Dice", scopes);
-    until(&mut app, "Dice in 大厅 with its mark", |a| {
-        named(a, "Dice，机器人").is_some()
+    until(&mut app, "Dice in the bots' group with its mark", |a| {
+        a.screen()
+            .count("id:bots >> role:button[Dice，机器人]")
+            .unwrap()
+            == 1
     });
+    assert_eq!(
+        (app.screen().count("id:tree >> role:button[Dice，机器人]")).unwrap(),
+        1,
+        "in no channel too"
+    );
     let texts = app.screen().texts();
     let at = |t: &str| texts.iter().position(|s| *s == t).unwrap();
     assert!(
@@ -57,7 +68,7 @@ fn a_bot_shows_its_mark_in_its_channel_and_on_its_messages() {
     let said = message_row(&app, "掷出 4").unwrap();
     assert!(said.starts_with("Dice 机器人 "), "{said}");
     assert!(named(&app, "Dice 进入了频道").is_none(), "no notice");
-    // In its channel and on its message, the tag follows its name; the
+    // In its group and on its message, the tag follows its name; the
     // stage gives a bot that only chats no card.
     let texts = app.screen().texts();
     let tags = (texts.iter().enumerate())
@@ -68,12 +79,7 @@ fn a_bot_shows_its_mark_in_its_channel_and_on_its_messages() {
 
     drop(dice);
     // Its avatar on its message keeps opening its card.
-    until(&mut app, "Dice gone from its channel", |a| {
-        a.screen()
-            .count("id:tree >> role:button[Dice，机器人]")
-            .unwrap()
-            == 0
-    });
+    until(&mut app, "Dice and its group gone", |a| group(a) == 0);
     assert!(named(&app, "Dice 离开了频道").is_none(), "no notice");
     let said = message_row(&app, "掷出 4").unwrap();
     assert!(said.starts_with("Dice 机器人 "), "the mark stays: {said}");

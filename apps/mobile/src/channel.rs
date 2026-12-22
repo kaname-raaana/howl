@@ -167,8 +167,8 @@ fn chat_key(state: State) -> impl IntoElement {
         }))
 }
 
-/// Those of the channel shown who take a voice card, as every list
-/// orders them.
+/// The people in the voice of the channel shown, one voice card each, as
+/// every list orders them.
 fn people(state: State) -> Vec<UserId> {
     let Some((id, _)) = channel(state) else {
         return Vec::new();
@@ -176,7 +176,7 @@ fn people(state: State) -> Vec<UserId> {
     let Some(room) = state.live.room() else {
         return Vec::new();
     };
-    (scene::seated(&room, id).into_iter())
+    (scene::people_in(&room, id).into_iter())
         .map(|m| m.id)
         .collect()
 }

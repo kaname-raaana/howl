@@ -8,7 +8,7 @@
 set -u
 cd "$(dirname "$0")/.."
 jobs=${JOBS:-8}
-runner=$PWD/scripts/test-runner.sh
+runner=$PWD/scripts/test-runner
 logs=${GATE_LOGS:-target/gate}
 mkdir -p "$logs"
 
@@ -35,7 +35,7 @@ android() (
 
 # Runs one after another the test executables of lane $1 that stdin lists
 # (directory, target, executable), as cargo test does: in the package's
-# directory, through scripts/test-runner.sh, and with the toolchain's
+# directory, through scripts/test-runner, and with the toolchain's
 # libraries on the dylib path, which a proc-macro crate's unit tests link
 # libstd from.
 lane() {
@@ -45,6 +45,7 @@ lane() {
         case $dir in
             */apps/mobile) [ "$1" = phone ] ;;
             */apps/desktop) [ "$1" = desktop ] ;;
+            */howl-video | */howl-client) [ "$1" = video ] ;;
             *) [ "$1" = rest ] ;;
         esac || continue
         echo "     Running $name ($exe)"
@@ -59,7 +60,9 @@ lane() {
 # cargo test runs its test executables one after another. So the step
 # builds them as `cargo test --workspace` does and runs that build's own
 # executables in lanes side by side: the phone app's (the longest), the
-# desktop app's, the rest, and the doc tests. Each executable runs once,
+# desktop app's, the rest, and the doc tests. The video lane follows them:
+# on a Mac scripts/test-runner runs its hardware tests alone, which would
+# hold up the lane it is in until the others end. No executable runs twice,
 # and no lane builds again: a cargo test per lane would select other
 # targets, and cargo builds the crates again under other hashes when the
 # selection changes.
@@ -82,6 +85,10 @@ tests() {
     pids+=($!)
     for i in 0 1 2 3; do
         wait "${pids[$i]}" || status=1
+    done
+    names+=(video)
+    lane video <"$list" >"$logs/test-video.log" 2>&1 || status=1
+    for i in 0 1 2 3 4; do
         echo "== ${names[$i]}"
         cat "$logs/test-${names[$i]}.log"
     done

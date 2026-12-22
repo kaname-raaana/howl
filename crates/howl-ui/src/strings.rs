@@ -130,6 +130,8 @@ words! {
     PROFILE: "个人资料…", "Profile…";
     /// The people online on the server who are in no voice.
     NOT_IN_VOICE: "不在语音", "Not in voice";
+    /// The server's bots, a group of the channel tree and of the `@` list.
+    BOTS: "机器人", "Bots";
     MEMBERS: "成员", "Members";
     // The call's state, then the channel.
     CONNECTED: "已连接", "Connected";
@@ -334,7 +336,6 @@ words! {
     MENTION: "提到", "Mention";
     MENTION_HERE: "这个频道", "This channel";
     MENTION_ONLINE: "其他在线", "Online";
-    MENTION_BOTS: "机器人", "Bots";
     /// Puts a message's text on the clipboard.
     COPY: "复制", "Copy";
     /// Under a message the server did not take, only on the desktop; a
@@ -787,7 +788,7 @@ words! {
     EXTENSION_DISABLED: "已停用", "Disabled";
     // What an extension may do, as an admin grants it.
     PERMISSIONS: "权限", "Permissions";
-    SCOPE_PRESENCE: "出现在频道", "Appear in channels";
+    SCOPE_PRESENCE: "显示在机器人列表", "Appear in the bot list";
     SCOPE_CHAT_COMMANDS: "接收发给它的命令", "Receive its commands";
     SCOPE_CHAT_MENTIONS: "读取提到它的消息", "Read messages that mention it";
     SCOPE_CHAT_READ: "读取所有消息", "Read all messages";

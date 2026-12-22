@@ -1,13 +1,14 @@
 //! The card's first column: the shown server's name with its menu, 加入语音
 //! out of voice, and the invite key, then every channel with the people
-//! in its voice, and last 不在语音 with the people online in no voice. A
-//! press on a channel joins its voice, out of voice too; a right-click
-//! opens its menu: 查看消息, and for an admin 重命名 and 新建频道, which
-//! edit the name in place, and 删除频道.
+//! in its voice, then 不在语音 with the people online in no voice, and
+//! last 机器人 with the server's bots. A press on a channel joins its
+//! voice, out of voice too; a right-click opens its menu: 查看消息, and
+//! for an admin 重命名 and 新建频道, which edit the name in place, and
+//! 删除频道.
 //! A person in voice dragged onto another channel moves there (`drag`);
 //! the channel that would take them shows an accent outline.
 
-use howl_ui::core::{Channel, ChannelId, Member, Server, ServerKey};
+use howl_ui::core::{Channel, ChannelId, Member, Room, Server, ServerKey};
 use howl_ui::invite::FieldProblem;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
@@ -123,7 +124,8 @@ pub fn column(state: State) -> impl IntoElement {
                                     .px(px(theme::SPACE_4))
                             },
                         ))
-                        .child(out_of_voice(state)),
+                        .child(out_of_voice(state))
+                        .child(bots(state)),
                 ),
         )
         // The dock covers the column's foot; the guide's room sits on it.
@@ -537,19 +539,37 @@ fn channel(
         .child(each(members, |m| m.id, move |m, _| person(state, m)))
 }
 
-/// 不在语音, last in the tree while anyone online is in no voice: its
-/// heading, then each of them, as under a channel.
+/// 不在语音, after the channels while anyone online is in no voice.
 fn out_of_voice(state: State) -> impl IntoElement {
-    let people = move || {
-        (state.live.room())
-            .map(|r| scene::out_of_voice(&r))
-            .unwrap_or_default()
-    };
+    group(
+        state,
+        "not-in-voice",
+        "headphones-off",
+        strings::NOT_IN_VOICE,
+        scene::out_of_voice,
+    )
+}
+
+/// 机器人, last in the tree while a bot is online.
+fn bots(state: State) -> impl IntoElement {
+    group(state, "bots", "plug", strings::BOTS, scene::bots)
+}
+
+/// A group of the tree that is no channel, while `of` lists anyone: its
+/// heading, then each of them, as under a channel.
+fn group(
+    state: State,
+    id: &'static str,
+    mark: &'static str,
+    title: Word,
+    of: fn(&Room) -> Vec<Member>,
+) -> impl IntoElement {
+    let people = move || state.live.room().map(|r| of(&r)).unwrap_or_default();
     when(
         move || !people().is_empty(),
         move || {
             view()
-                .test_id("not-in-voice")
+                .test_id(id)
                 .child(
                     view()
                         .h(px(theme::ROW_CHANNEL))
@@ -557,11 +577,9 @@ fn out_of_voice(state: State) -> impl IntoElement {
                         .gap(px(theme::SPACE_4))
                         .flex_row()
                         .items_center()
-                        .child(icon("headphones-off", theme::ICON_ROW, move || {
-                            card_tertiary()
-                        }))
+                        .child(icon(mark, theme::ICON_ROW, card_tertiary))
                         .child(
-                            text(strings::NOT_IN_VOICE)
+                            text(title)
                                 .font(theme::FONT_BODY)
                                 .text_color(card_tertiary)
                                 .role(AccessibilityRole::Header)
@@ -574,8 +592,8 @@ fn out_of_voice(state: State) -> impl IntoElement {
     )
 }
 
-/// One person under their channel (28 high, one tree step in, on the
-/// guide line under the channel's icon): the avatar with the speaking
+/// One person or bot under their channel or group (28 high, one tree step
+/// in, on the guide line under its icon): the avatar with the speaking
 /// ring, the name, which a speaker shows strong in the accent, 你 after
 /// this user's, 机器人 after a bot's, then the 直播 tag and the mic or
 /// sound mark. A press or a right click opens their popover beside the

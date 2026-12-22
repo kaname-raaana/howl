@@ -57,7 +57,7 @@ impl Group {
         match self {
             Group::Here => strings::MENTION_HERE,
             Group::Online => strings::MENTION_ONLINE,
-            Group::Bots => strings::MENTION_BOTS,
+            Group::Bots => strings::BOTS,
         }
     }
 }

@@ -71,7 +71,7 @@ It works with `run` and `dev`.
 
 | Scope | Lets the bot |
 |---|---|
-| `presence` | show in the online list, in a channel, and `move` |
+| `presence` | show online, in the apps' list of bots, and `move` between channels |
 | `chat.mentions` | hear each chat message that mentions it |
 | `chat.read` | hear every chat message in every channel |
 | `chat.write` | `say` in any channel |

@@ -155,9 +155,10 @@ define_flows! {
     /// 检查更新 in settings and the new-version banner: checks signed release
     /// metadata, downloads with SHA-256 verification, and starts install.
     CHECK_UPDATE = "check_update",
-    /// The server marks a bot: 机器人 beside its name in the members list
-    /// and on its chat messages, after the people of its channel; its
-    /// coming and going plays no cue and shows no notice.
+    /// The server marks a bot: 机器人 beside its name in the channel tree,
+    /// which lists the bots in a group of their own after the people, and
+    /// on its chat messages; its coming and going plays no cue and shows
+    /// no notice.
     BOT_MARK = "bot_mark",
     /// `@` in the message field lists who is online: the people in the
     /// chat's channel, then the others, then the bots, filtered as the
