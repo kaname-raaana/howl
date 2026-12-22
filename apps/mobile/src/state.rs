@@ -133,16 +133,16 @@ pub enum Setting {
     Update,
 }
 
-/// How the watch page shows the watch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WatchView {
-    /// Under the page's header, with the channel's chat.
-    Page,
-    /// With no system bars or header. Over a picture that lies, `chat`
-    /// has the channel's chat beside it. An upright one leaves no room for
-    /// a chat beside it: one that turns upright with its chat open shows
-    /// on the page, whose chat is under it, until it lies again.
-    Fullscreen { chat: bool },
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WatchView {
+    /// With chat open, an upright share temporarily returns to the page to keep the draft in view.
+    fullscreen: bool,
+    /// Portrait pages always show chat below the picture, independent of this choice.
+    beside: bool,
+}
+
+pub fn wide() -> bool {
+    window().width.0 > window().height.0
 }
 
 /// A watch this user pressed 观看 for, until the core says it is on.
@@ -222,16 +222,11 @@ impl Route {
     /// The page on top shows the chat of the room page's channel: the chat
     /// page, or the watch page with its chat.
     pub fn shows_chat(self) -> bool {
-        matches!(
-            self,
-            Route::Room(
-                _,
-                Some(
-                    Over::Chat
-                        | Over::Watch(WatchView::Page | WatchView::Fullscreen { chat: true })
-                )
-            )
-        )
+        match self {
+            Route::Room(_, Some(Over::Chat)) => true,
+            Route::Room(_, Some(Over::Watch(view))) => view.beside || (!view.fullscreen && !wide()),
+            _ => false,
+        }
     }
 
     fn has_me(self) -> bool {
@@ -557,7 +552,7 @@ impl State {
 
     /// The watch in view gets its own page over the room page.
     pub fn open_watch(&self) {
-        self.reroute(|r| r.over_room(Over::Watch(WatchView::Page)));
+        self.reroute(|r| r.over_room(Over::Watch(WatchView::default())));
     }
 
     /// This user's own share fills its own page over the room page.
@@ -610,11 +605,9 @@ impl State {
     /// How the watch page lies while it fills the screen, as its picture
     /// does; `None` out of fullscreen.
     pub fn fullscreen(&self) -> Option<Orientation> {
-        let Some(WatchView::Fullscreen { chat }) = self.watch_view() else {
-            return None;
-        };
+        let view = self.watch_view().filter(|view| view.fullscreen)?;
         match self.watch().is_some_and(|w| w.upright()) {
-            true if chat => None,
+            true if view.beside => None,
             true => Some(Orientation::Portrait),
             false => Some(Orientation::Landscape),
         }
@@ -622,28 +615,27 @@ impl State {
 
     /// Turns the watch page into fullscreen, its chat closed, or back.
     pub fn set_fullscreen(&self, on: bool) {
-        let view = if on {
-            WatchView::Fullscreen { chat: false }
-        } else {
-            WatchView::Page
+        let beside = !on && untracked(|| wide() && self.side_chat());
+        self.reroute(|r| {
+            r.watching(WatchView {
+                fullscreen: on,
+                beside,
+            })
+        });
+    }
+
+    pub fn side_chat(&self) -> bool {
+        self.watch_view().is_some_and(|view| view.beside)
+    }
+
+    pub fn set_side_chat(&self, beside: bool) {
+        let Some(view) = untracked(|| self.watch_view()) else {
+            return;
         };
-        self.reroute(|r| r.watching(view));
-    }
-
-    /// Whether the chat stands beside the watch in fullscreen.
-    pub fn fullscreen_chat(&self) -> bool {
-        self.fullscreen().is_some()
-            && self.watch_view() == Some(WatchView::Fullscreen { chat: true })
-    }
-
-    /// Opens the chat of a watch in fullscreen: beside a picture that
-    /// lies, and under an upright one, back on the page. Out of
-    /// fullscreen, nothing changes.
-    pub fn open_fullscreen_chat(&self) {
-        match untracked(|| self.fullscreen()) {
-            Some(Orientation::Portrait) => self.set_fullscreen(false),
-            Some(_) => self.reroute(|r| r.watching(WatchView::Fullscreen { chat: true })),
-            None => {}
+        if beside && untracked(|| self.fullscreen()) == Some(Orientation::Portrait) {
+            self.set_fullscreen(false);
+        } else {
+            self.reroute(|r| r.watching(WatchView { beside, ..view }));
         }
     }
 
@@ -663,7 +655,7 @@ impl State {
         });
         let watch = (self.watch_asked.get_untracked())
             .filter(|a| a.server == place.server && target != NoteTarget::Chat)
-            .map(|_| Over::Watch(WatchView::Page));
+            .map(|_| Over::Watch(WatchView::default()));
         batch(|| {
             self.sheet.set(None);
             self.reroute(|_| page.map_or(Route::Root(None), |p| Route::Room(p, watch)));
@@ -935,6 +927,16 @@ pub fn start() -> Option<State> {
         Err(live::NotStarted::NewerData) => return None,
         Err(live::NotStarted::Io(e)) => panic!("the app's data directory is writable: {e}"),
     }
+    // A turn ends the landscape choice. Fullscreen follows the sharer independently of the window.
+    effect(move || {
+        if state
+            .watch_view()
+            .is_some_and(|v| !v.fullscreen && v.beside)
+            && !wide()
+        {
+            state.set_side_chat(false);
+        }
+    });
     effect(move || settle(state));
     follow_my_channel(state);
     end_peek(state);
@@ -1375,7 +1377,10 @@ pub(crate) mod tests {
             (
                 Route::Room(
                     room,
-                    Some(Over::Watch(WatchView::Fullscreen { chat: true })),
+                    Some(Over::Watch(WatchView {
+                        fullscreen: true,
+                        beside: true,
+                    })),
                 ),
                 Page::Room,
                 Route::Root(None),
@@ -1443,8 +1448,13 @@ pub(crate) mod tests {
             state.live.picked.set(Some(a.key));
             let over = |over| Route::Room(on(&a, 1), Some(over));
             let chat = over(Over::Chat);
-            let full = |chat| over(Over::Watch(WatchView::Fullscreen { chat }));
-            let page = over(Over::Watch(WatchView::Page));
+            let full = |beside| {
+                over(Over::Watch(WatchView {
+                    fullscreen: true,
+                    beside,
+                }))
+            };
+            let page = over(Over::Watch(WatchView::default()));
             for (from, to) in [
                 (page, page),
                 (full(true), full(true)),
