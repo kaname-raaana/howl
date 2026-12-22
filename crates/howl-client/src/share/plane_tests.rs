@@ -29,8 +29,8 @@ impl Video for Accepting {
         [Codec::H264].into_iter().collect()
     }
 
-    fn rewinds(&self) -> bool {
-        true
+    fn rewinds(&self) -> Option<usize> {
+        Some(16 << 20)
     }
 
     fn watch(&self, _: UserId, failed: Failed) -> Box<dyn Decoding> {
@@ -1144,6 +1144,55 @@ async fn a_watcher_tells_where_it_plays() {
     p.events.clear();
     p.command(ToPlane::Transport(Transport::Live));
     assert_eq!(p.events, [], "no change");
+}
+
+/// The core hears how far back the watch can go once each whole second,
+/// also of a still picture: up as it is kept, and 0 once a trim lets go
+/// of it all.
+#[tokio::test]
+async fn a_watcher_tells_how_far_back_it_can_go() {
+    let t = Instant::now();
+    let (mut p, mut peer) = watching(t).await;
+    let told = |p: &mut Bound| -> Vec<u32> {
+        let events = p.events.drain(..);
+        events
+            .filter_map(|e| match e {
+                PlaneEvent::Reach(seconds) => Some(seconds),
+                _ => None,
+            })
+            .collect()
+    };
+    let key = fragments(0, Codec::H264, true, b"i")
+        .unwrap()
+        .next()
+        .unwrap();
+    peer.send(0, &p, Packet::Fragment(key)).await;
+    take(&mut p, t).await;
+    p.tick(t);
+    assert_eq!(told(&mut p), [0; 0], "nothing to go back to yet");
+    let mut now = t;
+    while now < t + 5_500 * MS {
+        // The sharer's path stays.
+        if now >= t + 3 * S {
+            peer.send(0, &p, Packet::Path(LAN)).await;
+            take(&mut p, now).await;
+        }
+        now = p.deadline().expect("a watch").max(now + MS);
+        p.tick(now);
+    }
+    assert_eq!(told(&mut p), [1, 2, 3, 4, 5]);
+    let End::Watcher(watch) = &mut p.lanes.get_mut(&LaneId(1)).unwrap().end else {
+        panic!("the watcher's lane")
+    };
+    let large = VideoFrame {
+        codec: Codec::H264,
+        keyframe: false,
+        data: vec![0; 17 << 20],
+    };
+    watch.rewind.push(large, false, now);
+    p.tick(now);
+    p.tick(now + MS);
+    assert_eq!(told(&mut p), [0]);
 }
 
 /// A frame may fail in the decoder after `decode` returned, and a still

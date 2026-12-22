@@ -14,7 +14,7 @@ use nsh::{ComponentContext, Components, NativeComponent};
 use nsh_core::JsonValue;
 use nsh_core::prelude::native_components;
 
-use crate::{NAV_BAR_HIDDEN, SWITCH_VIEW};
+use crate::{NAV_BAR_HIDDEN, REWIND, SWITCH_VIEW};
 
 /// The device's video, which shows on the newest view of each screen.
 pub fn video() -> Option<Arc<dyn Video>> {
@@ -22,7 +22,7 @@ pub fn video() -> Option<Arc<dyn Video>> {
         |shows, picture| Screen::show(shows, &picture),
         Screen::clear,
     );
-    Some(Arc::new(video.rewinding()))
+    Some(Arc::new(video.rewinding(REWIND)))
 }
 
 /// A new view of its screen on each mount. The newest view's surface

@@ -593,13 +593,17 @@ fn the_transport_goes_to_the_plane_and_a_new_watch_plays_live() {
         paused: false,
     };
     t.event(A, link, plane(PlaneEvent::Playback(behind)));
-    assert_eq!(t.room(A).playback, behind);
+    t.event(A, link, plane(PlaneEvent::Reach(25)));
+    assert_eq!((t.room(A).playback, t.room(A).reach), (behind, 25));
     t.act(Action::Watch {
         server: A,
         share: Some(lobby_share(three.id).id),
     });
     t.event(A, link, watching(Some(three.id)));
-    assert_eq!(t.room(A).playback, Playback::Live);
+    assert_eq!((t.room(A).playback, t.room(A).reach), (Playback::Live, 0));
+    t.event(A, link, plane(PlaneEvent::Reach(3)));
+    t.event(A, link, plane(PlaneEvent::Watching(None)));
+    assert_eq!(t.room(A).reach, 0, "the watch ended");
 }
 
 /// Each link reads its stats only while the front end shows them, and

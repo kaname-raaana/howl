@@ -724,12 +724,13 @@ impl Sim {
         self.open_lane();
     }
 
-    /// The watcher keeps the share to go back in, as a phone does.
+    /// The watcher keeps the share to go back in, as in an app.
     fn rewinds(&mut self, rewinds: bool) {
         if let Some(l) = self.hosts[1].plane.lanes.get_mut(&LANE)
             && let End::Watcher(watch) = &mut l.end
         {
             watch.rewinds = rewinds;
+            watch.rewind = Rewind::new(64 << 20);
         }
     }
 
@@ -763,8 +764,11 @@ impl Sim {
                 self.next_frame += FRAME;
             }
             if let Some(at) = self.next_sound.filter(|at| *at <= self.now) {
-                // An Opus packet at the share's 128 kbit/s.
-                let sound = Item::Sound(self.number, vec![0x33; 320]);
+                // An Opus packet at the share's 128 kbit/s, which says the
+                // frame it goes with.
+                let mut packet = vec![0x33; 320];
+                packet[..4].copy_from_slice(&self.number.to_be_bytes());
+                let sound = Item::Sound(self.number, packet);
                 self.hosts[0].plane.captured(Ok(sound), self.now);
                 self.next_sound = Some(at + 20 * MS);
             }
@@ -1621,7 +1625,7 @@ struct Run {
     asks: Option<Duration>,
     /// The size of each keyframe, else six frames' worth.
     keyframe: Option<usize>,
-    /// The watcher keeps the share to go back in, as a phone does.
+    /// The watcher keeps the share to go back in, as in an app.
     rewinds: bool,
 }
 
@@ -1723,10 +1727,9 @@ fn keyframes_asked_every_10_s_do_not_lower_the_rate() {
     }
 }
 
-/// A sharer makes only the keyframes its watcher asks for: a desktop
-/// watcher, which keeps nothing to go back in, needs none after its
-/// first. A phone watcher keeps the share to go back in, and asks for
-/// one `KEY_LATE` after `KEY_EVERY` of frames since its newest.
+/// A sharer makes only the keyframes its watcher asks for: one that keeps
+/// nothing to go back in needs none after its first. One that keeps the
+/// share to go back in asks for one `KEY_LATE` after `KEY_EVERY` of frames since its newest.
 #[test]
 fn a_sharer_makes_only_the_keyframes_its_watcher_asks_for() {
     for rewinds in [false, true] {
@@ -1742,6 +1745,36 @@ fn a_sharer_makes_only_the_keyframes_its_watcher_asks_for() {
             assert_eq!(got.keys, 0, "{got:?}");
         }
         assert!(got.shown >= 0.99, "{got:?}");
+    }
+}
+
+/// A watcher that seeks 20 s back sees each frame and hears each packet
+/// 20 s after it came, the two in step, and as they come once live again.
+#[test]
+fn a_seek_moves_the_picture_and_the_sound_together() {
+    let mut sim = Sim::new(FAST, false);
+    sim.rewinds(true);
+    sim.next_sound = Some(sim.now);
+    sim.run(30.0);
+    for back in [20, 0] {
+        let (now, plane) = (sim.now, &mut sim.hosts[1].plane);
+        let Some(End::Watcher(watch)) = plane.lanes.get_mut(&LANE).map(|l| &mut l.end) else {
+            panic!("the watcher's lane")
+        };
+        assert!(watch.reach(now) >= 29, "{}", watch.reach(now));
+        watch.transport(Transport::To(back), now, &mut plane.heard);
+        sim.run(0.5);
+        let (since, heard) = (sim.now, sim.hosts[1].plane.heard.len());
+        sim.run(1.0);
+        let (shown, _) = sim.shown_since(since);
+        assert!((0.97..=1.03).contains(&shown), "{shown}");
+        let heard = &sim.hosts[1].plane.heard[heard..];
+        assert!((49..=51).contains(&heard.len()), "{}", heard.len());
+        let last = u32::from_be_bytes(heard.last().unwrap().packet[..4].try_into().unwrap());
+        let behind = |n: u32| f64::from(sim.number - n) / 60.0 - f64::from(back);
+        let (picture, sound) = (behind(sim.last_shown().unwrap()), behind(last));
+        assert!((0.0..0.1).contains(&picture), "{back} s: {picture}");
+        assert!((picture - sound).abs() < 0.05, "{picture} {sound}");
     }
 }
 

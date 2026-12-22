@@ -546,9 +546,13 @@ pub struct WatchLayers {
     pub chosen: Option<u8>,
 }
 
+/// The furthest behind live a watch plays, in seconds.
+pub const MAX_REACH: u32 = 60;
+
 /// What the user does to where the watched share plays, as a remote's
-/// keys do. Where the app's `Video::rewinds`, the device keeps up to the
-/// last minute of the share to go back in; elsewhere it does nothing.
+/// keys and its progress line do. Where the app's `Video::rewinds`, the
+/// device keeps up to the last minute of the share to go back in;
+/// elsewhere it does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
     /// Holds the picture and silences the sound.
@@ -560,6 +564,9 @@ pub enum Transport {
     /// live.
     Forward,
     Live,
+    /// To this many seconds behind live, at most to the oldest place
+    /// kept; 0 is `Live`. A held picture stays held at the new place.
+    To(u32),
 }
 
 /// Where the share this user watches plays.
@@ -1194,6 +1201,9 @@ pub struct Room {
     pub watch_layers: WatchLayers,
     /// Where the share `watching` shows plays.
     pub playback: Playback,
+    /// How many whole seconds behind live the watch can go now, at most
+    /// `MAX_REACH`: 0 while nothing is kept to go back in.
+    pub reach: u32,
     /// Why this user's last share or watch here ended or never began, for
     /// 3 s, or until the user shares or watches again.
     pub share_problem: Option<ShareProblem>,

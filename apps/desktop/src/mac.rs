@@ -82,6 +82,7 @@ fn video() -> DeviceVideo {
         move |shows, picture| shown[shows as usize].show(&picture),
         move |shows| cleared[shows as usize].clear(),
     )
+    .rewinding(howl_desktop::REWIND)
 }
 
 /// Icons the system has are SF Symbols; the AppKit test draws them so too.

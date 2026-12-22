@@ -507,6 +507,7 @@ impl Shares {
                 if new {
                     lanes.offer = (Vec::new(), None);
                     lanes.playback = Playback::Live;
+                    lanes.reach = 0;
                     let old = std::mem::replace(&mut lanes.sound, speaker);
                     fx.extend(old.map(Out::Forget));
                 }
@@ -519,6 +520,10 @@ impl Shares {
             }
             PlaneEvent::Playback(playback) => {
                 room.shares.playback = playback;
+                fx.server_changed();
+            }
+            PlaneEvent::Reach(seconds) => {
+                room.shares.reach = seconds;
                 fx.server_changed();
             }
             PlaneEvent::Stats(stats) => {
@@ -654,6 +659,8 @@ pub(super) struct Lanes {
     offer: (Vec<(u32, u32)>, Option<u8>),
     /// Where the watched share plays.
     pub(super) playback: Playback,
+    /// How many seconds behind live it can go.
+    pub(super) reach: u32,
     /// The media's speaker for the sound of that share: a new one for each
     /// watch, so no sound of an earlier one plays in its track.
     pub(super) sound: Option<u32>,
@@ -687,6 +694,7 @@ impl Lanes {
     pub(super) fn drop_lanes(&mut self, fx: &mut Fx) {
         self.watching = None;
         self.playback = Playback::Live;
+        self.reach = 0;
         self.watchers.clear();
         fx.extend(self.sound.take().map(Out::Forget));
     }
