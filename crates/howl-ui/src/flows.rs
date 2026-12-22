@@ -59,8 +59,8 @@ define_flows! {
     /// pauses in the background.
     SHARE = "share",
     /// A press on a sharer's 直播 badge shows their screen in the main area
-    /// (the phone: its tile on the room page, which a tap fills the page
-    /// with), and 停止观看 goes back to the call.
+    /// (the phone: its tile on the room page, which a tap opens on a page
+    /// with the channel's chat), and 停止观看 goes back to the call.
     WATCH = "watch",
     /// 移除服务器, confirmed, forgets a saved server on this device; the next
     /// saved server shows, or with none the card that adds one.

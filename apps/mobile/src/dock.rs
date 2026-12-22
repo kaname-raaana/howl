@@ -81,7 +81,7 @@ pub fn joins_voice(state: State) -> bool {
         .is_some_and(|s| scene::can_join_voice(&state.live.shown(s)))
 }
 
-/// Where a chat page's composer ends: above the keyboard while it is up,
+/// Where a chat's composer ends: above the keyboard while it is up,
 /// else above the home indicator or the navigation bar.
 pub fn page_end() -> f32 {
     let keyboard = keyboard_height().0;
@@ -92,13 +92,14 @@ pub fn page_end() -> f32 {
     }
 }
 
-/// Where floating notes stand: over the bars, and on a chat page over
-/// its field too, so a note never covers what the user types.
+/// Where floating notes stand: over the bars, and on a page with a chat
+/// over its field too, so a note never covers what the user types.
 pub fn notes_end(state: State) -> f32 {
     let l = &PHONE;
-    match state.top() {
-        Page::Chat => page_end() + l.hit + l.bar_stack_gap,
-        top => room(state, top),
+    if state.route.get().shows_chat() {
+        page_end() + l.hit + l.bar_stack_gap
+    } else {
+        room(state, state.top())
     }
 }
 

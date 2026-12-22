@@ -26,7 +26,7 @@ use crate::look::{
     square, styled, voice_mark, you_tag,
 };
 use crate::parts::menu_key;
-use crate::state::{Page, Sheet, Side, State};
+use crate::state::{Sheet, Side, State};
 
 pub fn page(state: State) -> impl IntoElement {
     let l = &PHONE;
@@ -205,8 +205,8 @@ pub fn notes(state: State) -> impl IntoElement {
         let copied = state
             .copied
             .with(|c| c.is_some_and(|c| c.server == server.key));
-        // The chat page on top shows who came and went in its channel.
-        let chat = (state.top() == Page::Chat && state.chat_server_key() == Some(server.key))
+        // The chat on screen shows who came and went in its channel.
+        let chat = (state.route.get().shows_chat() && state.chat_server_key() == Some(server.key))
             .then(|| state.channel_open())
             .flatten();
         let room = scene::notice_lines(&server, copied, chat);

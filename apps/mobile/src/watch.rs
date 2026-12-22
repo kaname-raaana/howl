@@ -1,18 +1,21 @@
-//! The share this user watches, filling a page pushed over its channel's:
-//! the picture over the sharer's face, and the line that says why there is
-//! none yet or any more; 统计信息 over it while on. At the header's end,
-//! 更多 offers 观看画质 and 统计信息, and 共享音量 opens the share's
-//! volume. Back returns to the channel's page, where the watch goes on in
-//! its tile. A tap on the picture shows its keys: 后退 10 秒, 播放 or 暂停,
+//! The share this user watches, on a page pushed over its channel's: the
+//! picture over the sharer's face, and the line that says why there is
+//! none yet or any more; 统计信息 over it while on. The channel's chat
+//! stands under the picture, or beside it on a screen wider than high. At
+//! the header's end are the mic key and 更多, with 观看画质 and 统计信息.
+//! Back returns to the channel's page, where the watch goes on in its
+//! tile. A tap on the picture shows its keys: 后退 10 秒, 播放 or 暂停,
 //! and 前进 10 秒 in the middle; 直播, or how far behind live it plays and
-//! 回到直播, at the bottom; 全屏 in the corner. Fullscreen turns the page
-//! to landscape with no system bars or header; back or the key turns it
-//! back.
+//! 回到直播, at the bottom; 共享音量 and 全屏 in the corner. Fullscreen
+//! turns the page to landscape with no system bars or header; the mic key
+//! stays over the picture, and 聊天 among the keys opens the chat beside
+//! it. Back or the key turns it back.
 
 use std::time::Duration;
 
 use howl_ui::core::Transport;
 use howl_ui::images::Face;
+use howl_ui::language::Word;
 use howl_ui::live::core;
 use howl_ui::media::{Shows, screen_view};
 use howl_ui::motion::{self, Feedback, Presence};
@@ -23,7 +26,9 @@ use nsh_base::MenuButtonItem;
 use nsh_core::PointerEvents;
 use nsh_core::prelude::*;
 
-use crate::look::{MONO, avatar, icon, ios, label, live_tag, picture_key, reach, square};
+use crate::call::{MicTone, has_mic, mic_glyph, mic_key, mic_tone};
+use crate::chat::{self, Fit};
+use crate::look::{MONO, avatar, dot, icon, ios, label, live_tag, picture_key, reach, square};
 use crate::parts::menu_key;
 use crate::state::{Page, Sheet, State};
 use howl_ui::theme::{DURATION_CONTROLS, PHONE, SPACE_3, colors, weight};
@@ -34,16 +39,68 @@ pub fn page(state: State) -> impl IntoElement {
     let visible = Presence::while_open(move || controls.shown.get());
     // NSH takes a page's orientations once, so the page is made again as
     // fullscreen flips: the core keeps the page and its views in place.
+    let fullscreen = computed(move || state.fullscreen());
     dynamic(move || {
-        let fullscreen = state.fullscreen();
+        let fullscreen = fullscreen.get();
         untracked(move || made(controls, visible, fullscreen))
     })
+}
+
+/// Where the watch page has the channel's chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatAt {
+    /// Under the picture, which is as wide as the page.
+    Under,
+    /// In a column at the right, which takes its width from the picture.
+    Beside,
+    /// Nowhere: fullscreen with its chat closed.
+    Closed,
+}
+
+impl ChatAt {
+    fn of(state: State) -> ChatAt {
+        if state.fullscreen() {
+            if state.fullscreen_chat() {
+                ChatAt::Beside
+            } else {
+                ChatAt::Closed
+            }
+        } else if wide() {
+            ChatAt::Beside
+        } else {
+            ChatAt::Under
+        }
+    }
+
+    /// What the screen's safe area takes from the picture at its left,
+    /// right and bottom: the page keeps a picture beside the chat clear of
+    /// the camera housing itself.
+    fn insets(self) -> (f32, f32, f32) {
+        let safe = safe_area();
+        match self {
+            ChatAt::Under => (0.0, 0.0, 0.0),
+            ChatAt::Beside => (0.0, 0.0, safe.bottom.0),
+            ChatAt::Closed => (safe.left.0, safe.right.0, safe.bottom.0),
+        }
+    }
+}
+
+/// The app is wider than high, as on a phone turned on its side.
+fn wide() -> bool {
+    window().width.0 > window().height.0
+}
+
+/// The height of a 16:9 picture as wide as the page.
+fn picture_height() -> f32 {
+    window().width.0 * 9.0 / 16.0
 }
 
 fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl IntoElement {
     let state = controls.state;
     let title = move || state.live.watch().map(|w| w.title()).unwrap_or_default();
     let l = &PHONE;
+    let at = computed(move || ChatAt::of(state));
+    let under = move || at.get() == ChatAt::Under;
     nsh_base::nav_page()
         .key("watch")
         .test_id("page-watch")
@@ -59,58 +116,181 @@ fn made(controls: Controls, visible: Presence<()>, fullscreen: bool) -> impl Int
             view()
                 .flex_row()
                 .items_center()
-                .child(more(state, true))
-                .child(volume_button(state)),
+                .child(when(move || has_mic(state), move || header_mic(state)))
+                .child(more(state, true)),
         )
         .on_dismiss(move || state.back_from(Page::Watch))
         .child(
             back_swipe(state, fullscreen, view())
                 .flex_1()
-                .relative()
-                .bg(move || stage(fullscreen))
+                .bg(move || {
+                    if under() {
+                        colors().surface_window
+                    } else {
+                        colors().surface_media
+                    }
+                })
+                .style_with(move |s| match at.get() {
+                    ChatAt::Under => s,
+                    ChatAt::Beside => s.flex_row().pl(safe_area().left),
+                    ChatAt::Closed => s.flex_row(),
+                })
                 .child(
-                    fill(view())
-                        .accessible(true)
-                        .role(AccessibilityRole::Image)
-                        .label(move || state.live.watch().map(|w| w.label()).unwrap_or_default())
-                        .test_id("share-view")
-                        .on_press(move || controls.toggle())
-                        .child(screen(
-                            Shows::Watch,
-                            move || sharer_face(state),
-                            if fullscreen {
-                                || colors().surface_media
-                            } else {
-                                || colors().surface_stage
-                            },
-                            Some(Line {
-                                state,
-                                size: l.row_title,
-                                ink: || colors().text_secondary,
-                            }),
-                        )),
+                    view()
+                        .relative()
+                        .overflow_hidden()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        // A split screen too short for the picture and the
+                        // composer takes from the picture.
+                        .style_with(move |s| match under() {
+                            true => s.h(px(picture_height())).flex_shrink(1.0),
+                            false => s.flex_1(),
+                        })
+                        .child(picture(controls))
+                        .child(crate::stats::plate(state, move || {
+                            let server = state.live.server().map(|s| s.key);
+                            let overlay = server.map(|k| state.live.watch_overlay(k));
+                            overlay.unwrap_or_else(|| stats::watched(None, &Default::default()))
+                        }))
+                        .child(when(
+                            move || visible.mounted(),
+                            move || keys(controls, visible),
+                        ))
+                        .children(
+                            fullscreen
+                                .then(|| when(move || has_mic(state), move || picture_mic(state))),
+                        ),
                 )
-                .child(crate::stats::plate(state, move || {
-                    let server = state.live.server().map(|s| s.key);
-                    let overlay = server.map(|k| state.live.watch_overlay(k));
-                    overlay.unwrap_or_else(|| stats::watched(None, &Default::default()))
-                }))
                 .child(when(
-                    move || visible.mounted(),
-                    move || keys(controls, visible),
+                    move || at.get() != ChatAt::Closed,
+                    move || {
+                        view()
+                            .style_with(move |s| match under() {
+                                true => s.flex_1().min_h(px(0.0)),
+                                false => {
+                                    let right = safe_area().right.0;
+                                    s.flex_none().w(px(l.watch_chat + right)).pr(px(right))
+                                }
+                            })
+                            .bg(move || colors().surface_window)
+                            .children(fullscreen.then(|| chat_head(state)))
+                            .child(chat::body(state, chat_fit(fullscreen)))
+                    },
                 ))
                 .children((fullscreen && !ios()).then(|| native(crate::NAV_BAR_HIDDEN))),
         )
 }
 
-/// Around the picture: the page's stage, or in fullscreen the dark of a
-/// video's.
-fn stage(fullscreen: bool) -> Rgba {
+fn chat_fit(fullscreen: bool) -> Fit {
+    let head = || safe_area().top.0 + PHONE.hit;
     if fullscreen {
-        colors().surface_media
+        Fit {
+            above: head,
+            attaches: false,
+        }
     } else {
-        colors().surface_stage
+        Fit {
+            above: || {
+                let picture = if wide() { 0.0 } else { picture_height() };
+                safe_area().top.0 + PHONE.hit + picture
+            },
+            attaches: true,
+        }
     }
+}
+
+/// 聊天 over the chat beside the picture in fullscreen, with the key that
+/// closes it.
+fn chat_head(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    view()
+        .flex_none()
+        .mt(move || safe_area().top)
+        .h(px(l.hit))
+        .pl(px(l.page))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .text_color(move || colors().text_primary)
+        .child(
+            label(strings::CHAT, l.name)
+                .font_weight(weight(l.bold))
+                .role(AccessibilityRole::Header),
+        )
+        .child(
+            square(l.hit)
+                .rounded_full()
+                .key_feedback()
+                .role(AccessibilityRole::Button)
+                .label(strings::HIDE_CHAT)
+                .test_id("close-chat")
+                .on_press(move || state.set_fullscreen_chat(false))
+                .child(icon("x", l.icon_row)),
+        )
+}
+
+/// The call bar's mic key as a key of the header: its glyph alone takes
+/// the color.
+fn header_mic(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let key = square(l.hit)
+        .rounded_full()
+        .text_color(move || match mic_tone(state) {
+            MicTone::Off => colors().danger,
+            MicTone::Sending => colors().accent_text,
+            MicTone::On => colors().text_primary,
+        })
+        .child(motion::symbol(
+            move || mic_glyph(state),
+            move |name| icon(name, l.icon),
+        ));
+    mic_key(state, key).test_id("watch-mic")
+}
+
+/// The call bar's mic key over a picture in fullscreen, where no header
+/// has it. It stays as the other keys hide.
+fn picture_mic(state: State) -> impl IntoElement {
+    let l = &PHONE;
+    let fill = move || match mic_tone(state) {
+        MicTone::Off => (colors().danger, colors().danger_on),
+        MicTone::Sending => (colors().accent, colors().accent_on),
+        MicTone::On => (colors().fill_on_picture, colors().text_on_accent),
+    };
+    let key = square(l.hit)
+        .rounded_full()
+        .bg(move || fill().0)
+        .text_color(move || fill().1)
+        .child(motion::symbol(
+            move || mic_glyph(state),
+            move |name| icon(name, l.icon),
+        ));
+    view()
+        .absolute()
+        .top(move || px(safe_area().top.0 + l.tile_inset))
+        .right(move || px(ChatAt::of(state).insets().1 + l.tile_inset))
+        .child(mic_key(state, key).test_id("watch-mic"))
+}
+
+/// The watched picture; a tap shows its keys or hides them.
+fn picture(controls: Controls) -> impl IntoElement {
+    let state = controls.state;
+    fill(view())
+        .accessible(true)
+        .role(AccessibilityRole::Image)
+        .label(move || state.live.watch().map(|w| w.label()).unwrap_or_default())
+        .test_id("share-view")
+        .on_press(move || controls.toggle())
+        .child(screen(
+            Shows::Watch,
+            move || sharer_face(state),
+            || colors().surface_media,
+            Some(Line {
+                state,
+                size: PHONE.row_title,
+                ink: || colors().media_text,
+            }),
+        ))
 }
 
 /// In fullscreen on iOS, a swipe in from the left edge leaves fullscreen,
@@ -192,9 +372,10 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
     let state = controls.state;
     let watch = move || state.live.watch();
     let live = move || watch().is_none_or(|w| w.behind().is_none());
+    let insets = move || ChatAt::of(state).insets();
     let paused = computed(move || watch().is_some_and(|w| w.paused()));
     let p = visible.progress;
-    let step = move |glyph, word: howl_ui::language::Word, id, transport| {
+    let step = move |glyph, word: Word, id, transport| {
         picture_key(glyph, l.step_key, l.step_icon)
             .label(word)
             .test_id(id)
@@ -264,8 +445,8 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
         .child(
             view()
                 .absolute()
-                .left(move || px(safe_area().left.0 + l.tile_inset))
-                .bottom(move || px(safe_area().bottom.0 + l.tile_inset))
+                .left(move || px(insets().0 + l.tile_inset))
+                .bottom(move || px(insets().2 + l.tile_inset))
                 .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
                 .child(
                     when(live, || {
@@ -277,32 +458,109 @@ fn keys(controls: Controls, visible: Presence<()>) -> impl IntoElement {
         .child(
             view()
                 .absolute()
-                .right(move || px(safe_area().right.0 + l.tile_inset))
-                .bottom(move || px(safe_area().bottom.0 + l.tile_inset))
+                .right(move || px(insets().1 + l.tile_inset))
+                .bottom(move || px(insets().2 + l.tile_inset))
                 .bind_translate_y(&p.interpolate(&[0.0, 1.0], &[l.tile_inset, 0.0]))
+                .flex_row()
+                .gap(px(l.picture_keys_gap))
+                .child(when(
+                    move || ChatAt::of(state) == ChatAt::Closed,
+                    move || chat_key(controls),
+                ))
+                .child(volume_key(controls))
                 .child(fullscreen_key(controls)),
         )
 }
 
-/// 全屏 over the picture, or 退出全屏 in fullscreen.
-fn fullscreen_key(controls: Controls) -> impl IntoElement {
+/// A small key in the picture's corner, its glyph and name as `face`
+/// gives them. Its touches reach the touch target, half way to the key
+/// beside it.
+fn corner_key(
+    controls: Controls,
+    face: impl Fn() -> (&'static str, String) + 'static,
+    id: &'static str,
+    press: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
     let l = &PHONE;
-    let state = controls.state;
-    let on = move || state.fullscreen();
+    let face = computed(face);
+    let side = Points(l.picture_keys_gap / 2.0);
     dynamic(move || {
-        let (glyph, word) = match on() {
-            true => ("fullscreen-exit", strings::EXIT_FULLSCREEN),
-            false => ("fullscreen", strings::FULLSCREEN),
-        };
+        let (glyph, name) = face.get();
         picture_key(glyph, l.tile_close, l.icon_small_key)
-            .hit_slop(reach(l.tile_close))
-            .label(word)
-            .test_id("fullscreen")
+            .hit_slop(EdgeInsets {
+                left: side,
+                right: side,
+                ..reach(l.tile_close)
+            })
+            .label(name)
+            .test_id(id)
             .on_press(move || {
                 controls.touch();
-                state.set_fullscreen(!untracked(on));
+                press();
             })
     })
+}
+
+/// 聊天 opens the chat beside the picture, with a dot while it holds what
+/// this user has not seen.
+fn chat_key(controls: Controls) -> impl IntoElement {
+    let l = &PHONE;
+    let state = controls.state;
+    let unread = move || state.chat_news();
+    let name = move || match unread() {
+        true => strings::spoken(&[strings::CHAT.get(), strings::NEW_MESSAGES.get()]),
+        false => strings::CHAT.get().to_owned(),
+    };
+    view()
+        .relative()
+        .child(corner_key(
+            controls,
+            move || ("message", name()),
+            "open-chat-beside",
+            move || state.set_fullscreen_chat(true),
+        ))
+        .child(when(unread, move || {
+            view()
+                .absolute()
+                .top(px(0.0))
+                .right(px(0.0))
+                .pointer_events(PointerEvents::None)
+                .child(dot(l.unread_dot).test_id("chat-unread"))
+        }))
+}
+
+/// 共享音量 opens the share's volume; the speaker is struck through while
+/// the share is muted.
+fn volume_key(controls: Controls) -> impl IntoElement {
+    let state = controls.state;
+    let glyph = move || match state.live.share_volume().muted {
+        true => "speaker-off",
+        false => "speaker",
+    };
+    corner_key(
+        controls,
+        move || (glyph(), strings::SHARE_VOLUME.get().to_owned()),
+        "share-volume",
+        move || state.sheet.set(Some(Sheet::ShareVolume)),
+    )
+}
+
+/// 全屏 over the picture, or 退出全屏 in fullscreen.
+fn fullscreen_key(controls: Controls) -> impl IntoElement {
+    let state = controls.state;
+    let face = move || match state.fullscreen() {
+        true => ("fullscreen-exit", strings::EXIT_FULLSCREEN),
+        false => ("fullscreen", strings::FULLSCREEN),
+    };
+    corner_key(
+        controls,
+        move || {
+            let (glyph, word) = face();
+            (glyph, word.get().to_owned())
+        },
+        "fullscreen",
+        move || state.set_fullscreen(!untracked(|| state.fullscreen())),
+    )
 }
 
 /// How far behind live the watch plays, on a key that goes back to live.
@@ -476,22 +734,4 @@ fn fill<E: Styled>(e: E) -> E {
         .bottom(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-}
-
-/// The speaker, struck through while the share is muted.
-fn volume_button(state: State) -> impl IntoElement {
-    let l = &PHONE;
-    let muted = move || state.live.share_volume().muted;
-    square(l.hit)
-        .rounded_full()
-        .key_feedback()
-        .text_color(move || colors().text_primary)
-        .role(AccessibilityRole::Button)
-        .label(strings::SHARE_VOLUME)
-        .test_id("share-volume")
-        .on_press(move || state.sheet.set(Some(Sheet::ShareVolume)))
-        .child(motion::symbol(
-            move || if muted() { "speaker-off" } else { "speaker" },
-            move |name| icon(name, l.icon),
-        ))
 }

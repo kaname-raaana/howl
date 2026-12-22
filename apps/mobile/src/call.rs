@@ -463,11 +463,63 @@ fn share(state: State) -> impl IntoElement {
 }
 
 fn mic(state: State) -> impl IntoElement {
-    let sound_off = move || state.live.sound_off();
+    let fill = move || match mic_tone(state) {
+        MicTone::Off => (colors().danger, colors().danger_on),
+        MicTone::Sending => (colors().accent, colors().accent_on),
+        MicTone::On => (
+            styled(colors().fill_key, colors().surface_card),
+            colors().text_primary,
+        ),
+    };
+    mic_key(state, key(fill, move || mic_glyph(state))).test_id("mic")
+}
+
+/// Whether the mic key stands on a page over the room page: while the
+/// room page has the call bar, whose key it is.
+pub fn has_mic(state: State) -> bool {
+    crate::dock::room_foot(state) == Some(crate::dock::Foot::Call)
+}
+
+/// What the color of a mic key says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicTone {
+    /// Muted, with the sound off, or with no microphone: red.
+    Off,
+    /// This user's voice goes out: the accent.
+    Sending,
+    On,
+}
+
+pub fn mic_tone(state: State) -> MicTone {
+    if mic_off(state) {
+        MicTone::Off
+    } else if state.live.sending() {
+        MicTone::Sending
+    } else {
+        MicTone::On
+    }
+}
+
+fn mic_off(state: State) -> bool {
+    state.live.voice_status().mic != MicButton::Toggle { muted: false } || state.live.sound_off()
+}
+
+/// The glyph of a mic key.
+pub fn mic_glyph(state: State) -> &'static str {
+    match state.live.voice_status().mic {
+        MicButton::Error(_) => "alert",
+        MicButton::Toggle { muted: true } => "mic-off",
+        MicButton::Toggle { muted: false } if state.live.sound_off() => "mic-off",
+        MicButton::Toggle { muted: false } => "mic",
+    }
+}
+
+/// Makes `key`, which shows `mic_tone` and `mic_glyph`, the mic key: its
+/// name and state, a tap that mutes, and in 按键说话 a hold that talks.
+pub fn mic_key(state: State, key: View) -> View {
     let button = move || state.live.voice_status().mic;
-    let muted = move || button() == MicButton::Toggle { muted: true };
     let problem = move || matches!(button(), MicButton::Error(_));
-    let off = move || button() != MicButton::Toggle { muted: false } || sound_off();
+    let off = move || mic_off(state);
     let by_key = move || state.live.settings.with(|s| shows_talk_button(s.as_ref()));
     let held = move || state.live.talk.with(|t| t.held);
     let hold = |down| {
@@ -541,58 +593,33 @@ fn mic(state: State) -> impl IntoElement {
         }
     };
     let talks = move || by_key() && !off();
-    let face = move || {
-        if problem() {
-            "alert"
-        } else if muted() || sound_off() {
-            "mic-off"
-        } else {
-            "mic"
-        }
-    };
-    key(
-        move || {
-            if off() {
-                (colors().danger, colors().danger_on)
-            } else if state.live.sending() {
-                (colors().accent, colors().accent_on)
+    key.key_feedback()
+        .role(AccessibilityRole::Button)
+        .label(move || {
+            if talks() {
+                strings::HOLD_TO_TALK
             } else {
-                (
-                    styled(colors().fill_key, colors().surface_card),
-                    colors().text_primary,
-                )
+                button().label()
             }
-        },
-        face,
-    )
-    .key_feedback()
-    .role(AccessibilityRole::Button)
-    .label(move || {
-        if talks() {
-            strings::HOLD_TO_TALK
-        } else {
-            button().label()
-        }
-        .get()
-    })
-    // In 按键说话 the key says whether it talks; else whether it mutes.
-    .accessibility_state(move || AccessibilityState {
-        pressed: match button() {
-            _ if talks() => Some(if held() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            MicButton::Toggle { muted: true } => Some(Checked::True),
-            MicButton::Toggle { muted: false } => Some(Checked::False),
-            MicButton::Error(_) => None,
-        },
-        ..AccessibilityState::default()
-    })
-    .test_id("mic")
-    .on_press_down(down)
-    .on_press_up(up)
-    .on_press(pressed)
+            .get()
+        })
+        // In 按键说话 the key says whether it talks; else whether it mutes.
+        .accessibility_state(move || AccessibilityState {
+            pressed: match button() {
+                _ if talks() => Some(if held() {
+                    Checked::True
+                } else {
+                    Checked::False
+                }),
+                MicButton::Toggle { muted: true } => Some(Checked::True),
+                MicButton::Toggle { muted: false } => Some(Checked::False),
+                MicButton::Error(_) => None,
+            },
+            ..AccessibilityState::default()
+        })
+        .on_press_down(down)
+        .on_press_up(up)
+        .on_press(pressed)
 }
 
 /// 关闭声音 and 打开声音: sound off also mutes, and sound on brings the

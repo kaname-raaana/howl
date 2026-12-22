@@ -1,8 +1,8 @@
-//! The chat page of the room page's channel, pushed over it: the
-//! messages, older ones as the user scrolls up, and a composer with the
-//! field and its send key, then a picture key and a file key; the
-//! keyboard's send key sends too. In voice or out of it, a message goes to
-//! the channel the page shows.
+//! The chat of the room page's channel, on a page of its own pushed over
+//! it and on the watch page: the messages, older ones as the user scrolls
+//! up, and a composer with the field and its send key, then a picture key
+//! and a file key; the keyboard's send key sends too. In voice or out of
+//! it, a message goes to the channel the page shows.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -41,7 +41,6 @@ fn channel(state: State) -> String {
 type Row = (Head, Message);
 
 pub fn page(state: State) -> impl IntoElement {
-    let l = &PHONE;
     nsh_base::nav_page()
         .key("chat")
         .test_id("page-chat")
@@ -51,23 +50,49 @@ pub fn page(state: State) -> impl IntoElement {
         .header_style_with(crate::look::header)
         .header_shadow_visible(false)
         .on_dismiss(move || state.back_from(Page::Chat))
+        .child(body(
+            state,
+            Fit {
+                above: || safe_area().top.0 + PHONE.hit,
+                attaches: true,
+            },
+        ))
+}
+
+/// Where a chat stands.
+#[derive(Clone, Copy)]
+pub struct Fit {
+    /// From the top of the screen to the chat's: a list over the composer
+    /// ends below it.
+    pub above: fn() -> f32,
+    /// The composer has the picture key and the file key.
+    pub attaches: bool,
+}
+
+/// The messages over the composer, which ends above the keyboard or the
+/// screen's end. It fills the column it is in: the messages give way.
+pub fn body(state: State, fit: Fit) -> View {
+    let l = &PHONE;
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .bg(move || colors().surface_window)
+        .child(
+            when(
+                move || state.chat_open(),
+                move || view().flex_1().min_h(px(0.0)).child(timeline(state)),
+            )
+            .otherwise(|| view().flex_1()),
+        )
+        .child(when(
+            move || state.chat_open(),
+            move || composer(state, fit),
+        ))
         .child(
             view()
-                .flex_1()
-                .bg(move || colors().surface_window)
-                .child(
-                    when(
-                        move || state.chat_open(),
-                        move || view().flex_1().child(timeline(state)),
-                    )
-                    .otherwise(|| view().flex_1()),
-                )
-                .child(when(move || state.chat_open(), move || composer(state)))
-                .child(
-                    view()
-                        .h(move || px(crate::dock::page_end()))
-                        .mt(px(l.bar_stack_gap)),
-                ),
+                .flex_none()
+                .h(move || px(crate::dock::page_end()))
+                .mt(px(l.bar_stack_gap)),
         )
 }
 
@@ -91,7 +116,7 @@ fn title(state: State) -> impl IntoElement {
         )
 }
 
-pub fn timeline(state: State) -> impl IntoElement {
+fn timeline(state: State) -> impl IntoElement {
     // Rows change only with the chat and the channels' names, so the
     // room's other changes (a mute, speech) neither redraw nor scroll the
     // list.
@@ -700,6 +725,7 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
     };
     view()
         .w(move || px(size().0))
+        .max_w(relative(1.0))
         .h(move || px(size().1))
         .rounded(px(l.radius_media))
         .border(px(l.hairline))
@@ -744,13 +770,13 @@ fn picture_box(state: State, row: ReadSignal<Row>) -> impl IntoElement {
 }
 
 /// The message field with its send key at its end, then the picture key
-/// and the file key, in the page's flow above the keyboard; the
-/// keyboard's send key sends too. Why a chosen image or file was of no
+/// and the file key where `fit` has them, in the page's flow above the
+/// keyboard; the keyboard's send key sends too. Why a chosen image or file was of no
 /// use floats above them, so nothing moves, as do the list of whom a
 /// mention may name while the user writes one, the list of the bots'
 /// commands while the draft starts with one, and whose a command held in
 /// a message is.
-pub fn composer(state: State) -> impl IntoElement {
+fn composer(state: State, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     let drafts = state.live.drafts;
     let input = Field::new();
@@ -878,11 +904,12 @@ pub fn composer(state: State) -> impl IntoElement {
     .child(send_key);
     view()
         .relative()
+        .flex_none()
         .px(px(l.room_x))
         .child(unsent(state))
         .child(whose(state, move || picker.shows() || commands.shows()))
-        .child(mention_list(picker))
-        .child(command_list(commands))
+        .child(mention_list(picker, fit))
+        .child(command_list(commands, fit))
         .child(
             view()
                 .min_h(px(l.touch))
@@ -890,8 +917,7 @@ pub fn composer(state: State) -> impl IntoElement {
                 .items_center()
                 .gap(px(l.room_gap))
                 .child(field)
-                .child(image)
-                .child(file),
+                .children(fit.attaches.then_some([image, file]).into_iter().flatten()),
         )
 }
 
@@ -899,7 +925,7 @@ pub fn composer(state: State) -> impl IntoElement {
 /// the field has the focus: by group, `picker::SHOWN` rows, then it
 /// scrolls.
 /// A tap picks, and the keyboard stays up.
-fn mention_list(picker: Picker) -> impl IntoElement {
+fn mention_list(picker: Picker, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     when(
         move || picker.shows(),
@@ -922,7 +948,7 @@ fn mention_list(picker: Picker) -> impl IntoElement {
                 scroll()
                     // A tap would only put the keyboard down.
                     .keyboard_taps(KeyboardTaps::Always)
-                    .max_h(move || px(list_height(&picker.rows())))
+                    .max_h(move || px(list_height(&picker.rows(), fit)))
                     .child(each(
                         move || picker.rows(),
                         |r: &mention::Row| r.id,
@@ -934,25 +960,24 @@ fn mention_list(picker: Picker) -> impl IntoElement {
 }
 
 /// The height of the rows the list shows before it scrolls, with the
-/// heads among them, within the room between the page's header and the
+/// heads among them, within the room between the chat's top and the
 /// composer: above the keyboard of a small phone, six rows would run past
 /// the top of the screen, where no scroll reaches them.
-fn list_height(rows: &[mention::Row]) -> f32 {
+fn list_height(rows: &[mention::Row], fit: Fit) -> f32 {
     let l = &PHONE;
     let head = l.mention_head_top + l.mention_head_line + l.mention_head_bottom;
     let rows: f32 = (rows.iter().take(picker::SHOWN))
         .map(|r| l.mention_row + if r.opens { head } else { 0.0 })
         .sum();
-    rows.min(list_room())
+    rows.min(list_room(fit))
 }
 
 /// The most a list over the composer may take: the room between the
-/// page's header and the composer, at least one row.
-fn list_room() -> f32 {
+/// chat's top and the composer, at least one row.
+fn list_room(fit: Fit) -> f32 {
     let l = &PHONE;
-    // The header, the composer's row and its gaps, the list's padding.
-    let taken = safe_area().top.0
-        + l.hit
+    // The composer's row and its gaps, the list's padding.
+    let taken = (fit.above)()
         + crate::dock::page_end()
         + l.touch
         + 3.0 * l.bar_stack_gap
@@ -1027,7 +1052,7 @@ fn mention_row(picker: Picker, row: ReadSignal<mention::Row>) -> View {
 /// `/` and the name typed so far, over the composer's row as the mention
 /// list floats: `picker::SHOWN` rows, then it scrolls. A tap writes the
 /// command and records its bot, and the keyboard stays up.
-fn command_list(picker: slash::Picker) -> impl IntoElement {
+fn command_list(picker: slash::Picker, fit: Fit) -> impl IntoElement {
     let l = &PHONE;
     when(
         move || picker.shows(),
@@ -1052,7 +1077,7 @@ fn command_list(picker: slash::Picker) -> impl IntoElement {
                     .keyboard_taps(KeyboardTaps::Always)
                     .max_h(move || {
                         let shown = picker.rows().len().min(picker::SHOWN);
-                        px((shown as f32 * l.mention_row).min(list_room()))
+                        px((shown as f32 * l.mention_row).min(list_room(fit)))
                     })
                     .child(each(
                         move || picker.rows(),
