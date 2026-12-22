@@ -52,8 +52,7 @@ use nsh_core::prelude::*;
 /// The most bytes a watch keeps to go back in: what a phone spares. It
 /// holds a minute of a share that sends under about 2 Mbit/s, and about
 /// 16 s at the 8 Mbit/s a 1080p60 share is given.
-#[cfg(any(target_os = "android", target_os = "ios"))]
-const REWIND: usize = 16 << 20;
+pub const REWIND: usize = 16 << 20;
 
 /// The platform's own on / off switch, which only draws: `parts::toggle`
 /// takes its presses.
