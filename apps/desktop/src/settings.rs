@@ -31,6 +31,7 @@ use crate::controls::{
     switch,
 };
 use crate::parts::{AVATAR_WORDS, Typeset, bad_image, icon, image_menu, seen};
+use crate::playing::reads_games;
 use crate::state::{Page, State};
 
 impl Page {
@@ -987,9 +988,9 @@ fn theme_card(a: Appearance) -> impl IntoElement {
         )
 }
 
-/// 身份: this user's picture and name on every server, and the status
-/// text where a server knows it, then the name on each server where it
-/// differs.
+/// 身份: this user's picture and name on every server, the status text
+/// where a server knows it, and 显示正在玩的游戏 where this device can read
+/// the game, then the name on each server where it differs.
 fn identity(state: State) -> impl IntoElement {
     let global = move || state.live.global_name();
     let set = move || {
@@ -1032,6 +1033,7 @@ fn identity(state: State) -> impl IntoElement {
                     .child(setting_row(strings::STATUS_TEXT, status_field(state)))
             },
         ))
+        .child(when(reads_games, move || share_game(state)))
         .child(dynamic(move || {
             let line = state.live.bad_image_line()?;
             Some(note_row(bad_image(line)))
@@ -1049,6 +1051,30 @@ fn identity(state: State) -> impl IntoElement {
             },
         ))
         .child(identity_file(state))
+}
+
+/// 显示正在玩的游戏, and under it who sees the game and which games show.
+fn share_game(state: State) -> impl IntoElement {
+    view()
+        .child(separator())
+        .child(setting_row(
+            strings::SHARE_GAME,
+            switch(
+                strings::SHARE_GAME,
+                move || state.live.share_game(),
+                move |on| {
+                    core(|c| c.set_share_game(on));
+                },
+            ),
+        ))
+        .child(
+            text(strings::SHARE_GAME_NOTE)
+                .font(theme::FONT_NOTE)
+                .text_color(move || colors().text_secondary)
+                .px(px(theme::SPACE_8))
+                .pb(px(theme::SPACE_3))
+                .role(AccessibilityRole::Text),
+        )
 }
 
 /// 身份文件: 导出身份… and 导入身份…, what one device online means, the

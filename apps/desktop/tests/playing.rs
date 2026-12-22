@@ -1,42 +1,28 @@
 //! 正在玩, from Steam's files on this device to what another member sees:
-//! nothing while the user does not share it, the game once they do, and
-//! none as it ends or they stop.
+//! nothing while 显示正在玩的游戏 is off, as it starts, the game once the
+//! user turns it on, and none as the game ends or they turn it off. 身份
+//! has the switch only where the device can read the game, which holds for
+//! the whole process, so this binary holds this one test.
 
 mod support;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use howl_desktop::Steam;
 use howl_ui::core::Game;
-use howl_ui::live::core;
-use howl_ui::task;
-use nsh_core::element::Root;
+use nsh_core::Checked;
 use nsh_core::platform::Os;
-use nsh_core::prelude::*;
-use nsh_engine::EngineConfig;
-use support::drive::{Driver, engine, until};
+use nsh_testing::Headless;
+use support::drive::{named, start_on, until};
 use support::steam::{DOTA, v41};
 use support::{Peer, server};
 
-/// What the test turned the setting to, until the app's thread, where
-/// the core lives, took it.
-static SHARE: Mutex<Option<bool>> = Mutex::new(None);
+const SWITCH: &str = "role:switch[显示正在玩的游戏]";
 
-/// The app, turning the setting as `SHARE` says.
-#[component]
-fn Shares() -> impl IntoElement {
-    task::owned(async {
-        loop {
-            if let Some(on) = SHARE.lock().unwrap().take() {
-                core(|c| c.set_share_game(on)).expect("the core runs");
-            }
-            timer(Duration::from_millis(20)).await;
-        }
-    });
-    howl_desktop::app()
+fn shares(app: &Headless) -> Option<Checked> {
+    named(app, "显示正在玩的游戏").and_then(|n| n.checked)
 }
 
 static STEAM: Mutex<Option<Steam>> = Mutex::new(None);
@@ -73,15 +59,21 @@ fn a_game_shows_to_others_only_while_shared() {
         key,
         Some(support::invite(addr)),
     );
-    let mut engine = engine(Os::Windows, config);
-    engine.app = EngineConfig::new(Root::of::<Shares>()).app;
-    let mut app = Driver::launch(engine);
+    let mut app = start_on(Os::Windows, config);
     until(&mut app, "online", |_| peer.sees_name("林舟"));
+    app.press("id:settings").unwrap();
+    app.wait_id("role:tab[身份]");
+    app.press("role:tab[身份]").unwrap();
+    app.wait_id(SWITCH);
+    assert_eq!(shares(&app), Some(Checked::False), "off by default");
+    assert!(app.has_text("所有服务器的成员都能看到。仅支持 Steam 游戏。"));
     assert_eq!(READS.load(Ordering::SeqCst), 0, "not shared, not read");
 
     let dota = Game::new(570, "Dota 2", Some("刀塔 2"));
-    *SHARE.lock().unwrap() = Some(true);
-    until(&mut app, "the game", |_| peer.sees_playing("林舟") == dota);
+    app.press(SWITCH).unwrap();
+    until(&mut app, "the game", |a| {
+        peer.sees_playing("林舟") == dota && shares(a) == Some(Checked::True)
+    });
     runs(0, steam.clone());
     until(&mut app, "the game's end", |_| {
         peer.sees_playing("林舟").is_none()
@@ -90,6 +82,8 @@ fn a_game_shows_to_others_only_while_shared() {
     until(&mut app, "the game again", |_| {
         peer.sees_playing("林舟") == dota
     });
-    *SHARE.lock().unwrap() = Some(false);
-    until(&mut app, "no game", |_| peer.sees_playing("林舟").is_none());
+    app.press(SWITCH).unwrap();
+    until(&mut app, "no game", |a| {
+        peer.sees_playing("林舟").is_none() && shares(a) == Some(Checked::False)
+    });
 }
