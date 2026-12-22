@@ -48,7 +48,7 @@ impl fmt::Display for NewerStore {
 
 impl std::error::Error for NewerStore {}
 /// The schema, in `PRAGMA user_version`, which SQLite keeps signed.
-const VERSION: i32 = 5;
+const VERSION: i32 = 6;
 /// The oldest schema `Store::open` brings up to `VERSION`.
 const OLDEST: i32 = 1;
 /// The newest message each identity of this device has read in each
@@ -108,6 +108,7 @@ const MIGRATIONS: [&[&str]; (VERSION - OLDEST) as usize] = [
     // back with the presence lines among them; this user's lines it has
     // not taken, and the read marks, stay.
     &[PRESENCE, "DELETE FROM message WHERE seq IS NOT NULL;"],
+    &["ALTER TABLE setting ADD COLUMN share_game INTEGER NOT NULL DEFAULT 0;"],
 ];
 
 /// The microphone and the sound as one state, so sound off without mute
@@ -200,6 +201,8 @@ pub struct Prefs {
     pub availability: Availability,
     /// Holds `valid_name`.
     pub note: Option<String>,
+    /// Whether everyone sees which game this device runs.
+    pub share_game: bool,
     /// The largest picture this user's shares send.
     pub share_quality: ShareQuality,
     pub share_fps: ShareFps,
@@ -211,7 +214,7 @@ pub struct Prefs {
 }
 
 /// A new user's settings: unnamed, the mic on, the voice gate, every
-/// switch on, and a share at 1080p.
+/// switch on but the one that shows the game played, and a share at 1080p.
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -230,6 +233,7 @@ impl Default for Prefs {
             notify: true,
             availability: Availability::Online,
             note: None,
+            share_game: false,
             share_quality: ShareQuality::default(),
             share_fps: ShareFps::default(),
             share_bitrate: ShareBitrate::default(),
@@ -383,7 +387,8 @@ impl Store {
                      availability INTEGER NOT NULL DEFAULT 0,
                      note TEXT,
                      mute_key INTEGER,
-                     deafen_key INTEGER
+                     deafen_key INTEGER,
+                     share_game INTEGER NOT NULL DEFAULT 0
                  ) STRICT;
                  CREATE TABLE volume (
                      user BLOB PRIMARY KEY,
@@ -454,7 +459,7 @@ impl Store {
                 "SELECT name, mic, active, input_device, output_device, denoise, avatar,
                         transmit, talk_key, cues, notify, share_quality, share_db,
                         share_muted, share_sound, threshold, share_fps, share_bitrate,
-                        echo_cancel, availability, note, mute_key, deafen_key
+                        echo_cancel, availability, note, mute_key, deafen_key, share_game
                  FROM setting",
                 [],
                 |row| {
@@ -488,6 +493,7 @@ impl Store {
                         note: row
                             .get::<_, Option<String>>(20)?
                             .filter(|n| howl_proto::valid_name(n)),
+                        share_game: on(23)?,
                         share_quality: quality_from(row.get(11)?),
                         share_volume: Volume {
                             db: clamp_db(row.get(12)?),
@@ -651,9 +657,9 @@ impl Store {
                          (id, name, mic, active, input_device, output_device, denoise, avatar,
                           transmit, talk_key, cues, notify, share_quality, share_db,
                           share_muted, share_sound, threshold, share_fps, share_bitrate,
-                          echo_cancel, availability, note, mute_key, deafen_key)
+                          echo_cancel, availability, note, mute_key, deafen_key, share_game)
                      VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                         ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                     params![
                         p.name,
                         mic_to(p.mic),
@@ -678,6 +684,7 @@ impl Store {
                         p.note,
                         p.keys.get(Hotkey::Mute).map(key_to),
                         p.keys.get(Hotkey::Deafen).map(key_to),
+                        i64::from(p.share_game),
                     ],
                 )?,
                 Write::Volume(user, Some(Volume { db, muted })) => tx.execute(
@@ -1116,6 +1123,7 @@ mod tests {
             notify: false,
             availability: Availability::Busy,
             note: Some("写代码".into()),
+            share_game: true,
             share_quality: ShareQuality::Original,
             share_fps: ShareFps::F120,
             share_bitrate: ShareBitrate::M16,
@@ -1273,6 +1281,7 @@ mod tests {
              ALTER TABLE setting DROP COLUMN note;
              ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
+             ALTER TABLE setting DROP COLUMN share_game;
              ALTER TABLE server DROP COLUMN voice;
              ALTER TABLE message DROP COLUMN bot;
              ALTER TABLE message DROP COLUMN command_bot;
@@ -1335,6 +1344,7 @@ mod tests {
              ALTER TABLE setting DROP COLUMN note;
              ALTER TABLE setting DROP COLUMN mute_key;
              ALTER TABLE setting DROP COLUMN deafen_key;
+             ALTER TABLE setting DROP COLUMN share_game;
              ALTER TABLE server DROP COLUMN voice;
              ALTER TABLE message DROP COLUMN bot;
              ALTER TABLE message DROP COLUMN command_bot;
@@ -1543,7 +1553,8 @@ mod tests {
         Connection::open(&path)
             .unwrap()
             .execute_batch(
-                "ALTER TABLE message DROP COLUMN command_bot;
+                "ALTER TABLE setting DROP COLUMN share_game;
+                 ALTER TABLE message DROP COLUMN command_bot;
                  ALTER TABLE message DROP COLUMN command_name;
                  DROP TABLE presence;
                  PRAGMA user_version = 3;",
@@ -1669,7 +1680,11 @@ mod tests {
         let new = columns(&Connection::open(&path).unwrap(), "presence");
         Connection::open(&path)
             .unwrap()
-            .execute_batch("DROP TABLE presence; PRAGMA user_version = 4;")
+            .execute_batch(
+                "ALTER TABLE setting DROP COLUMN share_game;
+                 DROP TABLE presence;
+                 PRAGMA user_version = 4;",
+            )
             .unwrap();
 
         let store = Store::open(&path, ME).unwrap();
@@ -1681,6 +1696,39 @@ mod tests {
         drop(store);
         let copy = dir.path().join(format!("{STORE_FILE}.schema-4.bak"));
         assert!(copy.exists());
+    }
+
+    /// A schema 5 store, from before the game played, keeps its settings
+    /// and shows no one the game.
+    #[test]
+    fn a_schema_5_store_shares_no_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STORE_FILE);
+        let shared = Prefs {
+            name: "Ann".into(),
+            cues: false,
+            share_game: true,
+            ..Prefs::default()
+        };
+        let writes = [Write::Settings(shared.clone())];
+        Store::open(&path, ME).unwrap().write(&writes).unwrap();
+        let new = columns(&Connection::open(&path).unwrap(), "setting");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE setting DROP COLUMN share_game;
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+
+        let store = Store::open(&path, ME).unwrap();
+        let kept = Prefs {
+            share_game: false,
+            ..shared
+        };
+        assert_eq!(store.load(ME).unwrap().prefs, kept);
+        assert_eq!(columns(&store.db, "setting"), new);
+        assert!(!Prefs::default().share_game, "a new user's too");
     }
 
     /// A read mark is its identity's: another identity loads none of it,

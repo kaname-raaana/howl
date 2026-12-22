@@ -273,6 +273,10 @@ fn settings_open_from_the_own_row_and_each_tab_applies() {
     // empty while it is the global one.
     app.press("role:tab[身份]").unwrap();
     app.wait_id("text:在各服务器显示为");
+    assert!(
+        named(&app, "显示正在玩的游戏").is_none(),
+        "nothing here reads the game"
+    );
     app.clear("label:名字").unwrap();
     app.type_text("label:名字", "林舟舟").unwrap();
     app.submit("label:名字").unwrap();

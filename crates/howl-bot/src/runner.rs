@@ -757,6 +757,7 @@ mod tests {
             bot,
             availability: howl_proto::Availability::Online,
             note: None,
+            playing: None,
         }
     }
 

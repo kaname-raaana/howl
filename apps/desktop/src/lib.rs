@@ -19,6 +19,7 @@ mod look;
 mod network;
 mod parts;
 mod picker;
+mod playing;
 mod rail;
 mod server_settings;
 mod settings;
@@ -34,3 +35,4 @@ pub use app::{App, Config, app, configure, root, use_system_title_bar, window_si
 pub use howl_ui::invite::Invite;
 pub use idle::use_input_mark;
 pub use parts::{Symbols, use_login_mark, use_screens, use_symbols, use_system_backdrop};
+pub use playing::{Steam, reads_games, use_steam};

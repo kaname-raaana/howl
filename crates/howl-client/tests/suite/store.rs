@@ -86,6 +86,7 @@ fn servers_names_volumes_and_the_mic_survive_a_restart() {
         notify: false,
         availability: howl_client::Availability::Online,
         note: None,
+        share_game: false,
         share_quality: ShareQuality::P720,
         share_fps: ShareFps::F30,
         share_bitrate: ShareBitrate::M4,

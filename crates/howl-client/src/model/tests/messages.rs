@@ -1750,7 +1750,11 @@ fn a_cache_kept_before_presence_lines_comes_back_whole_from_the_server() {
     drop(t);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE presence; PRAGMA user_version = 4;")
+        .execute_batch(
+            "ALTER TABLE setting DROP COLUMN share_game;
+             DROP TABLE presence;
+             PRAGMA user_version = 4;",
+        )
         .unwrap();
 
     let mut t = T::with(Store::open(&path, ME).unwrap());

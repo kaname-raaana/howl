@@ -30,9 +30,9 @@ pub const MAX_NAME_CHARS: usize = 32;
 /// The `Welcome` passes on the users it cannot hold in `Online` messages.
 pub const MAX_ONLINE: usize = 256;
 /// The most messages `ServerMsg::welcome` gives for `MAX_ONLINE` users: the
-/// whole online list, with the longest names and notes, fits two `Online`s.
-/// A test checks it does.
-pub const WELCOME_PARTS: usize = 3;
+/// whole online list, with the longest names, notes and games, fits four
+/// `Online`s. A test checks it does.
+pub const WELCOME_PARTS: usize = 5;
 /// The most channels an admin may create or the flags may name. A
 /// database from before channels had ids keeps every channel its chat
 /// names, so a server may hold more, up to `MAX_KEPT_CHANNELS`.
@@ -101,6 +101,10 @@ pub const RENAME_REFILL: Duration = Duration::from_secs(1);
 /// no other request.
 pub const STATUS_BURST: usize = 10;
 pub const STATUS_REFILL: Duration = Duration::from_secs(1);
+/// The budget of one link's `SetPlaying`s, which waits and drops as the
+/// availability's does, and holds back no other request.
+pub const PLAYING_BURST: usize = 10;
+pub const PLAYING_REFILL: Duration = Duration::from_secs(1);
 /// The budget of one link's requests about the server itself (`Members`,
 /// `Invite`, and the admin requests): each one costs a write, a broadcast,
 /// or a member list of up to about 45 KB. One beyond it waits, and holds
@@ -158,6 +162,11 @@ pub const COMMANDS_REV: u16 = 4;
 /// a login asks for, `PRESENCE_READ`, and the presence fields and `Voice`
 /// of `ExtEvent`.
 pub const PRESENCE_REV: u16 = 5;
+/// The first revision with the game a user plays: `User::playing`,
+/// `ClientMsg::SetPlaying` and `ServerMsg::Playing`.
+pub const PLAYING_REV: u16 = 6;
+/// The most characters each name of a `Game` holds.
+pub const MAX_GAME_NAME_CHARS: usize = 64;
 /// The bounds of what a bot says it does, as `check_commands` holds them.
 pub const MAX_ABOUT_CHARS: usize = 60;
 pub const MAX_COMMANDS: usize = 16;
@@ -329,6 +338,52 @@ pub enum Availability {
     Busy,
 }
 
+/// A Steam game a user plays, as their device found it. `valid` holds on
+/// the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Wire)]
+pub struct Game {
+    /// Steam's AppID. The high bit is clear: Steam sets it on the id of a
+    /// shortcut to a program of the user's, which is no app of Steam's.
+    pub app: u32,
+    pub name: String,
+    /// The game's name in simplified Chinese, where it has one.
+    pub name_zh: Option<String>,
+}
+
+impl Game {
+    /// The game `app` by the names Steam gives it, each made one line of
+    /// at most `MAX_GAME_NAME_CHARS`. `None` for no app of Steam's, or a
+    /// name with nothing to show.
+    pub fn new(app: u32, name: &str, name_zh: Option<&str>) -> Option<Self> {
+        let game = Self {
+            app,
+            name: game_name(name),
+            name_zh: name_zh
+                .map(game_name)
+                .filter(|n| valid_line(n, MAX_GAME_NAME_CHARS)),
+        };
+        game.valid().then_some(game)
+    }
+
+    pub fn valid(&self) -> bool {
+        let names = [Some(&self.name), self.name_zh.as_ref()];
+        (1..1 << 31).contains(&self.app)
+            && (names.into_iter().flatten()).all(|n| valid_line(n, MAX_GAME_NAME_CHARS))
+    }
+}
+
+/// `name` without what `valid_line` refuses in a line that shows.
+fn game_name(name: &str) -> String {
+    let words: Vec<_> = (name.split(|c: char| c.is_whitespace() || c.is_control()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let line: String = (words.join(" ").chars())
+        .filter(|c| c.general_category() != GeneralCategory::Format || JOINERS.contains(c))
+        .take(MAX_GAME_NAME_CHARS)
+        .collect();
+    line.trim_matches([' ', JOINERS[0], JOINERS[1]]).to_owned()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
 pub struct User {
     pub id: UserId,
@@ -352,6 +407,10 @@ pub struct User {
     /// A line the user wrote of what they do; `valid_name` holds.
     #[wire(since = 3)]
     pub note: Option<String>,
+    /// The game they play now, while they share it. An extension never
+    /// hears of it.
+    #[wire(since = 6)]
+    pub playing: Option<Game>,
 }
 
 /// What every user online sees of the server itself, as admins set it.
@@ -1293,6 +1352,11 @@ pub enum ClientMsg {
         availability: Availability,
         note: Option<String>,
     },
+    /// Tells everyone what this user plays from now, or `None` for
+    /// nothing. `Game::valid` must hold, or the server closes the link
+    /// with `BadMessage`. Each session starts with nothing.
+    #[wire(since = 6)]
+    SetPlaying(Option<Game>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Wire)]
@@ -1507,6 +1571,12 @@ pub enum ServerMsg {
         channel: ChannelId,
         presence: Presence,
     },
+    /// To everyone, the user included, as a `SetPlaying` changed it.
+    #[wire(since = 6)]
+    Playing {
+        id: UserId,
+        playing: Option<Game>,
+    },
 }
 
 impl Chat {
@@ -1592,6 +1662,7 @@ impl ServerMsg {
             }
             ServerMsg::Availability { .. } if rev < 3 => return None,
             ServerMsg::Presence { .. } if rev < PRESENCE_REV => return None,
+            ServerMsg::Playing { .. } if rev < PLAYING_REV => return None,
             ServerMsg::State { id, state } if rev < 3 && state.off => {
                 Cow::Owned(ServerMsg::State {
                     id: *id,
@@ -1917,10 +1988,12 @@ pub fn valid_name(name: &str) -> bool {
     valid_line(name, MAX_NAME_CHARS)
 }
 
+/// The zero-width joiners a line may hold, but not at either end.
+const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
+
 /// One line of 1 to `max` characters, as `valid_name` says of a name.
 pub fn valid_line(name: &str, max: usize) -> bool {
     use GeneralCategoryGroup::{Letter, Number, Punctuation, Symbol};
-    const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
     /// Letters and symbols that show as blank space.
     const FILLERS: [char; 5] = ['\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{2800}'];
     let chars = name.chars().count();
@@ -2124,6 +2197,27 @@ mod tests {
         assert_eq!(Color::assign(&alike(11), taken.clone()), next(own, 1));
         taken.retain(|c| *c != next(own, 5));
         assert_eq!(Color::assign(&alike(12), taken), next(own, 5), "freed");
+    }
+
+    /// Whatever Steam names a game, `Game::new` makes a name that holds or
+    /// no game.
+    #[test]
+    fn a_game_takes_names_that_show_on_one_line() {
+        let game = |name: &str| Game::new(570, name, None).map(|g| g.name);
+        let is = |name: &str| Some(name.to_owned());
+        assert_eq!(game("Tom Clancy's Siege® X"), is("Tom Clancy's Siege® X"));
+        assert_eq!(game(" Dota\t\n 2\u{0} "), is("Dota 2"));
+        assert_eq!(game("Do\u{200B}ta\u{202E} 2"), is("Dota 2"));
+        let long = format!("{} z", "名".repeat(MAX_GAME_NAME_CHARS - 1));
+        assert_eq!(game(&long), is(&"名".repeat(MAX_GAME_NAME_CHARS - 1)));
+        for blank in ["", " \n", "\u{200B}", "\u{2800}"] {
+            assert_eq!(game(blank), None, "{blank:?}");
+        }
+        assert!(Game::new(0, "Dota 2", None).is_none());
+        assert!(Game::new(1 << 31, "a shortcut", None).is_none());
+        let zh = |zh| Game::new(570, "Dota 2", Some(zh)).unwrap().name_zh;
+        assert_eq!(zh("刀塔\n2").as_deref(), Some("刀塔 2"));
+        assert_eq!(zh(" "), None);
     }
 
     /// Each user online shares one source at most.
@@ -2436,6 +2530,7 @@ mod tests {
     #[test]
     fn a_full_online_list_and_channel_list_split_into_messages_that_fit() {
         let longest = "\u{1F600}".repeat(MAX_NAME_CHARS);
+        let longest_game = "\u{1F600}".repeat(MAX_GAME_NAME_CHARS);
         let user = |n: u32| User {
             id: UserId([0xff; 32]),
             name: longest.clone(),
@@ -2453,6 +2548,11 @@ mod tests {
             bot: true,
             availability: Availability::Busy,
             note: Some(longest.clone()),
+            playing: Some(Game {
+                app: u32::MAX,
+                name: longest_game.clone(),
+                name_zh: Some(longest_game.clone()),
+            }),
         };
         let voice = VoiceSetup::generate(VoiceId(u32::MAX));
         let server = |channels| ServerInfo {

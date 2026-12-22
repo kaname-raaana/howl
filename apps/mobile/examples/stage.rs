@@ -1,6 +1,6 @@
 //! A local server with people in its channels, some talking, one with the
 //! mic off, one with the sound off, one 暂离 with a status text and one
-//! 请勿打扰, a short chat with a file, and a second server with one
+//! 请勿打扰, some in a game, a short chat with a file, and a second server with one
 //! person: what the phone app needs to show every state.
 //! Once 林舟 is in, 阿岚 mentions them and 小鹿 starts to share a window in
 //! their channel. It prints the invite links of both servers and runs until
@@ -20,8 +20,13 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
-use howl_client::{Action, Client};
+use howl_client::{Action, Client, Game};
 use support::{Peer, crowded_server};
+
+fn play(peer: &Peer, game: Option<Game>) {
+    peer.client.act(Action::SetShareGame(true));
+    peer.client.act(Action::SetPlaying(game));
+}
 
 fn main() {
     let (link, _) = crowded_server("杭州", 7);
@@ -51,6 +56,14 @@ fn main() {
     peers[3]
         .client
         .act(Action::SetAvailability(howl_client::Availability::Busy));
+    for (who, app, name, name_zh) in [
+        (0, 2358720, "Black Myth: Wukong", Some("黑神话：悟空")),
+        (3, 730, "Counter-Strike 2", None),
+        (4, 730, "Counter-Strike 2", None),
+        (5, 2183900, "Warhammer 40,000: Space Marine 2", None),
+    ] {
+        play(&peers[who], Game::new(app, name, name_zh));
+    }
     std::thread::sleep(Duration::from_secs(1));
     let invites = [&link, &weekend].map(|l| howl_ui::invite::Invite::parse(l).unwrap());
     for (who, text) in [
@@ -101,6 +114,7 @@ fn main() {
             std::thread::sleep(Duration::from_secs(3));
             lan.say("@林舟 八点半见");
             let deer = Peer::sharing(&dir, &link, "小鹿", 0);
+            play(&deer, Game::new(1245620, "ELDEN RING", Some("艾尔登法环")));
             (lan, deer)
         }
     });

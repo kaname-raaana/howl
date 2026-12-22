@@ -2,7 +2,7 @@
 //! real sessions.
 
 use crate::common::{Session, handshake, held, open, released, start, start_with};
-use howl_proto::{Availability, ClientMsg, Keypair, Open, ServerMsg, Spot, User, VoiceState};
+use howl_proto::{Availability, ClientMsg, Game, Keypair, Open, ServerMsg, Spot, User, VoiceState};
 use howl_server::OFFLINE_GRACE;
 use tokio::time::advance;
 
@@ -88,6 +88,49 @@ async fn an_older_peer_sees_a_user_out_of_voice_as_muted_and_deafened() {
         assert_eq!(seen.state, shown);
         assert_eq!(seen.availability, Availability::Online);
         assert_eq!(seen.note, None);
+    })
+    .await;
+}
+
+/// A peer of wire revision 5 knows no game played: it hears nothing of
+/// one, in the news or in a later Welcome, and keeps its link; a peer of
+/// this build hears both.
+#[tokio::test(start_paused = true)]
+async fn a_game_played_reaches_only_peers_of_revision_6() {
+    held(async {
+        let (addr, key, admin) = start().await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let (invite, other) = (ann.invite(false).await, ann.invite(false).await);
+        let old = |invite| async move {
+            let me = Keypair::generate();
+            let open = open("Bob", Some(invite));
+            (Session::log_in_as(addr, &key, &me, &open, released(5)).await).unwrap()
+        };
+        let mut bob = old(invite).await;
+        let playing = Game::new(570, "Dota 2", Some("刀塔 2"));
+        ann.send(ClientMsg::SetPlaying(playing.clone())).await;
+        let id = ann.id;
+        let news = ServerMsg::Playing {
+            id,
+            playing: playing.clone(),
+        };
+        ann.until(&news).await;
+        bob.send(ClientMsg::Ping).await;
+        loop {
+            match bob.link.recv().await.unwrap() {
+                ServerMsg::Pong => break,
+                ServerMsg::Playing { .. } => panic!("a Playing at revision 5"),
+                _ => {}
+            }
+        }
+        let seen = |s: &Session| {
+            let ann = s.users.iter().find(|u| u.id == id).unwrap();
+            ann.playing.clone()
+        };
+        assert_eq!(seen(&old(other).await), None);
+        let invite = ann.invite(false).await;
+        let cy = Session::join(addr, &key, "Cy", invite).await;
+        assert_eq!(seen(&cy), playing);
     })
     .await;
 }

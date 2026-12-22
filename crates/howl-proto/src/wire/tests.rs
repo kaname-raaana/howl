@@ -6,10 +6,10 @@ use crate::rev::{MIN_PEER_REV, WIRE_REV, released};
 use crate::{
     Availability, Ban, BanTarget, BlobRefusal, BlobReply, BlobReq, Candidate, ChannelId,
     ChannelInfo, ChannelRead, Chat, ChatFile, ClientMsg, CloseReason, Codec, Codecs, Color,
-    Command, Denied, ExtAct, ExtEvent, ExtensionInfo, Hash, InviteInfo, Invoke, LaneId, LaneSetup,
-    MemberInfo, Mention, Open, Picture, Posted, Presence, Reach, Role, SayId, Scopes, ServerInfo,
-    ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token, User, UserId,
-    VoiceId, VoiceQuality, VoiceSetup, VoiceState, Wants,
+    Command, Denied, ExtAct, ExtEvent, ExtensionInfo, Game, Hash, InviteInfo, Invoke, LaneId,
+    LaneSetup, MemberInfo, Mention, Open, Picture, Posted, Presence, Reach, Role, SayId, Scopes,
+    ServerInfo, ServerMsg, ShareEnd, ShareId, ShareInfo, ShareKind, ShareRefusal, Spot, Token,
+    User, UserId, VoiceId, VoiceQuality, VoiceSetup, VoiceState, Wants,
 };
 
 /// A value of each root type the links carry.
@@ -89,6 +89,7 @@ fn user(n: u8) -> User {
         bot: false,
         availability: Availability::Busy,
         note: n.is_multiple_of(2).then(|| "开会中".into()),
+        playing: None,
     }
 }
 
@@ -791,6 +792,25 @@ fn samples() -> Vec<(String, Sample, u16)> {
             at: 1_766_325_480_003,
         }),
     ]);
+    // Revision 6: the game a user plays.
+    let from_6 = out.len();
+    let game = |zh: Option<&str>| Some(Game::new(570, "Dota 2", zh).unwrap());
+    out.extend([
+        Client(C::SetPlaying(game(Some("刀塔 2")))),
+        Client(C::SetPlaying(None)),
+        Server(S::Joined(User {
+            playing: game(None),
+            ..user(4)
+        })),
+        Server(S::Playing {
+            id: id(2),
+            playing: game(Some("刀塔 2")),
+        }),
+        Server(S::Playing {
+            id: id(2),
+            playing: None,
+        }),
+    ]);
     let mut named = Vec::new();
     for (i, sample) in out.into_iter().enumerate() {
         let n = named
@@ -800,7 +820,8 @@ fn samples() -> Vec<(String, Sample, u16)> {
         let first = match i {
             _ if i < from_4 => 1,
             _ if i < from_5 => 4,
-            _ => 5,
+            _ if i < from_6 => 5,
+            _ => 6,
         };
         named.push((format!("{}.{n}", sample.root()), sample, first));
     }

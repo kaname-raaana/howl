@@ -1612,6 +1612,12 @@ impl Live {
         self.setting(|s| s.share_volume, Volume::default())
     }
 
+    /// Whether everyone sees which game this user plays, off until the
+    /// core says otherwise.
+    pub fn share_game(&self) -> bool {
+        self.setting(|s| s.share_game, false)
+    }
+
     /// 共享声音, on until the core says otherwise, as the core starts.
     pub fn share_sound(&self) -> bool {
         self.setting(|s| s.share_sound, true)

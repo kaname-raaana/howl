@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use howl_proto::probe;
 use howl_proto::{
-    ChannelId, Chat, ClientMsg, CloseReason, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair, Link,
-    LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES, MAX_MEMBERS,
-    MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PRESENCE_LINES, Presence, PublicKey,
-    Purpose, Sealer, ServerInfo, ServerMsg, ShareRefusal, Token, UNREAD_MENTIONS, User, UserId,
-    VoiceId, VoiceSetup, benchmarking_v4, datagram_seq, global_v6, host_of, parse_downlink, uplink,
-    valid_mentions, valid_name, valid_say,
+    ChannelId, Chat, ClientMsg, CloseReason, Game, Hash, IDLE_TIMEOUT, KEEPALIVE_INTERVAL, Keypair,
+    Link, LinkError, MAX_BANS, MAX_CANDIDATES, MAX_DATAGRAM, MAX_EXTENSIONS, MAX_INVITES,
+    MAX_MEMBERS, MAX_ONLINE, MAX_VOICE, Open, Opener, PAGE, PING_INTERVAL, PRESENCE_LINES,
+    Presence, PublicKey, Purpose, Sealer, ServerInfo, ServerMsg, ShareRefusal, Token,
+    UNREAD_MENTIONS, User, UserId, VoiceId, VoiceSetup, benchmarking_v4, datagram_seq, global_v6,
+    host_of, parse_downlink, uplink, valid_mentions, valid_name, valid_say,
 };
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -349,6 +349,7 @@ impl Rules {
         self.allow_channel(user.channel)
             && valid_name(&user.name)
             && user.note.as_deref().is_none_or(valid_name)
+            && user.playing.as_ref().is_none_or(Game::valid)
     }
 
     fn allow_channel(&self, channel: ChannelId) -> bool {
@@ -399,6 +400,7 @@ impl Rules {
             ServerMsg::Left(id) | ServerMsg::Removed(id) => *id != self.me,
             ServerMsg::Moved { channel, .. } => self.allow_channel(*channel),
             ServerMsg::Availability { note, .. } => note.as_deref().is_none_or(valid_name),
+            ServerMsg::Playing { playing, .. } => playing.as_ref().is_none_or(Game::valid),
             ServerMsg::Chat { channel, chat } => self.allow_chat(*channel, chat),
             ServerMsg::History {
                 channel,

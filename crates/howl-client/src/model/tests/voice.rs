@@ -380,6 +380,99 @@ fn members_show_voice_and_availability_as_the_server_says() {
     assert!(room.presence);
 }
 
+/// The game goes out only while the user shares it: once to each server,
+/// to each new session again, and gone at once as they stop. Shared
+/// again, the one from before stays gone until the device finds it anew.
+#[test]
+fn the_game_played_goes_out_only_while_shared() {
+    let mut t = T::new();
+    let link = t.online(A, vec![]);
+    let game = Game::new(570, "Dota 2", Some("刀塔 2"));
+    let playing = |playing: &Option<Game>| ClientMsg::SetPlaying(playing.clone());
+    let quiet = Vec::<&ClientMsg>::new();
+
+    let out = t.act(Action::SetPlaying(game.clone()));
+    assert_eq!(sends(&out), quiet, "not shared");
+    assert_eq!(sends(&t.act(Action::SetShareGame(true))), quiet);
+    let out = t.act(Action::SetPlaying(game.clone()));
+    assert_eq!(sends(&out), [&playing(&game)]);
+    assert_eq!(sends(&t.act(Action::SetPlaying(game.clone()))), quiet);
+    let on = t.online_out(B);
+    assert_eq!(played(&sends_of(on)), [&playing(&game)], "a later server");
+
+    t.event(A, link, LinkEvent::Lost(Failure::Dropped));
+    let link = T::dialed(&t.retry(A), A);
+    let again = sends_of(t.welcome(A, link, &["Lobby", "Side"]));
+    assert_eq!(played(&again), [&playing(&game)], "a new session");
+
+    let out = sends_of(t.act(Action::SetShareGame(false)));
+    assert_eq!(out, [playing(&None), playing(&None)], "both servers");
+    assert_eq!(sends(&t.act(Action::SetShareGame(true))), quiet);
+}
+
+/// A game no server would take is none.
+#[test]
+fn a_game_that_does_not_hold_never_goes_out() {
+    let mut t = T::new();
+    t.online(A, vec![]);
+    t.act(Action::SetShareGame(true));
+    let bad = Game {
+        app: 570,
+        name: String::new(),
+        name_zh: None,
+    };
+    let out = t.act(Action::SetPlaying(Some(bad)));
+    assert_eq!(sends(&out), Vec::<&ClientMsg>::new());
+}
+
+/// A server before wire revision 6 hears of no game.
+#[test]
+fn a_server_before_rev_6_hears_no_game() {
+    let mut t = T::new();
+    t.online_at(A, vec![], howl_proto::PLAYING_REV - 1);
+    let mut out = t.act(Action::SetShareGame(true));
+    out.extend(t.act(Action::SetPlaying(Game::new(570, "Dota 2", None))));
+    out.extend(t.act(Action::SetShareGame(false)));
+    assert_eq!(sends(&out), Vec::<&ClientMsg>::new());
+}
+
+/// Each member shows the game the server says they play, until it says
+/// none.
+#[test]
+fn members_show_the_game_the_server_says() {
+    let mut t = T::new();
+    let bob = UserId([2; 32]);
+    let game = Game::new(570, "Dota 2", None);
+    let shown = |t: &mut T| {
+        let room = t.room(A);
+        let m = room.members.iter().find(|m| m.id == bob).unwrap();
+        m.playing.clone()
+    };
+    let link = t.online(
+        A,
+        vec![User {
+            playing: game.clone(),
+            ..user(2, 1)
+        }],
+    );
+    assert_eq!(shown(&mut t), game, "as the Welcome says");
+    for playing in [None, game] {
+        let msg = ServerMsg::Playing {
+            id: bob,
+            playing: playing.clone(),
+        };
+        t.msg(A, link, msg);
+        assert_eq!(shown(&mut t), playing);
+    }
+}
+
+/// The `SetPlaying`s among `sent`.
+fn played(sent: &[ClientMsg]) -> Vec<&ClientMsg> {
+    (sent.iter())
+        .filter(|m| matches!(m, ClientMsg::SetPlaying(_)))
+        .collect()
+}
+
 /// A message goes to the channel whose chat shows, any one the room has,
 /// in voice or out of it, and keeps that channel as it goes again.
 #[test]

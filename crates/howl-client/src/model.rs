@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use howl_proto::{
-    Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, Invoke, MAX_CHAT_CHARS,
+    Availability, ChatFile, ClientMsg, CloseReason, Codecs, Denied, Game, Invoke, MAX_CHAT_CHARS,
     MAX_FILE, OutOfWindow, Picture, Purpose, ServerInfo, ServerMsg, Token, User, VoiceId,
     VoiceQuality, VoiceState, now_ms, valid_name,
 };
@@ -279,6 +279,9 @@ pub struct Model {
     shown: show::Shown,
     /// No input reached the device for a while: `Action::SetIdle`.
     idle: bool,
+    /// The game this user's servers must show: always `None` while
+    /// `Prefs::share_game` is off.
+    playing: Option<Game>,
 }
 
 impl Model {
@@ -320,6 +323,7 @@ impl Model {
             shares: shares::Shares::new(),
             shown: show::Shown::default(),
             idle: false,
+            playing: None,
             prefs,
         };
         model.dial_each(|e| e.saved.connect.then(conn::Tries::default));
@@ -442,6 +446,16 @@ impl Model {
                 }
             }
             Action::SetIdle(idle) => self.idle = idle,
+            Action::SetShareGame(on) => {
+                // Shared again, the device looks anew: what it ran before
+                // may have ended meanwhile.
+                self.playing.take_if(|_| !on);
+                self.set_pref(|p| &mut p.share_game, on);
+            }
+            Action::SetPlaying(playing) => {
+                // A server closes the link for a game that does not hold.
+                self.playing = playing.filter(|g| self.prefs.share_game && g.valid());
+            }
             Action::SetMuted(on) => self.set_mic(match (on, self.prefs.mic) {
                 (false, _) => Mic::On,
                 (true, Mic::On) => Mic::Muted,
@@ -1167,6 +1181,7 @@ impl Model {
             | ServerMsg::Removed(_)
             | ServerMsg::Avatar { .. }
             | ServerMsg::Availability { .. }
+            | ServerMsg::Playing { .. }
             | ServerMsg::Denied(_)) => {
                 let own_admin = match msg {
                     ServerMsg::Admin { id: who, admin } if who == me => Some(admin),
@@ -1887,6 +1902,9 @@ impl Model {
             presence.reconcile(key, name, state, want, &mut self.fx);
             if e.room.as_ref().is_some_and(RoomState::presence) {
                 presence.reach(key, availability, &self.prefs.note, &mut self.fx);
+            }
+            if e.room.as_ref().is_some_and(RoomState::games) {
+                presence.play(key, &self.playing, &mut self.fx);
             }
         }
         for blob in used {

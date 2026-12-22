@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     Action, AdminChange, CanShare, Captured, ChannelId, Client, Codec, Codecs, Decoding, Delivery,
-    Encoding, Failed, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Pick, Picked,
+    Encoding, Failed, Game, Heard, LayerFrame, Layout, Lens, Made, Media, Member, Pick, Picked,
     ServerKey, ShareProblem, ShareQuality, ShareSource, Shareable, Sharing, Status, Still, Stopped,
     Token, Update, UserId, Video, VideoFrame,
 };
@@ -288,6 +288,10 @@ impl Peer {
 
     pub fn sees_sharing(&self, name: &str) -> Option<Sharing> {
         self.member(name, |m| m.sharing).flatten()
+    }
+
+    pub fn sees_playing(&self, name: &str) -> Option<Game> {
+        self.member(name, |m| m.playing.clone()).flatten()
     }
 
     pub fn sees_open(&self) -> bool {

@@ -135,6 +135,7 @@ fn every_setting_lasts_across_a_restart() {
         Action::SetMuted(true),
         Action::SetAvailability(Availability::Busy),
         Action::SetNote(Some("开会".into())),
+        Action::SetShareGame(true),
     ] {
         t.act(action);
     }
@@ -153,6 +154,7 @@ fn every_setting_lasts_across_a_restart() {
         notify: false,
         availability: Availability::Busy,
         note: Some("开会".into()),
+        share_game: true,
         avatar: None,
         transmit: Transmit::Key,
         threshold: Threshold::Level(-30),

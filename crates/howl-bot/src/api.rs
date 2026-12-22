@@ -483,6 +483,7 @@ mod tests {
             bot,
             availability: Availability::Online,
             note: None,
+            playing: None,
         }
     }
 
