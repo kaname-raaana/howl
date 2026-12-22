@@ -1146,6 +1146,44 @@ async fn a_watcher_tells_where_it_plays() {
     assert_eq!(p.events, [], "no change");
 }
 
+/// The core hears the size of the picture that shows: another layer of it
+/// changes nothing, though a nearly square one is square there, and a
+/// sharer whose phone turns changes it as the turned picture shows, not
+/// as it comes, for a watch behind live.
+#[tokio::test]
+async fn a_watcher_tells_the_size_of_the_picture_that_shows() {
+    let t = Instant::now();
+    let (mut p, mut peer) = watching(t).await;
+    let mut show = async |p: &mut Bound, frame: u32, size: (u32, u32), at: Instant| {
+        let data = crate::harness::keyframe_of(size, 0);
+        let key = fragments(frame, Codec::H264, true, &data).unwrap().next();
+        peer.send(0, p, Packet::Fragment(key.unwrap())).await;
+        take(p, at).await;
+        p.tick(at);
+    };
+    let told = |p: &mut Bound| -> Vec<(u32, u32)> {
+        let events = p.events.drain(..);
+        events
+            .filter_map(|e| match e {
+                PlaneEvent::Size(w, h) => Some((w, h)),
+                _ => None,
+            })
+            .collect()
+    };
+    show(&mut p, 0, (1002, 1000), t).await;
+    assert_eq!(told(&mut p), [(1002, 1000)]);
+    show(&mut p, 1, (720, 720), t).await;
+    assert_eq!(told(&mut p), [], "another layer");
+    show(&mut p, 2, (1080, 1920), t).await;
+    assert_eq!(told(&mut p), [(1080, 1920)], "turned");
+
+    p.command(ToPlane::Transport(Transport::Pause));
+    show(&mut p, 3, (1920, 1080), t + S).await;
+    assert_eq!(told(&mut p), [], "not shown yet");
+    p.command(ToPlane::Transport(Transport::Live));
+    assert_eq!(told(&mut p), [(1920, 1080)]);
+}
+
 /// The core hears how far back the watch can go once each whole second,
 /// also of a still picture: up as it is kept, and 0 once a trim lets go
 /// of it all.

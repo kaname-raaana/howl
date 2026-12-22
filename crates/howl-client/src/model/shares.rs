@@ -86,6 +86,8 @@ pub(super) struct Watched {
     /// A path carried the share, so its sharer was reachable: a lane
     /// that then finds no path waits for them.
     carried: bool,
+    /// The size of its picture, once one came.
+    size: Option<ShareLayer>,
     /// The watch this one replaced, whose lane the plane keeps until the
     /// server takes this one, and goes back to if it refuses.
     replaced: Option<Box<Watched>>,
@@ -113,6 +115,7 @@ impl Watched {
             color: m.user.color,
             until: None,
             carried: false,
+            size: None,
             replaced: None,
         })
     }
@@ -526,6 +529,15 @@ impl Shares {
                 room.shares.reach = seconds;
                 fx.server_changed();
             }
+            PlaneEvent::Size(width, height) => {
+                let shows = room.shares.watching.map(|(u, _)| u);
+                if let Some((_, w)) =
+                    (self.watch.as_mut()).filter(|(k, w)| *k == key && Some(w.sharer) == shows)
+                {
+                    w.size = Some(ShareLayer { width, height });
+                    fx.server_changed();
+                }
+            }
             PlaneEvent::Stats(stats) => {
                 if self.show_stats {
                     fx.answer(Update::Stats { server: key, stats });
@@ -619,6 +631,7 @@ impl Shares {
             kind: w.kind,
             name: w.name.clone(),
             suffix: room.suffix(w.sharer, &w.name),
+            size: w.size,
         })
     }
 
