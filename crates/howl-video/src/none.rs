@@ -5,7 +5,7 @@
 // Each platform uses some of these.
 #![allow(dead_code)]
 
-use crate::{Codec, Encoded, Error, Layout, Pick, ShareNotice, Shareable, Source, Still};
+use crate::{Codec, Encoded, Error, Frame, Layout, Pick, ShareNotice, Shareable, Source, Still};
 
 /// Nothing for the app's own picker to list: a phone's system picker
 /// asks what to share.
@@ -16,6 +16,12 @@ pub fn listed() -> Result<Vec<Shareable>, Error> {
 /// No picture of a source before its share: only the app's own picker,
 /// on Windows, shows them.
 pub fn still(_: &Source) -> Option<Still> {
+    None
+}
+
+/// The picture of a keyframe, at its own size. It blocks for as long as
+/// a decoder takes to start and decode one frame.
+pub fn still_of(_: &Frame) -> Option<Still> {
     None
 }
 

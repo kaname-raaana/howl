@@ -209,6 +209,7 @@ mod none;
 mod unwatched;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use none::listed;
+pub use none::still_of;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder};
 #[cfg(not(any(
