@@ -18,11 +18,11 @@ use howl_ui::task::owned;
 use howl_ui::theme::{self, colors};
 use howl_ui::{scene, strings};
 use nsh_base::SliderValue;
-use nsh_core::Checked;
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::keymap::{OverFocused, When};
 use nsh_core::platform::InputModality;
 use nsh_core::prelude::*;
+use nsh_core::{Checked, TouchEvent, TouchPhase};
 
 use crate::controls::{self, Rail};
 use crate::parts::{Typeset, avatar, blank, face_of, live_tag, screen, tip, tip_of};
@@ -53,6 +53,8 @@ struct Controls {
     moves: Signal<u64>,
     /// The pointer is on the bar or on 停止观看.
     over: Signal<bool>,
+    /// A press that began on the bar is down, wherever the pointer is now.
+    pressed: Signal<bool>,
     /// The keyboard has the focus on a control.
     keyed: Signal<bool>,
     /// 更多 is open.
@@ -76,6 +78,7 @@ impl Controls {
             moved: signal(true),
             moves: signal(0),
             over: signal(false),
+            pressed: signal(false),
             keyed: signal(false),
             menu: signal(false),
             seeking: signal(false),
@@ -135,9 +138,9 @@ impl Controls {
     fn shown(self) -> bool {
         self.moved.get()
             || self.over.get()
+            || self.pressed.get()
             || self.keyed.get()
             || self.menu.get()
-            || self.seeking.get()
             || self.paused()
     }
 
@@ -421,6 +424,12 @@ fn foot(c: Controls) -> impl IntoElement {
                 .pb(px(theme::SPACE_4))
                 .on_mouse_enter(move |_: &MouseEvent| c.over.set(true))
                 .on_mouse_leave(move |_: &MouseEvent| c.over.set(false))
+                // A slider says nothing of a press that has not moved it.
+                .on_touch(move |e: &TouchEvent| match e.phase {
+                    TouchPhase::Start => c.pressed.set(true),
+                    TouchPhase::Move => {}
+                    TouchPhase::End | TouchPhase::Cancel => c.pressed.set(false),
+                })
                 .test_id("watch-bar")
                 .child(line(c))
                 .child(

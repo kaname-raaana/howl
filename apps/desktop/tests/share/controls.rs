@@ -133,6 +133,25 @@ fn an_open_menu_keeps_the_controls() {
     assert_eq!(count(&app, "stats"), 1, "the plate is no control");
 }
 
+/// A slider held under the pointer keeps the controls, wherever on the
+/// picture the pointer goes with it, whether or not it moved the thumb.
+#[test]
+fn a_held_slider_keeps_the_controls() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path(), &FakeVideo::default());
+    for (slider, along) in [(LEVEL, 0.0), (LEVEL, -20.0), (LINE, 0.0)] {
+        point_at_picture(&mut app);
+        let off = Point::new(Points(along), Points(-150.0));
+        app.drag_and_hold(slider, off, DragOptions::default())
+            .unwrap();
+        run(&mut app, 4_100);
+        assert!(shown(&app), "{slider} held, {along} along");
+        app.drop_held().unwrap();
+        run(&mut app, 4_100);
+        assert!(!shown(&app), "{slider} let go, {along} along");
+    }
+}
+
 /// M mutes the share and brings the bar, and neither it nor F does
 /// anything while the user writes in the chat.
 #[test]
@@ -184,6 +203,7 @@ fn thumb(app: &Headless) -> f32 {
 }
 
 const LINE: &str = "role:adjustable[回放位置]";
+const LEVEL: &str = "role:adjustable[共享音量]";
 
 /// The line is a minute wide with live at its right end. Its thumb goes
 /// back with the pointer as far as the share is kept, 回到直播 says where
