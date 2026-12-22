@@ -204,14 +204,22 @@ use wgc::listed;
 #[cfg(target_os = "windows")]
 pub use wgc::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, still, system_too_old};
 
+#[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "android"))]
+mod still;
+// Apple's decoder converts for itself.
+#[cfg(any(target_os = "windows", target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod yuv;
+#[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "android"))]
+pub use still::still_of;
+
 mod none;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
 mod unwatched;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use none::listed;
-pub use none::still_of;
 #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "windows")))]
-pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder};
+pub use none::{Encoder, LAYERS, MOST_FPS, encodes, has_encoder, still_of};
 #[cfg(not(any(
     all(target_vendor = "apple", not(target_abi = "sim")),
     target_os = "windows",
@@ -386,8 +394,8 @@ pub fn sources() -> Result<Vec<Shareable>, Error> {
     Ok(all)
 }
 
-/// One picture of a window or a display, for the app's picker: BGRA,
-/// rows top to bottom with no padding.
+/// One picture, of a window or a display for the app's picker, or of a
+/// share's keyframe: BGRA, rows top to bottom with no padding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Still {
     pub width: u32,

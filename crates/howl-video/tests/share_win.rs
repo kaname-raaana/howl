@@ -10,8 +10,11 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use howl_video::{
-    Codec, Decoder, Encoder, Frame, Layout, Shows, Source, decodes, encodes, sources,
+    Codec, Decoder, Encoder, Frame, Layout, Shows, Source, decodes, encodes, sources, still_of,
 };
+
+mod common;
+use common::assert_pixel;
 
 const SOURCE: Source = Source::Synthetic {
     width: 1280,
@@ -173,6 +176,24 @@ fn av1_round_trips_where_the_hardware_has_it() {
         return;
     }
     round_trip(Codec::Av1);
+}
+
+/// The picture others see of a share before they watch it.
+#[test]
+fn a_shares_keyframe_gives_the_picture_it_was_made_from() {
+    for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+        if !encodes(codec) {
+            eprintln!("skipped: this PC does not encode {codec:?}");
+            continue;
+        }
+        let (_encoder, frames) = frames(&SOURCE, codec);
+        let still = still_of(&frames.recv_timeout(WAIT).unwrap()).expect("a picture");
+        assert_eq!((still.width, still.height), (1280, 720));
+        // Test picture 0, painted in RGB.
+        assert_pixel(&still, (640, 14), [70; 3]);
+        assert_pixel(&still, (640, 36), [170; 3]);
+        assert_pixel(&still, (90, 360), [230; 3]);
+    }
 }
 
 /// A window that does not change gives few pictures, so the keyframe a

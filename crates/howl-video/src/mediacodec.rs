@@ -1,7 +1,8 @@
 //! The Android decoder: AMediaCodec in its asynchronous mode, drawing each
 //! picture straight into the screen's surface, so no picture reaches Rust
-//! or is copied.
+//! or is copied; only a still is read, by a codec of its own.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::transmute;
@@ -27,8 +28,10 @@ use crate::surface::{self, Out, Picture, Window};
 use crate::{Codec, Error, Frame, MAX_FRAME, Shows, annexb};
 
 mod encoder;
+mod still;
 pub(crate) use encoder::Compressor;
 pub use encoder::{encodes, has_encoder};
+pub(crate) use still::still;
 
 /// Frames that may wait for the codec's input buffers: a second at 60
 /// fps. A codec further behind shows old pictures, so the watcher asks
@@ -212,6 +215,31 @@ impl Format {
         // SAFETY: the format copies `data`.
         unsafe { AMediaFormat_setBuffer(self.0, key.as_ptr(), data.as_ptr().cast(), data.len()) };
     }
+
+    fn get(&self, key: &CStr) -> Option<i32> {
+        let mut value = 0;
+        // SAFETY: the format is alive, and `value` for the call.
+        unsafe { AMediaFormat_getInt32(self.0, key.as_ptr(), &mut value) }.then_some(value)
+    }
+
+    /// What shows of a decoder's buffers, which may be padded past it: the
+    /// first and last column and row, as left, top, right and bottom.
+    fn crop(&self) -> Option<[i32; 4]> {
+        let api = api28()?;
+        let [mut left, mut top, mut right, mut bottom] = [0; 4];
+        // SAFETY: the format is alive, and the numbers for the call.
+        unsafe {
+            (api.get_rect)(
+                self.0,
+                c"crop".as_ptr(),
+                &mut left,
+                &mut top,
+                &mut right,
+                &mut bottom,
+            )
+        }
+        .then_some([left, top, right, bottom])
+    }
 }
 
 impl Drop for Format {
@@ -335,20 +363,7 @@ impl Decoder {
         window: &Window,
         show: bool,
     ) -> Result<(), Error> {
-        let sample;
-        let (params, data): (Vec<&[u8]>, &[u8]) = match frame.codec {
-            Codec::Av1 => {
-                let (headers, units) = obu::to_sample(&frame.data).ok_or(Error::BadFrame)?;
-                sample = units;
-                (headers, &sample)
-            }
-            // MediaCodec takes Annex B as it comes.
-            codec => {
-                let units = annexb::units(&frame.data).into_iter();
-                let params = units.filter(|u| annexb::is_parameter_set(codec, u));
-                (params.collect(), &frame.data)
-            }
-        };
+        let (params, data) = parts(frame)?;
         // A new surface takes the pictures on with no keyframe.
         if let Some(s) = self.session.as_mut()
             && s.surface != number
@@ -373,7 +388,7 @@ impl Decoder {
         let Some(s) = self.session.as_ref().filter(|s| s.kind == frame.codec) else {
             return Err(Error::BadFrame);
         };
-        s.feed.take(data, show)
+        s.feed.take(&data, show)
     }
 }
 
@@ -465,6 +480,25 @@ fn check(status: media_status_t) -> Result<(), Error> {
     } else {
         Err(Error::System(status.0))
     }
+}
+
+/// A frame's parameter sets, or its sequence header, and what the codec
+/// takes of it.
+type Parts<'a> = (Vec<&'a [u8]>, Cow<'a, [u8]>);
+
+fn parts(frame: &Frame) -> Result<Parts<'_>, Error> {
+    Ok(match frame.codec {
+        Codec::Av1 => {
+            let (headers, units) = obu::to_sample(&frame.data).ok_or(Error::BadFrame)?;
+            (headers, units.into())
+        }
+        // MediaCodec takes Annex B as it comes.
+        codec => {
+            let units = annexb::units(&frame.data).into_iter();
+            let params = units.filter(|u| annexb::is_parameter_set(codec, u));
+            (params.collect(), frame.data.as_slice().into())
+        }
+    })
 }
 
 /// The format a session starts with, at the size its sequence parameter
@@ -580,7 +614,7 @@ fn work(codec: &Owned, feed: &Feed, inbox: Receiver<Event>, out: &Out) {
             if !show {
                 skimmed.push_back(time);
             }
-            if !queue(codec.ptr(), index, &data, time) {
+            if !queue(codec.ptr(), index, &data, time, 0) {
                 fail();
             }
             time += 1;
@@ -588,9 +622,9 @@ fn work(codec: &Owned, feed: &Feed, inbox: Receiver<Event>, out: &Out) {
     }
 }
 
-/// Copies `data` into the codec's input buffer `index` and queues it;
-/// `false` when it does not fit.
-fn queue(codec: *mut AMediaCodec, index: usize, data: &[u8], time: u64) -> bool {
+/// Copies `data` into the codec's input buffer `index` and queues it with
+/// `flags`; `false` when it does not fit.
+fn queue(codec: *mut AMediaCodec, index: usize, data: &[u8], time: u64, flags: u32) -> bool {
     let mut capacity = 0;
     // SAFETY: the codec is alive and lends input buffer `index`, of
     // `capacity` bytes, until it is queued.
@@ -606,7 +640,7 @@ fn queue(codec: *mut AMediaCodec, index: usize, data: &[u8], time: u64) -> bool 
             0,
             data.len(),
             time,
-            0,
+            flags,
         ))
     }
 }
@@ -644,37 +678,15 @@ unsafe extern "C" fn on_format(
     feed_at: *mut c_void,
     format: *mut AMediaFormat,
 ) {
-    // SAFETY: the codec calls back with its session's feed, and with a
-    // format that is the callback's to delete: the NDK makes one for each
-    // call and deletes none.
-    unsafe {
-        let feed = feed(feed_at);
-        let (mut left, mut top, mut right, mut bottom) = (0, 0, 0, 0);
-        let (mut width, mut height) = (0, 0);
-        // The crop is what shows; the buffers may be padded past it. The
-        // callback is set through `api28`, so it is there.
-        let cropped = api28().is_some_and(|api| {
-            (api.get_rect)(
-                format,
-                c"crop".as_ptr(),
-                &mut left,
-                &mut top,
-                &mut right,
-                &mut bottom,
-            )
-        });
-        let (width, height) = if cropped {
-            (right - left + 1, bottom - top + 1)
-        } else if AMediaFormat_getInt32(format, c"width".as_ptr(), &mut width)
-            && AMediaFormat_getInt32(format, c"height".as_ptr(), &mut height)
-        {
-            (width, height)
-        } else {
-            (0, 0)
-        };
-        AMediaFormat_delete(format);
-        feed.send(Event::Size(width, height));
-    }
+    // The callback's to delete: the NDK makes one for each call and deletes
+    // none.
+    let format = Format(format);
+    let (width, height) = match format.crop() {
+        Some([left, top, right, bottom]) => (right - left + 1, bottom - top + 1),
+        None => (format.get(c"width").zip(format.get(c"height"))).unwrap_or((0, 0)),
+    };
+    // SAFETY: the codec calls back with its session's feed.
+    unsafe { feed(feed_at) }.send(Event::Size(width, height));
 }
 
 unsafe extern "C" fn on_error(

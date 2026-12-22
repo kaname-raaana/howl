@@ -8,10 +8,10 @@
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use howl_video::{Codec, Decoder, Frame, Shows, decodes};
+use howl_video::{Codec, Decoder, Frame, Shows, decodes, still_of};
 
 mod common;
-use common::av1_units;
+use common::{assert_pixel, av1_units};
 
 /// 10 frames of stamped 640x360 test pictures from the macOS encoder, made
 /// by codec.rs's `records_the_streams`. 360 lines are not whole 16-line
@@ -24,6 +24,21 @@ const H265: &[u8] = include_bytes!("h265.frames");
 /// aomenc --rt --obu --annexb=0 --lag-in-frames=0 --kf-max-dist=1000
 ///   --end-usage=q --cq-level=30 --cpu-used=10 -q -o av1-640.obu src.y4m
 const AV1: &[u8] = include_bytes!("av1-640.obu");
+/// One 320x180 keyframe of four upright bars, red, green, blue and gray,
+/// in BT.709 with video range and in BT.601 with full range. 180 lines are
+/// not whole blocks either. Like a share's, the stream says it reorders no
+/// frames (-bf 0); Windows' decoder holds a lone frame of another back.
+/// Made with matrix=bt709 range=tv space=bt709,
+/// and with bt601, pc and smpte170m:
+/// ffmpeg -f lavfi -i "color=red:s=80x180,format=gbrp[a];
+///   color=lime:s=80x180,format=gbrp[b];color=blue:s=80x180,format=gbrp[c];
+///   color=0x808080:s=80x180,format=gbrp[d];[a][b][c][d]hstack=4,
+///   scale=out_color_matrix=$matrix:out_range=$range,format=yuv420p"
+///   -frames:v 1 -c:v libx264 -profile:v high -bf 0 -crf 12
+///   -color_range $range -colorspace $space -bsf:v "filter_units=remove_types=6,
+///   h264_metadata=colour_primaries=1:transfer_characteristics=13" -f h264
+const BARS_709: &[u8] = include_bytes!("bars-709.h264");
+const BARS_601_FULL: &[u8] = include_bytes!("bars-601-full.h264");
 const SIZE: (usize, usize) = (640, 360);
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -149,6 +164,77 @@ fn after_a_failure_a_decoder_waits_for_a_keyframe() {
     decoder.decode(&frames[1]);
     for _ in 0..2 {
         assert_eq!(shown.recv_timeout(WAIT), Ok(true));
+    }
+}
+
+/// The first recorded picture: stripes 24 lines high, dark first, under
+/// the stamp, and a bright block at the left of the middle.
+#[test]
+fn a_keyframe_gives_its_picture_at_its_own_size() {
+    let streams = [
+        frames(Codec::H264, H264),
+        frames(Codec::H265, H265),
+        av1_units(AV1),
+    ];
+    for frames in streams {
+        let codec = frames[0].codec;
+        if !decodes(codec) {
+            eprintln!("skipped: this device reports no {codec:?} decoder");
+            continue;
+        }
+        let still = still_of(&frames[0]).expect("a picture");
+        assert_eq!((still.width as usize, still.height as usize), SIZE);
+        assert_eq!(still.bgra.len(), 640 * 360 * 4);
+        // Luma 70, 170 and 230 of the video range.
+        assert_pixel(&still, (320, 12), [63; 3]);
+        assert_pixel(&still, (320, 36), [179; 3]);
+        assert_pixel(&still, (45, 180), [249; 3]);
+        assert_pixel(&still, (639, 359), [63; 3]);
+        assert_eq!(still_of(&frames[1]), None, "no keyframe");
+    }
+}
+
+#[test]
+fn a_picture_has_the_colors_its_stream_names() {
+    for data in [BARS_709, BARS_601_FULL] {
+        let still = still_of(&key(data)).expect("a picture");
+        assert_eq!((still.width, still.height), (320, 180));
+        for y in [2, 90, 179] {
+            assert_pixel(&still, (40, y), [0, 0, 255]);
+            assert_pixel(&still, (120, y), [0, 255, 0]);
+            assert_pixel(&still, (200, y), [255, 0, 0]);
+            assert_pixel(&still, (280, y), [128; 3]);
+        }
+    }
+}
+
+fn key(data: &[u8]) -> Frame {
+    Frame {
+        codec: Codec::H264,
+        keyframe: true,
+        data: data.to_vec(),
+    }
+}
+
+#[test]
+fn a_keyframe_that_does_not_decode_gives_no_picture() {
+    assert_eq!(still_of(&key(&[])), None);
+    assert_eq!(still_of(&key(&[7; 100])), None);
+    let units = &frames(Codec::H264, H264)[1].data;
+    assert_eq!(still_of(&key(units)), None, "no parameter sets");
+}
+
+/// A sharer may watch another share, or see the preview of theirs.
+#[test]
+fn a_still_leaves_a_decoder_at_work_alone() {
+    let frames = frames(Codec::H264, H264);
+    let (mut decoder, stamps) = stamping();
+    let mut first = None;
+    for (i, frame) in frames.iter().enumerate() {
+        decoder.decode(frame);
+        assert!(still_of(&key(BARS_709)).is_some());
+        let stamp = stamps.recv_timeout(WAIT).unwrap().expect("its picture");
+        assert_eq!(stamp, *first.get_or_insert(stamp) + i as u32);
     }
 }
 
