@@ -6,7 +6,8 @@
 //! documents.
 //!
 //! Any program may write these files: every size in them is checked before
-//! it is used, and a file that breaks its format is an error, never a guess.
+//! it is used, and an app's data that does not parse to its end is an error.
+//! The checksums in the files are not checked.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -336,8 +337,7 @@ fn parse(data: &[u8], keys: &Keys, app: u32) -> io::Result<AppInfo> {
             }
             other => return Err(bad(format!("unknown value type {other}"))),
         }
-        // Steam keeps a value of digits alone as a number, so the game
-        // "140" is one.
+        // A name of digits alone, as "140", may be stored as a number.
         let text = text.or(number.map(|n| (n as i32).to_string()));
         match (path.as_slice(), key) {
             ([Some(Root)], Some(AppId)) => id = number,

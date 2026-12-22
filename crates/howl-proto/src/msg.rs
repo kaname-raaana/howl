@@ -2199,7 +2199,6 @@ mod tests {
         assert_eq!(Color::assign(&alike(12), taken), next(own, 5), "freed");
     }
 
-    /// Each user online shares one source at most.
     /// Whatever Steam names a game, `Game::new` makes a name that holds or
     /// no game.
     #[test]
@@ -2221,6 +2220,7 @@ mod tests {
         assert_eq!(zh(" "), None);
     }
 
+    /// Each user online shares one source at most.
     #[test]
     fn every_share_of_a_full_server_fits_one_message() {
         let share = ShareInfo {
