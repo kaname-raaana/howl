@@ -119,6 +119,10 @@ words! {
     STATUS_TEXT: "状态文字", "Status text";
     /// Opens the field for the status text.
     SET_STATUS_TEXT: "设置状态文字…", "Set status text…";
+    SHARE_GAME: "显示正在玩的游戏", "Show the game I'm playing";
+    /// Who sees the game, and which games Howl knows.
+    SHARE_GAME_NOTE: "所有服务器的成员都能看到。仅支持 Steam 游戏。",
+        "Members of all your servers can see it. Steam games only.";
     /// Leaves the voice and stays connected, to read and write the chat.
     LEAVE_VOICE: "离开语音", "Leave voice";
     JOIN_VOICE: "加入语音", "Join voice";
@@ -1357,6 +1361,11 @@ pub fn dotted(parts: &[&str]) -> String {
     parts.join(" · ")
 }
 
+/// What a person plays, by the name `scene::game_name` gives it.
+pub fn playing(game: &str) -> String {
+    by(|| format!("正在玩 {game}"), || format!("Playing {game}"))
+}
+
 /// Whose a command in a message is, on a hover or a long press: its bot's
 /// name, while the server lists the bot.
 pub fn command_of(bot: Option<&str>) -> String {
@@ -1425,6 +1434,7 @@ mod tests {
                 reconnecting(Some(FAILED_TIMEOUT), Some("3 s")),
             ),
             ("dotted", dotted(&["a", "", "b"])),
+            ("playing", playing("Hades")),
             ("command_of", command_of(Some("Dice"))),
             ("version_tag", version_tag("0.3.0")),
             (

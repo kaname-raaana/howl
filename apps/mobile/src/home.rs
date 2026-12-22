@@ -724,6 +724,10 @@ fn person(state: State, id: UserId) -> impl IntoElement {
     let bot = move || member().is_some_and(|m| m.bot);
     let me = move || state.live.room().is_some_and(|r| r.me == id);
     let status = move || member().as_ref().and_then(scene::status_dot);
+    let game = move || {
+        let playing = member()?.playing?;
+        Some(scene::game_name(&playing).to_owned())
+    };
     let l = &PHONE;
     let row = view()
         .relative()
@@ -741,10 +745,10 @@ fn person(state: State, id: UserId) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(move || {
             let said = (member().map(|m| spoken_person(&m, me(), mark()))).unwrap_or_default();
-            match status() {
-                Some(dot) => strings::spoken(&[&said, dot.word().get()]),
-                None => said,
-            }
+            let status = status().map(|dot| dot.word().get());
+            let playing = game().map(|name| strings::playing(&name));
+            let parts = [Some(said.as_str()), status, playing.as_deref()];
+            strings::spoken(&parts.into_iter().flatten().collect::<Vec<_>>())
         })
         .on_press(move || {
             if untracked(me) {
@@ -788,7 +792,22 @@ fn person(state: State, id: UserId) -> impl IntoElement {
                 )
                 .child(when(me, you_tag))
                 .child(when(admin, admin_tag))
-                .child(when(bot, bot_tag)),
+                .child(when(bot, bot_tag))
+                // It asks for no width of its own and takes what the name
+                // and the tags leave, so a name is cut only once no game
+                // shows.
+                .child(when(
+                    move || game().is_some(),
+                    move || {
+                        label(move || game().unwrap_or_default(), l.footnote)
+                            .text_color(move || colors().text_tertiary)
+                            .truncate()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .accessibility_elements_hidden(true)
+                            .test_id("game")
+                    },
+                )),
         )
         .child(when(
             move || member().is_some_and(|m| m.sharing.is_some()),

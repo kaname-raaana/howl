@@ -18,9 +18,9 @@
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
 //! server never joined in view), retry, lobby, settings-<page>,
 //! settings-identity-export (身份文件's export form), drag (Bob held over
-//! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots), status-menu (the
-//! dock's menu, with the screen whole), status-tooltip (a status text on
-//! hover) and voice-off (离开语音). The extensions flow saves ext-bot (Dice's 机器人 tag in
+//! 游戏开黑), dropped, status (暂离 and 请勿打扰 dots, and games), status-menu
+//! (the dock's menu, with the screen whole), status-tooltip (a status text
+//! and a game on hover) and voice-off (离开语音). The extensions flow saves ext-bot (Dice's 机器人 tag in
 //! the tree and the chat), then the server settings: ext-list (扩展, Echo
 //! waiting over Dice approved), ext-page (Echo's page, waiting),
 //! ext-page-active, ext-page-disabled, ext-wants-more (请求新权限) and
@@ -1140,7 +1140,9 @@ mod macos {
         until("the room with the peers' status", |t| {
             has(t, "AXButton", "离开语音")
                 && value_of(t, "Bob，已闭麦").as_deref() == Some("暂离")
-                && value_of(t, "Kai").as_deref() == Some("请勿打扰 · 开会")
+                && value_of(t, "Kai").as_deref()
+                    == Some("请勿打扰 · 开会 · 正在玩 Warhammer 40,000: Space Marine 2")
+                && value_of(t, "小周").as_deref() == Some("在线 · 正在玩 艾尔登法环")
         })
         .await;
         // The core lives on the app's thread, where this task runs, not on
@@ -1752,7 +1754,7 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
             check_updates: false,
         });
         if flow == "presence" {
-            use howl_client::{Action, Availability};
+            use howl_client::{Action, Availability, Game};
             peers[1]
                 .client
                 .act(Action::SetAvailability(Availability::Away));
@@ -1760,6 +1762,16 @@ sys.exit(0 if any(number(d, PID) == int(sys.argv[1]) and number(d, LAYER) == 101
                 .client
                 .act(Action::SetAvailability(Availability::Busy));
             peers[4].client.act(Action::SetNote(Some("开会".into())));
+            for (who, app, name, name_zh) in [
+                (0, 2358720, "Black Myth: Wukong", Some("黑神话：悟空")),
+                (2, 1245620, "ELDEN RING", Some("艾尔登法环")),
+                (3, 730, "Counter-Strike 2", None),
+                (4, 2183900, "Warhammer 40,000: Space Marine 2", None),
+            ] {
+                let client = &peers[who].client;
+                client.act(Action::SetShareGame(true));
+                client.act(Action::SetPlaying(Game::new(app, name, name_zh)));
+            }
         }
         let root = match flow {
             "settings" => Root::of::<Settings>(),

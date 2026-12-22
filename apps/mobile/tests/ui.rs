@@ -16,7 +16,7 @@ use std::time::Duration;
 use howl_client::harness::{Extension, Wants};
 use howl_client::{
     Action, AudioDevice, AudioError, AudioEvent, CallControl, Choice, Client, Cue, DeviceName,
-    Media, ShareKind, host_of,
+    Game, Media, ShareKind, host_of,
 };
 use howl_mobile::{App, Config, configure};
 use howl_ui::invite::Invite;
@@ -1527,6 +1527,57 @@ fn flows(os: Os) -> Vec<&'static str> {
     to_channels(&mut app);
     until(&mut app, "no dot", |a| {
         a.count("id:status-dot") == 0 && named(a, "阿岚，正在说话").is_some()
+    });
+
+    // The game a person plays shows after their name in the list, in the
+    // room the name and the mark leave, and in their sheet after 在线; the
+    // row says it once.
+    covered.push(flows::NOW_PLAYING);
+    let bob = &_peers[1];
+    let row = |s: &str| format!("id:page-home >> {s}");
+    let (name, mark) = (row("text:Bob"), row("id:mic-off"));
+    let before = [&name, &mark].map(|s| place(&app, s));
+    assert_eq!(app.count(&row("id:game")), 0, "{os:?}: no one plays");
+    let play = |game| bob.client.act(Action::SetPlaying(game));
+    bob.client.act(Action::SetShareGame(true));
+    play(Game::new(
+        2183900,
+        "Warhammer 40,000: Space Marine 2",
+        Some("战锤40K：星际战士2，一个比这一行更长的名字"),
+    ));
+    let plays = "正在玩 战锤40K：星际战士2，一个比这一行更长的名字";
+    until(&mut app, "Bob's game", |a| {
+        a.count(&row("id:game")) == 1 && named(a, &format!("Bob，已闭麦，{plays}")).is_some()
+    });
+    let said = nodes(&app)
+        .iter()
+        .filter(|n| n.name.contains("战锤"))
+        .count();
+    assert_eq!(said, 1, "{os:?}: the row alone says it");
+    assert_eq!(
+        [&name, &mark].map(|s| place(&app, s)),
+        before,
+        "{os:?}: the name and the mark stay"
+    );
+    let ((name_x, _, name_width, _), (mark_x, ..)) = (before[0], before[1]);
+    let (x, _, width, _) = place(&app, &row("id:game"));
+    assert!(
+        x >= name_x + name_width && x + width <= mark_x,
+        "{os:?}: the game between them"
+    );
+    app.tap(&format!("role:button[Bob，已闭麦，{plays}]"));
+    until(&mut app, "the game in Bob's sheet", |a| {
+        nodes(a).iter().any(|n| {
+            n.role == Some(AccessibilityRole::Header) && n.name == format!("Bob，在线 · {plays}")
+        }) && a.count("id:person-status") == 1
+    });
+    play(None);
+    until(&mut app, "在线 alone says nothing in the sheet", |a| {
+        a.count("id:person-status") == 0
+    });
+    app.back().unwrap();
+    until(&mut app, "no game in the list", |a| {
+        a.count(&row("id:game")) == 0 && named(a, "Bob，已闭麦").is_some()
     });
 
     // 断开连接 in the rail's menu ends the link and the call; the mark says

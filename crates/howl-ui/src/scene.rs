@@ -1,18 +1,20 @@
 //! What the window shows, derived from the core's blocks: plain functions,
 //! so the rules of the design are tested without a window.
 
+use std::fmt;
+
 use howl_client::LinkMark;
 use howl_client::{
     Audio, AudioDevice, AudioDirection, AudioError, Availability, Color, Delivery, Denied, Failure,
-    LEVEL_FLOOR, MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest, MicTestBlock,
-    Names, Notice, NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings, Status,
-    Threshold, Transmit, UserId,
+    Game, LEVEL_FLOOR, MAX_DB, MIN_DB, Member, MemberInfo, Message, MicLevel, MicTest,
+    MicTestBlock, Names, Notice, NoticeKind, Older, Refusal, Room, Server, ServerKey, Settings,
+    Status, Threshold, Transmit, UserId,
 };
 use howl_client::{Ban, BanTarget, Channel, ChannelId, Chat, DeviceKind, DeviceName};
 use nsh_core::prelude::Rgba;
 use pinyin::ToPinyin;
 
-use crate::language::Word;
+use crate::language::{self, Lang, Word};
 use crate::theme::Palette;
 use crate::{strings, theme};
 
@@ -870,17 +872,43 @@ pub fn status_dot(m: &Member) -> Option<Dot> {
     }
 }
 
-/// What a person's row says on hover, or their card below the name: the
-/// availability with its text, as `在线`, `暂离 · 开会`. A bot has none: no
-/// one sets an availability for it.
-pub fn status_line(m: &Member) -> Option<String> {
+/// The name of `game` in the language shown: every view that names a game
+/// takes it from here.
+pub fn game_name(game: &Game) -> &str {
+    match language::shown() {
+        Lang::Zh => game.name_zh.as_deref().unwrap_or(&game.name),
+        Lang::En => &game.name,
+    }
+}
+
+/// What a person's row says on hover, a line each, or their card below the
+/// name, as one: `在线 · 正在玩 艾尔登法环`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusLine {
+    /// The availability with its text, as `在线`, `暂离 · 开会`.
+    pub status: String,
+    /// `正在玩` and the game, while they play one.
+    pub playing: Option<String>,
+}
+
+impl fmt::Display for StatusLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let playing = self.playing.as_deref().unwrap_or_default();
+        f.write_str(&strings::dotted(&[&self.status, playing]))
+    }
+}
+
+/// A bot has none: no one sets an availability for it, and it plays
+/// nothing.
+pub fn status_line(m: &Member) -> Option<StatusLine> {
     if m.bot {
         return None;
     }
     let word = status_dot(m).map_or(strings::ONLINE, Dot::word).get();
-    Some(match &m.note {
-        Some(note) => format!("{word} · {note}"),
-        None => word.to_owned(),
+    let note = m.note.as_deref().unwrap_or_default();
+    Some(StatusLine {
+        status: strings::dotted(&[word, note]),
+        playing: m.playing.as_ref().map(|g| strings::playing(game_name(g))),
     })
 }
 
@@ -2456,8 +2484,7 @@ mod tests {
         assert_eq!(names(stage(&out)), ["m4"]);
     }
 
-    /// 暂离 and 请勿打扰 show a dot in their tokens' colors, 在线 none; the
-    /// text follows the availability, and a bot has none.
+    /// 暂离 and 请勿打扰 show a dot in their tokens' colors, 在线 none.
     #[test]
     fn the_dot_shows_only_away_and_busy() {
         let with = |availability, note: Option<&str>| Member {
@@ -2473,15 +2500,56 @@ mod tests {
         assert_eq!(Dot::Busy.color(&p), p.danger);
         assert_eq!(Dot::Online.color(&p), p.accent);
         assert_eq!(Dot::Online.word().get(), "在线");
-        let busy = with(Availability::Busy, Some("开会"));
-        assert_eq!(status_line(&busy).as_deref(), Some("请勿打扰 · 开会"));
-        let online = with(Availability::Online, None);
-        assert_eq!(status_line(&online).as_deref(), Some("在线"));
+    }
+
+    /// The text follows the availability, and the game both, on a line of
+    /// its own where there is room; a bot says none of it.
+    #[test]
+    fn the_status_line_says_the_availability_its_text_and_the_game() {
+        let ring = Game::new(1245620, "ELDEN RING", Some("艾尔登法环"));
+        let of = |availability, note: Option<&str>, playing: &Option<Game>| {
+            status_line(&Member {
+                availability,
+                note: note.map(Into::into),
+                playing: playing.clone(),
+                ..member(2, 1)
+            })
+            .unwrap()
+        };
+        let whole = |a, note, playing| of(a, note, playing).to_string();
+        use Availability::{Away, Busy, Online};
+        assert_eq!(whole(Online, None, &None), "在线");
+        assert_eq!(whole(Busy, Some("开会"), &None), "请勿打扰 · 开会");
+        assert_eq!(whole(Online, None, &ring), "在线 · 正在玩 艾尔登法环");
+        assert_eq!(whole(Away, None, &ring), "暂离 · 正在玩 艾尔登法环");
+        let busy = of(Busy, Some("开会"), &ring);
+        assert_eq!(busy.status, "请勿打扰 · 开会");
+        assert_eq!(busy.playing.as_deref(), Some("正在玩 艾尔登法环"));
+        assert_eq!(busy.to_string(), "请勿打扰 · 开会 · 正在玩 艾尔登法环");
         let bot = Member {
-            bot: true,
-            ..online
+            playing: ring,
+            ..fixture::bot(2, 1)
         };
         assert_eq!(status_line(&bot), None);
+    }
+
+    /// Chinese shows a game's Chinese name where it has one; English never
+    /// does.
+    #[test]
+    fn a_game_goes_by_its_name_in_the_language_shown() {
+        let ring = Game::new(1245620, "ELDEN RING", Some("艾尔登法环")).unwrap();
+        let strike = Game::new(730, "Counter-Strike 2", None).unwrap();
+        assert_eq!(game_name(&ring), "艾尔登法环");
+        assert_eq!(game_name(&strike), "Counter-Strike 2");
+        let m = Member {
+            playing: Some(ring.clone()),
+            ..member(2, 1)
+        };
+        language::speak_alone(Lang::En);
+        let (name, line) = (game_name(&ring).to_owned(), status_line(&m).unwrap());
+        language::speak_alone(Lang::Zh);
+        assert_eq!(name, "ELDEN RING");
+        assert_eq!(line.to_string(), "Online · Playing ELDEN RING");
     }
 
     /// The menu and the page check the user's choice; 请勿打扰 says it

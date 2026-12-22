@@ -13,7 +13,7 @@ use howl_ui::invite::FieldProblem;
 use howl_ui::language::Word;
 use howl_ui::live::{confirmed, core};
 use howl_ui::motion::{self, Feedback, Highlight};
-use howl_ui::scene::{self, ChannelAction, Mark};
+use howl_ui::scene::{self, ChannelAction, Mark, StatusLine};
 use howl_ui::theme::{self, colors};
 use howl_ui::update::AvailableUpdate;
 use howl_ui::{images, share, strings};
@@ -27,7 +27,7 @@ use crate::drag;
 use crate::look::{self, header_key};
 use crate::parts::{
     Typeset, admin_badge, bot_badge, card_avatar, card_selected, card_tertiary, face_of, icon,
-    icon_picture, live_badge, mark_slot, name_line, tip, unread_dot, you_tag,
+    icon_picture, live_badge, mark_slot, name_line, tip_of, unread_dot, you_tag,
 };
 use crate::rail;
 use crate::state::State;
@@ -595,11 +595,11 @@ fn group(
 /// One person or bot under their channel or group (28 high, one tree step
 /// in, on the guide line under its icon): the avatar with the speaking
 /// ring, the name, which a speaker shows strong in the accent, 你 after
-/// this user's, 机器人 after a bot's, then the 直播 tag and the mic or
-/// sound mark. A press or a right click opens their popover beside the
+/// this user's, 机器人 after a bot's, the game they play in the
+/// room the name leaves, then the 直播 tag and the mic or sound mark. A press or a right click opens their popover beside the
 /// row, or a bot's card; this user's own row opens nothing. On a server
 /// that knows a status, the avatar shows its dot, and the hover the
-/// status and its text. A drag takes them to another channel, as `drag` allows.
+/// status, its text and the game whole. A drag takes them to another channel, as `drag` allows.
 fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
     let at = element_ref();
     let status = move || {
@@ -701,11 +701,11 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 .label(label)
                 .accessibility_value(move || {
                     status().map(|line| AccessibilityValue {
-                        text: Some(line.into()),
+                        text: Some(line.to_string().into()),
                         ..AccessibilityValue::default()
                     })
                 })
-                .tooltip(dynamic(move || status().map(tip)).into_element())
+                .tooltip(dynamic(move || status().map(status_tip)).into_element())
                 .focusable(move || !mine())
                 .element_ref(&at)
                 .map(|v| drag::draggable(v, state.mover, at, move || m.with(|m| m.id)))
@@ -741,7 +741,8 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                         ))
                         .child(when(mine, you_tag))
                         .child(when(move || m.get().admin, admin_badge))
-                        .child(when(move || m.get().bot, bot_badge)),
+                        .child(when(move || m.get().bot, bot_badge))
+                        .child(when(move || m.get().playing.is_some(), move || game(m))),
                 )
                 .child(when(
                     move || m.get().sharing.is_some(),
@@ -755,4 +756,35 @@ fn person(state: State, m: ReadSignal<Member>) -> impl IntoElement {
                 ))
                 .child(mark_slot(mark)),
         )
+}
+
+/// The game a person plays, after their name and tags. It asks for no
+/// width of its own and takes what they leave, so a name is cut only once
+/// no game shows. The row's value says it to a screen reader.
+fn game(m: ReadSignal<Member>) -> impl IntoElement {
+    text(move || {
+        m.with(|m| m.playing.as_ref().map(|g| scene::game_name(g).to_owned()))
+            .unwrap_or_default()
+    })
+    .font(theme::FONT_NOTE)
+    .text_color(card_tertiary)
+    .truncate()
+    .flex_1()
+    .min_w(px(0.0))
+    .accessibility_elements_hidden(true)
+    .test_id("game")
+}
+
+/// The hover of a person's row: the status, and under it the game.
+fn status_tip(line: StatusLine) -> AnyElement {
+    let row = |words: String| {
+        text(words)
+            .font(theme::FONT_META)
+            .text_color(move || colors().text_primary)
+    };
+    tip_of(
+        view()
+            .child(row(line.status))
+            .children(line.playing.map(row)),
+    )
 }
