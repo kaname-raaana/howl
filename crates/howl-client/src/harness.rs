@@ -823,8 +823,9 @@ impl Video for FakeVideo {
         self.layers.max(1)
     }
 
-    fn rewinds(&self) -> bool {
-        self.mobile
+    /// As the apps keep.
+    fn rewinds(&self) -> Option<usize> {
+        Some(if self.mobile { 16 << 20 } else { 64 << 20 })
     }
 
     fn hold(&self, goal: Option<&ShareSource>, _: Stopped) {

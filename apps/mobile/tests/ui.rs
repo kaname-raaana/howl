@@ -996,8 +996,8 @@ fn flows(os: Os) -> Vec<&'static str> {
         a.count("id:share-view") == 0
     });
 
-    // 共享音量 on the watch opens the share's volume and mute; the core
-    // keeps both, and the sheet goes with the watch.
+    // 共享音量 among the picture's keys opens the share's volume and mute;
+    // the core keeps both, and the sheet goes with the watch.
     covered.push(flows::SHARE_VOLUME);
     let share_volume = |a: &Headless| {
         nodes(a)
@@ -1015,7 +1015,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     until(&mut app, "the share", |a| a.count("id:share-view") == 1);
     app.tap("id:share-view");
     app.wait_id("id:page-watch");
-    app.tap("role:button[共享音量]");
+    watch_key(&mut app, "共享音量");
     until(&mut app, "the share's volume", share_volume);
     assert!(app.screen().shows("0 dB"), "{os:?}");
     let slider = app.screen().id("role:adjustable[共享音量]").unwrap();
@@ -1033,7 +1033,7 @@ fn flows(os: Os) -> Vec<&'static str> {
     app.back().unwrap();
     until(&mut app, "the sheet closed", |a| !share_volume(a));
     assert_eq!(app.count("id:share-view"), 1, "{os:?}");
-    app.tap("role:button[共享音量]");
+    watch_key(&mut app, "共享音量");
     until(&mut app, "the share's volume kept", |a| {
         a.screen().shows("+1 dB") && muted(a)
     });
@@ -1956,8 +1956,8 @@ fn older_line(app: &Headless) -> Option<String> {
     Some(line.name)
 }
 
-/// A chat with more than a page before this user came: scrolled up near
-/// its top, it asks for the page before, the message in view stays in
+/// A chat with more than a page before this user came: it opens at its end
+/// and stays there as the keyboard comes and goes. Scrolled up near its top, it asks for the page before, the message in view stays in
 /// place as the page lands, and the line at the top says the chat starts
 /// there.
 fn older_messages(app: &mut Headless, os: Os, dirs: &std::path::Path) {
@@ -1981,6 +1981,16 @@ fn older_messages(app: &mut Headless, os: Os, dirs: &std::path::Path) {
         app.scroll("id:messages", px(10.0)).is_err(),
         "{os:?}: the chat opens at its end"
     );
+    // The keyboard takes from the list, which still shows its end.
+    for high in [336.0, 0.0] {
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(high))
+            .unwrap();
+        app.settle();
+        assert!(
+            app.scroll("id:messages", px(10.0)).is_err(),
+            "{os:?}: at its end with a keyboard {high} high"
+        );
+    }
     let text = |i| format!("text:{}", said(i));
     assert!(app.screen().count(&text(15)).unwrap() == 0, "{os:?}");
     // Up a step at a time, until the chat asks: the page lands without a
@@ -3425,6 +3435,118 @@ fn the_watch_keys_pause_step_back_and_go_live() {
     });
 }
 
+/// The keys over the picture stand clear of each other, of the line under
+/// them and of the picture's sides, and the line is high enough for a
+/// finger.
+fn keys_clear(app: &Headless, os: Os) {
+    let of = |id: &str| {
+        let (x, y, w, h) = place(app, id);
+        (x, y, x + w, y + h)
+    };
+    let picture = of("id:share-view");
+    let line = of("id:seek");
+    assert!(line.3 - line.1 >= 44.0, "{os:?}: {line:?}");
+    let at = match app.count("id:at-live") {
+        1 => "id:at-live",
+        _ => "id:to-live",
+    };
+    let corner = [at, "id:share-volume", "id:fullscreen"].map(of);
+    let middle = ["id:back-10", "id:play-pause", "id:forward-10"].map(of);
+    let mut all = vec![line];
+    all.extend(corner);
+    all.extend(middle);
+    for (i, a) in all.iter().enumerate() {
+        assert!(
+            a.0 >= picture.0 && a.1 >= picture.1 && a.2 <= picture.2 && a.3 <= picture.3,
+            "{os:?}: {a:?} in {picture:?}"
+        );
+        for b in &all[i + 1..] {
+            let apart = a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+            assert!(apart, "{os:?}: {a:?} over {b:?}");
+        }
+    }
+}
+
+/// The line under the picture's keys goes back to what is kept. A drag on
+/// it says where it would play and keeps the keys up; the watch goes there
+/// once the finger lifts, a paused one still paused, and at the right end
+/// it is live. The keys and the line fit an upright phone's picture.
+#[test]
+fn a_drag_on_the_line_picks_where_the_watch_plays() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, _xu, video) = watching(os, dir, &link);
+        let off = |a: &Headless| named(a, "前进 10 秒").is_some_and(|n| n.disabled);
+        let thumb = |a: &Headless| {
+            let (x, _, w, _) = place(a, "id:seek-thumb");
+            x + w / 2.0
+        };
+        // 暂停 keeps the keys up, so the line can be read.
+        app.tap("id:share-view");
+        app.wait_id("id:seek");
+        app.tap("role:button[暂停]");
+        until(&mut app, "held, with some seconds kept", |a| {
+            // With nothing kept that part has no width, so no place.
+            named(a, "播放").is_some()
+                && a.count("id:seek-kept") == 1
+                && place(a, "id:seek-kept").2 >= 40.0
+        });
+        keys_clear(&app, os);
+
+        // The finger goes down in the middle, half a minute back.
+        let (x, _, width, _) = place(&app, "id:seek");
+        let minute = width - 20.0;
+        let to = |seconds: f32| point(px(minute * (0.5 - seconds / 60.0)), px(0.0));
+        app.drag_and_hold("id:seek", to(3.0), DragOptions::default())
+            .unwrap();
+        until(&mut app, "the place under the finger", |a| {
+            behind(a) == Some(3)
+        });
+        let finger = x + width / 2.0 + to(3.0).x.0;
+        assert!((thumb(&app) - finger).abs() <= 1.0, "{os:?}");
+        app.drop_held().unwrap();
+        until(&mut app, "there, still held", |a| {
+            named(a, "播放").is_some() && !off(a) && behind(a) >= Some(4)
+        });
+        app.tap("role:button[播放]");
+        until(&mut app, "playing behind", |a| named(a, "暂停").is_some());
+
+        // The drag outlasts the wait that hides the keys.
+        let touched = std::time::Instant::now();
+        app.drag_and_hold("id:seek", to(2.0), DragOptions::default())
+            .unwrap();
+        let hidden = Duration::from_millis(howl_ui::theme::DURATION_CONTROLS as u64 + 500);
+        let decoded = video.decoded();
+        until(&mut app, "the share playing on past that wait", |_| {
+            video.decoded() > decoded && touched.elapsed() > hidden
+        });
+        assert_eq!(behind(&app), Some(2), "{os:?}: the keys and the place stay");
+        app.drop_held().unwrap();
+        until(&mut app, "two seconds behind", |a| {
+            !off(a) && behind(a).is_some_and(|s| (2..=3).contains(&s))
+        });
+        until(&mut app, "the keys gone", |a| a.count("id:watch-keys") == 0);
+        assert_eq!(app.count("id:page-watch"), 1, "{os:?}: no swipe back");
+
+        app.tap("id:share-view");
+        app.wait_id("id:seek");
+        app.drag("id:seek", to(-5.0), DragOptions::default())
+            .unwrap();
+        until(&mut app, "live at the right end", |a| {
+            a.count("id:at-live") == 1 && off(a)
+        });
+
+        watch_key(&mut app, "全屏");
+        app.set_viewport(size(px(844.0), px(390.0))).unwrap();
+        until(&mut app, "the line in fullscreen", |a| {
+            a.count("id:close-chat") == 0
+                && a.count("id:seek") == 1
+                && place(a, "id:seek").2 != width
+        });
+        keys_clear(&app, os);
+    });
+}
+
 /// Back from the watch page while its keys show: their wait to hide
 /// ends with the page, so nothing reads the page's state once it is gone.
 #[test]
@@ -3484,6 +3606,17 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         let page = app.screen().id("id:page-watch").unwrap();
         let picture = |a: &Headless| place(a, "id:share-view");
         let framed = picture(&app);
+        // A view made anew would show a paused share's face, not its
+        // picture.
+        let video = |a: &Headless| {
+            let nodes = a.screen().layout_nodes();
+            let (_, _, width, height) = picture(a);
+            let shown = size(px(width), px(height));
+            let native = (nodes.iter())
+                .find(|n| n.kind == nsh_core::ViewKind::Native && n.bounds.size == shown);
+            native.expect("the video's view").id
+        };
+        let screen = video(&app);
         let normal = |a: &Headless| system_ui(a) == (0, false) && picture(a) == framed;
         assert!(normal(&app), "{os:?}: {:?}", system_ui(&app));
         assert!(
@@ -3498,6 +3631,7 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
         };
         until(&mut app, "fullscreen", full);
         assert_eq!(app.screen().id("id:page-watch").unwrap(), page, "{os:?}");
+        assert_eq!(video(&app), screen, "{os:?}: the video keeps its view");
         until(&mut app, "the keys still up, the key turned", |a| {
             named(a, "退出全屏").is_some()
         });
@@ -3518,6 +3652,276 @@ fn fullscreen_turns_the_watch_and_back_leaves_it() {
             a.count("id:page-watch") == 0 && system_ui(a) == (0, false)
         });
     }
+}
+
+/// The app on `os` at the watch page of 老许's share, with his device and
+/// this phone's, which already decoded some of the share.
+fn watching(os: Os, dir: &std::path::Path, link: &str) -> (Headless, Peer, FakeVideo) {
+    let xu = Peer::sharing(&dir.join("xu"), link, "老许", 0);
+    let video = FakeVideo::phone();
+    let mut app = launch(os, &dir.join("me"), Some(video.clone()));
+    welcome(&mut app, link);
+    until(&mut app, "the badge", |a| {
+        named(a, "观看老许的窗口").is_some()
+    });
+    watch_from_list(&mut app, "观看老许的窗口");
+    until(&mut app, "the share", |a| {
+        a.count("id:share-view") == 1 && video.decoded() > 0
+    });
+    app.tap("id:share-view");
+    app.wait_id("id:page-watch");
+    (app, xu, video)
+}
+
+/// Where the message field is, with the send key in it.
+fn field_end(app: &Headless) -> f32 {
+    let (_, top, _, height) = place(app, "id:send");
+    top + height
+}
+
+/// On a small phone the keyboard leaves too little under the picture, which
+/// then gets lower: the composer stays whole over the keyboard, and the
+/// newest message, which counts as read, is in view.
+#[test]
+fn a_small_phone_s_keyboard_leaves_the_watch_page_its_composer_and_newest_message() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, xu, _) = watching(os, dir, &link);
+        app.set_viewport(size(px(360.0), px(640.0))).unwrap();
+        app.set_environment("the keyboard", |e| {
+            e.safe_area.top = px(24.0);
+            e.safe_area.bottom = px(0.0);
+            e.keyboard_height = px(336.0);
+        })
+        .unwrap();
+        app.settle();
+        assert!(field_end(&app) <= 640.0 - 336.0, "{os:?}: the composer");
+        xu.say("看这边");
+        until(&mut app, "the message", |a| a.screen().shows("看这边"));
+        app.settle();
+        let (_, top, _, high) = place(&app, "text:看这边");
+        let list = place(&app, "id:messages");
+        assert!(
+            top >= list.1 && top + high <= list.1 + list.3,
+            "{os:?}: {top} and {high} in {list:?}"
+        );
+    });
+}
+
+/// The watch page shows the picture at the full width in 16:9 with the
+/// channel's chat under it. The keyboard takes from the messages alone. A
+/// message goes out from there, and one that comes while it shows is read
+/// and raises no note. A phone on its side has the chat beside the
+/// picture. A draft lives through the page's turn to
+/// fullscreen and back, and goes along to the chat page.
+#[test]
+fn the_watch_page_has_the_channel_s_chat_under_the_picture() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, xu, _) = watching(os, dir, &link);
+        app.set_environment("a platform that shows notifications", |e| {
+            e.notifications = true;
+        })
+        .unwrap();
+        let picture = place(&app, "id:share-view");
+        let (_, _, width, height) = place(&app, "id:page-watch");
+        assert_eq!(
+            (picture.0, picture.2),
+            (0.0, width),
+            "{os:?}: the full width"
+        );
+        assert!((picture.3 - width * 9.0 / 16.0).abs() < 1.0, "{os:?}: 16:9");
+        let list = place(&app, "id:messages");
+        assert!(list.1 >= picture.1 + picture.3, "{os:?}: under the picture");
+        assert!(field_end(&app) <= height, "{os:?}");
+
+        let keyboard = |app: &mut Headless, high: f32| {
+            app.set_environment("the keyboard", |e| e.keyboard_height = px(high))
+                .unwrap();
+            app.settle();
+        };
+        keyboard(&mut app, 336.0);
+        assert_eq!(place(&app, "id:share-view"), picture, "{os:?}: it stays");
+        assert!(
+            place(&app, "id:messages").3 < list.3,
+            "{os:?}: it gives way"
+        );
+        assert!(
+            field_end(&app) <= height - 336.0,
+            "{os:?}: the field above the keyboard"
+        );
+        app.type_text("id:message", "打得好").unwrap();
+        app.tap("id:send");
+        until(&mut app, "the message sent", |a| sent(a, "打得好") == 1);
+        keyboard(&mut app, 0.0);
+
+        // On its side without fullscreen, the chat goes beside it.
+        app.set_viewport(size(px(height), px(width))).unwrap();
+        until(&mut app, "the chat beside the picture", |a| {
+            let (x, _, w, _) = place(a, "id:share-view");
+            x + w <= place(a, "id:messages").0
+        });
+        assert!(field_end(&app) <= width, "{os:?}: the field in view");
+        app.set_viewport(size(px(width), px(height))).unwrap();
+        until(&mut app, "upright again", |a| {
+            place(a, "id:share-view") == picture
+        });
+
+        xu.say("再来一局");
+        until(&mut app, "the message", |a| a.screen().shows("再来一局"));
+        app.settle();
+        assert_eq!(asked(&app).len(), 0, "{os:?}: no note for a chat in view");
+
+        app.type_text("id:message", "没写完").unwrap();
+        let draft = |a: &Headless| a.screen().input_text("id:message").unwrap() == Some("没写完");
+        watch_key(&mut app, "全屏");
+        until(&mut app, "fullscreen", |a| a.count("id:messages") == 0);
+        app.back().unwrap();
+        until(&mut app, "the page again, with the draft", |a| {
+            a.count("id:messages") == 1 && draft(a)
+        });
+        app.back().unwrap();
+        app.wait_gone("id:page-watch");
+        open_chat(&mut app);
+        until(&mut app, "the draft on the chat page", draft);
+        to_channels(&mut app);
+        until(&mut app, "all of it read", |a| named(a, "大厅").is_some());
+    });
+}
+
+/// Fullscreen has no chat until 聊天 among the picture's keys, which shows
+/// a dot for a message that came meanwhile, opens it at the right: the
+/// picture gives it the width, and both stay in view with the keyboard up.
+/// Its own key closes it, and back leaves fullscreen with it open.
+#[test]
+fn the_fullscreen_chat_stands_beside_the_picture() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, xu, _) = watching(os, dir, &link);
+        let portrait = place(&app, "id:page-watch");
+        watch_key(&mut app, "全屏");
+        app.set_viewport(size(px(844.0), px(390.0))).unwrap();
+        app.set_environment("the camera housing", |e| {
+            e.safe_area.left = px(59.0);
+            e.safe_area.right = px(59.0);
+        })
+        .unwrap();
+        until(&mut app, "the picture alone", |a| {
+            a.count("id:messages") == 0 && place(a, "id:share-view").2 == 844.0
+        });
+        let mic = place(&app, "id:watch-mic");
+        assert!(
+            mic.0 + mic.2 <= 844.0 - 59.0,
+            "{os:?}: clear of the housing"
+        );
+
+        // The keys stay up while the watch is paused.
+        watch_key(&mut app, "暂停");
+        assert_eq!(app.count("id:chat-unread"), 0, "{os:?}");
+        xu.say("看这里");
+        until(&mut app, "the dot", |a| a.count("id:chat-unread") == 1);
+        watch_key(&mut app, "聊天，有新消息");
+        until(&mut app, "the chat", |a| a.screen().shows("看这里"));
+        let beside = |a: &Headless| {
+            let (x, _, w, _) = place(a, "id:share-view");
+            let (list, _, list_w, _) = place(a, "id:messages");
+            x == 59.0 && x + w <= list && list_w == 300.0 && list + list_w == 844.0 - 59.0
+        };
+        assert!(beside(&app), "{os:?}: {:?}", place(&app, "id:messages"));
+        assert_eq!(
+            (app.count("id:watch-keys"), app.count("id:open-chat-beside")),
+            (1, 0),
+            "{os:?}: the chat's own key closes it"
+        );
+        app.set_environment("the keyboard", |e| e.keyboard_height = px(210.0))
+            .unwrap();
+        app.settle();
+        assert!(beside(&app), "{os:?}");
+        assert!(
+            field_end(&app) <= 390.0 - 210.0,
+            "{os:?}: the field in view"
+        );
+        app.type_text("id:message", "收到").unwrap();
+        app.tap("id:send");
+        until(&mut app, "the message sent", |a| sent(a, "收到") == 1);
+        app.set_environment("no keyboard", |e| e.keyboard_height = px(0.0))
+            .unwrap();
+
+        app.tap("id:close-chat");
+        until(&mut app, "the picture alone again", |a| {
+            a.count("id:messages") == 0 && place(a, "id:share-view").2 == 844.0
+        });
+        watch_key(&mut app, "聊天");
+        until(&mut app, "the chat again, read", |a| {
+            a.count("id:messages") == 1 && a.count("id:chat-unread") == 0
+        });
+        app.back().unwrap();
+        app.set_viewport(size(px(portrait.2), px(portrait.1 + portrait.3)))
+            .unwrap();
+        app.set_environment("upright", |e| {
+            e.safe_area.left = px(0.0);
+            e.safe_area.right = px(0.0);
+        })
+        .unwrap();
+        until(&mut app, "the page with its chat under the picture", |a| {
+            named(a, "退出全屏").is_none()
+                && a.count("id:messages") == 1
+                && place(a, "id:share-view").2 == portrait.2
+        });
+    });
+}
+
+/// The watch page's mic key is the call bar's: a tap mutes, in the header
+/// and over the picture in fullscreen, where it stays as the other keys
+/// hide; in 按键说话 a hold talks and lets go with the finger.
+#[test]
+fn the_watch_page_s_mic_key_is_the_call_bar_s() {
+    both_os(|os, dir| {
+        let (link, _) = server("杭州");
+        let (mut app, _xu, _) = watching(os, dir, &link);
+        let on = |a: &Headless| {
+            let key = a.screen().accessibility(Some("id:watch-mic")).unwrap();
+            key.map(|n| (n.name.clone(), n.pressed))
+        };
+        let muted = |a: &Headless| on(a).and_then(|(_, p)| p) == Some(Checked::True);
+        assert!(!muted(&app), "{os:?}");
+        app.tap("id:watch-mic");
+        until(&mut app, "muted", muted);
+        watch_key(&mut app, "全屏");
+        until(&mut app, "the key over the picture", |a| {
+            named(a, "退出全屏").is_some() && a.count("id:watch-mic") == 1 && muted(a)
+        });
+        until(&mut app, "the other keys gone", |a| {
+            a.count("id:watch-keys") == 0
+        });
+        app.tap("id:watch-mic");
+        until(&mut app, "the mic on", |a| !muted(a));
+        app.back().unwrap();
+        app.wait_id("id:messages");
+        app.back().unwrap();
+        app.wait_gone("id:page-watch");
+        until(&mut app, "the call bar's key agrees", |a| {
+            pressed(a, "闭麦") == Some(Checked::False)
+        });
+
+        open_setting(&mut app, "me-voice");
+        app.tap("role:radio[按键说话]");
+        until(&mut app, "ptt selected", |a| {
+            named(a, "按键说话").and_then(|n| n.checked) == Some(Checked::True)
+        });
+        open_my_channel(&mut app);
+        until(&mut app, "the tile", |a| a.count("id:share-view") == 1);
+        app.tap("id:share-view");
+        app.wait_id("id:page-watch");
+        let talks = |a: &Headless, down| on(a) == Some(("按住说话".to_owned(), Some(down)));
+        until(&mut app, "hold to talk", |a| talks(a, Checked::False));
+        let still = point(px(0.0), px(0.0));
+        app.drag_and_hold("id:watch-mic", still, DragOptions::default())
+            .unwrap();
+        until(&mut app, "talking", |a| talks(a, Checked::True));
+        app.drop_held().unwrap();
+        until(&mut app, "the finger lifted", |a| talks(a, Checked::False));
+    });
 }
 
 /// Presses the watch page's key `name`, after a tap on the picture shows
@@ -5096,9 +5500,11 @@ fn a_note_pressed_while_watching_opens_its_chat_and_the_watch_goes_on() {
         });
         watch_from_list(&mut app, "观看老许的窗口");
         until(&mut app, "the share", |a| a.count("id:share-view") == 1);
-        // Full page: the chat under the tile is out of sight.
+        // In fullscreen with its chat closed, the chat is out of sight.
         app.tap("id:share-view");
         app.wait_id("id:page-watch");
+        watch_key(&mut app, "全屏");
+        until(&mut app, "no chat", |a| a.count("id:messages") == 0);
 
         peer.say("看这里");
         until(&mut app, "the note asks", |a| asked(a).len() == 1);

@@ -19,6 +19,7 @@ use nsh_core::prelude::*;
 
 use crate::layer::{Layer, on};
 use crate::parts::{Typeset, base, card_fill, fluent, mica};
+use crate::player::{Place, player};
 use crate::state::State;
 use crate::{chat, column, dock, drag, kept, rail, stage, tray, volume, welcome};
 
@@ -73,6 +74,10 @@ static SYSTEM_TITLE_BAR: OnceLock<()> = OnceLock::new();
 pub fn use_system_title_bar() {
     let _ = SYSTEM_TITLE_BAR.set(());
 }
+
+/// The most bytes a watch keeps to go back in: about a minute of the
+/// 8 Mbit/s a 1080p60 share is given.
+pub const REWIND: usize = 64 << 20;
 
 /// The size the platform's first window opens at, in points, as the main
 /// window's.
@@ -288,14 +293,18 @@ fn servers(state: State) -> View {
         .flex_row()
         .relative()
         .child(on(
-            rail::rail(state, SYSTEM_TITLE_BAR.get().is_some()),
+            under(state, rail::rail(state, SYSTEM_TITLE_BAR.get().is_some())),
             Layer::Base,
         ))
-        .child(on(card(state), Layer::Base))
-        .child(on(dock::dock(state), Layer::Controls))
+        .child(on(under(state, card(state)), Layer::Base))
+        .child(on(under(state, dock::dock(state)), Layer::Controls))
         .child(volume::popover(state))
         .child(crate::bot_card::popover(state, state.bot, || {}))
         .child(drag::chip(state.mover))
+        .child(when(
+            move || state.main_full(),
+            move || on(picture_page(state), Layer::Cover),
+        ))
         .child(when(
             move || picture.mounted(),
             move || on(crate::viewer::viewer(state, picture), Layer::Cover),
@@ -316,7 +325,8 @@ fn card(state: State) -> View {
         .map(move |v| howl_ui::motion::change(v, move || state.live.server().map(|s| s.key)))
         .child(column::column(state))
         .child(stage::stage(state))
-        .child(chat::panel(state));
+        // 全屏 has it beside the picture.
+        .child(when(move || !state.main_full(), move || chat::panel(state)));
     if fluent() {
         return card
             .rounded_tl(px(theme::RADIUS_FLUENT))
@@ -331,4 +341,22 @@ fn card(state: State) -> View {
         .pr(px(theme::CARD_INSET))
         .pb(px(theme::CARD_INSET))
         .child(card.rounded(px(theme::RADIUS_SHELL)))
+}
+
+/// The main window's page while the watched picture covers it.
+fn picture_page(state: State) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .flex_row()
+        .bg(move || colors().surface_media)
+        .test_id("fullscreen")
+        .child(player(state, Place::Full).flex_1().min_w(px(0.0)))
+        .child(chat::panel(state))
+}
+
+/// `v` out of reach while the picture covers the main window: it keeps
+/// its place and what it holds, and takes neither presses nor the focus.
+fn under(state: State, v: View) -> View {
+    v.style_with(move |s| if state.main_full() { s.invisible() } else { s })
 }

@@ -6,6 +6,9 @@
 //! key; a share that failed; and 正在观看 while a watch runs elsewhere.
 //! 共享屏幕 opens the sharing options. A running share opens 我的直播.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use howl_ui::core::{Server, ServerKey, Talk};
 use howl_ui::language::Word;
 use howl_ui::live::core;
@@ -120,8 +123,8 @@ fn foot(state: State, s: ReadSignal<Server>) -> impl IntoElement {
             floating(shape)
                 .map(|v| motion::enter(v, theme::SPACE_6, 0.94))
                 .text_color(move || colors().text_primary)
-                .child(mic_key(state))
-                .child(sound_key(state))
+                .child(mic_key(state, on_bar()))
+                .child(sound_key(state, on_bar()))
                 .child(live_key(state, s))
                 .child(leave_key(s))
                 .child(
@@ -147,6 +150,7 @@ fn leave_key(s: ReadSignal<Server>) -> View {
         }
     };
     key(
+        on_bar(),
         move || if voice() { "hang-up" } else { "leave" },
         || (colors().danger, colors().danger_on),
         move || word().get().to_owned(),
@@ -375,34 +379,64 @@ fn problem(line: Word, id: &'static str) -> View {
 /// One key of the bar: a 44 circle on macOS, a 40 rounded square on
 /// Windows; the icon on `fill`.
 fn key(
+    look: KeyLook,
     glyph: impl Fn() -> &'static str + Copy + 'static,
     fill: impl Fn() -> (Rgba, Rgba) + Copy + 'static,
     label: impl Fn() -> String + 'static,
 ) -> View {
-    let (size, shape) = if fluent() {
-        (theme::CALL_KEY_FLUENT, theme::RADIUS_FLUENT_KEY)
-    } else {
-        (theme::CALL_KEY, theme::half(theme::CALL_KEY))
-    };
     view()
-        .w(px(size))
-        .h(px(size))
+        .w(px(look.size))
+        .h(px(look.size))
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(shape))
+        .rounded(px(look.radius))
         .bg(move || fill().0)
         .key_feedback()
         .role(AccessibilityRole::Button)
         .label(label)
         .child(motion::symbol(glyph, move |name| {
-            icon(name, theme::ICON_LG, move || fill().1)
+            icon(name, look.icon, move || fill().1)
         }))
 }
 
-/// The neutral key's fill and ink.
-fn plain() -> (Rgba, Rgba) {
-    (colors().fill_key, colors().text_primary)
+/// How the microphone's and the sound's key are drawn where they are:
+/// their size, and their fill and ink while nothing is off.
+#[derive(Clone, Copy)]
+pub struct KeyLook {
+    size: f32,
+    radius: f32,
+    icon: f32,
+    plain: fn() -> (Rgba, Rgba),
+}
+
+/// On the call bar.
+fn on_bar() -> KeyLook {
+    let (size, radius) = if fluent() {
+        (theme::CALL_KEY_FLUENT, theme::RADIUS_FLUENT_KEY)
+    } else {
+        (theme::CALL_KEY, theme::half(theme::CALL_KEY))
+    };
+    KeyLook {
+        size,
+        radius,
+        icon: theme::ICON_LG,
+        plain: || (colors().fill_key, colors().text_primary),
+    }
+}
+
+/// On the bar over a full-screen picture.
+pub fn on_picture() -> KeyLook {
+    KeyLook {
+        size: theme::WATCH_KEY,
+        radius: if fluent() {
+            theme::RADIUS_FLUENT_KEY
+        } else {
+            theme::half(theme::WATCH_KEY)
+        },
+        icon: theme::ICON_TOOL,
+        plain: || (colors().fill_media, colors().media_text),
+    }
 }
 
 /// ⇧⌘M, Ctrl+Shift+M on Windows, as v0.1.2, for the main window's root:
@@ -428,7 +462,7 @@ pub fn mute_key(state: State) {
 /// In the key mode, holding it talks, as the talk key does; muted, a
 /// press unmutes. A broken device makes it red, and a press opens
 /// settings.
-fn mic_key(state: State) -> impl IntoElement {
+pub fn mic_key(state: State, look: KeyLook) -> impl IntoElement {
     let mic = move || state.live.mic();
     let by_key = move || {
         state.live.settings.with(|s| shows_talk_button(s.as_ref()))
@@ -438,11 +472,18 @@ fn mic_key(state: State) -> impl IntoElement {
     let hold = |down| {
         core(|c| c.talk(down));
     };
+    // A press ends the talk it began, and no other's, as it lifts and as
+    // its key goes, as the full-screen picture's does. `held` cannot tell
+    // which: a quick press lifts before the core sets it.
+    let began = Rc::new(Cell::new(false));
+    let pressed = began.clone();
     cleanup(move || {
-        if untracked(held) {
+        // A signal is gone by now.
+        if pressed.get() {
             hold(false);
         }
     });
+    let released = began.clone();
     let fill = move || match mic() {
         MicButton::Toggle { muted: true } | MicButton::Error(_) => {
             (colors().danger, colors().danger_on)
@@ -450,7 +491,7 @@ fn mic_key(state: State) -> impl IntoElement {
         MicButton::Toggle { muted: false } if state.live.sending() => {
             (colors().accent, colors().accent_on)
         }
-        MicButton::Toggle { muted: false } => plain(),
+        MicButton::Toggle { muted: false } => (look.plain)(),
     };
     let glyph = move || match mic() {
         MicButton::Toggle { muted: false } => "mic",
@@ -475,7 +516,7 @@ fn mic_key(state: State) -> impl IntoElement {
             _ => strings::HOLD_TO_TALK.get().to_owned(),
         }
     };
-    key(glyph, fill, label)
+    key(look, glyph, fill, label)
         .tooltip(tip(label))
         .accessibility_state(move || AccessibilityState {
             pressed: if by_key() {
@@ -497,11 +538,12 @@ fn mic_key(state: State) -> impl IntoElement {
         .test_id("mic")
         .on_press_down(move || {
             if by_key() {
+                began.set(true);
                 hold(true);
             }
         })
         .on_press_up(move || {
-            if untracked(held) {
+            if released.replace(false) {
                 hold(false);
             }
         })
@@ -518,7 +560,7 @@ fn mic_key(state: State) -> impl IntoElement {
 }
 
 /// 声音: red with the slashed headphones while off.
-fn sound_key(state: State) -> impl IntoElement {
+pub fn sound_key(state: State, look: KeyLook) -> impl IntoElement {
     let off = move || state.live.sound_off();
     let label = move || {
         if off() {
@@ -528,6 +570,7 @@ fn sound_key(state: State) -> impl IntoElement {
         }
     };
     key(
+        look,
         move || {
             if off() {
                 "headphones-off"
@@ -539,7 +582,7 @@ fn sound_key(state: State) -> impl IntoElement {
             if off() {
                 (colors().danger, colors().danger_on)
             } else {
-                plain()
+                (look.plain)()
             }
         },
         move || label().get().to_owned(),
@@ -590,9 +633,10 @@ fn live_key(state: State, s: ReadSignal<Server>) -> impl IntoElement {
     view()
         .child(
             key(
+                on_bar(),
                 || "screen",
                 move || {
-                    let (fill, ink) = plain();
+                    let (fill, ink) = (on_bar().plain)();
                     (fill, if on() { colors().live } else { ink })
                 },
                 move || label().get().to_owned(),

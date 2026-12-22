@@ -107,6 +107,7 @@ fn video() -> DeviceVideo {
         move |shows, picture| shown[shows as usize].show(picture),
         move |shows| cleared[shows as usize].clear(),
     )
+    .rewinding(howl_desktop::REWIND)
 }
 
 fn register(components: &Components) {

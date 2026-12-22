@@ -133,14 +133,21 @@ pub enum Setting {
     Update,
 }
 
+/// How the watch page shows the watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchView {
+    /// Under the page's header, with the channel's chat.
+    Page,
+    /// In landscape with no system bars or header, with the channel's chat
+    /// beside it while `chat`.
+    Fullscreen { chat: bool },
+}
+
 /// What stands over a room page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
     Chat,
-    /// The watch, `fullscreen` in landscape with no system bars or header.
-    Watch {
-        fullscreen: bool,
-    },
+    Watch(WatchView),
     /// This user's own share, large.
     Preview,
     Side(Side),
@@ -186,7 +193,7 @@ impl Route {
                 let mut pages = vec![Page::Room];
                 match over {
                     Some(Over::Chat) => pages.push(Page::Chat),
-                    Some(Over::Watch { .. }) => pages.push(Page::Watch),
+                    Some(Over::Watch(_)) => pages.push(Page::Watch),
                     Some(Over::Preview) => pages.push(Page::Preview),
                     Some(Over::Side(side)) => pages.extend(side.pages()),
                     None => {}
@@ -198,6 +205,21 @@ impl Route {
 
     pub fn top(self) -> Page {
         self.pages().last().copied().unwrap_or(Page::Root)
+    }
+
+    /// The page on top shows the chat of the room page's channel: the chat
+    /// page, or the watch page with its chat.
+    pub fn shows_chat(self) -> bool {
+        matches!(
+            self,
+            Route::Room(
+                _,
+                Some(
+                    Over::Chat
+                        | Over::Watch(WatchView::Page | WatchView::Fullscreen { chat: true })
+                )
+            )
+        )
     }
 
     fn has_me(self) -> bool {
@@ -255,12 +277,10 @@ impl Route {
         }
     }
 
-    /// The watch page in or out of fullscreen; without it, as it is.
-    pub fn fullscreen(self, fullscreen: bool) -> Route {
+    /// The watch page showing `view`; without the page, as it is.
+    pub fn watching(self, view: WatchView) -> Route {
         match self {
-            Route::Room(room, Some(Over::Watch { .. })) => {
-                Route::Room(room, Some(Over::Watch { fullscreen }))
-            }
+            Route::Room(room, Some(Over::Watch(_))) => Route::Room(room, Some(Over::Watch(view))),
             other => other,
         }
     }
@@ -358,11 +378,11 @@ impl Shell for State {
         }
     }
 
-    /// Its page is on top, with no sheet over it, and it shows its room
-    /// page's channel. The notes and the read marks go by it, so a chat
-    /// counts as seen only while the phone shows it.
+    /// The page on top shows it, with no sheet over it, and it is the chat
+    /// of the room page's channel. The notes and the read marks go by it,
+    /// so a chat counts as seen only while the phone shows it.
     fn chat_shown(self) -> Option<ServerKey> {
-        let covered = self.sheet.get().is_some() || self.top() != Page::Chat;
+        let covered = self.sheet.get().is_some() || !self.route.get().shows_chat();
         self.chat_server_key()
             .filter(|_| !covered && self.chat_open())
     }
@@ -437,7 +457,7 @@ impl State {
         self.room_page().map(|r| r.channel)
     }
 
-    /// The server of the room page, whose chat the chat page shows.
+    /// The server of the room page, whose chat its pages show.
     pub fn chat_server_key(&self) -> Option<ServerKey> {
         self.room_page().map(|r| r.server)
     }
@@ -485,8 +505,9 @@ impl State {
     }
 
     /// A command on the card of `bot` on `server`, the server shown: the
-    /// chat this user writes to there opens over its room page, with
-    /// `/name ` in its field and the caret after it. Nothing is sent.
+    /// chat this user writes to there shows, on the page that shows it
+    /// now or else over its room page, with `/name ` in its field and the
+    /// caret after it. Nothing is sent.
     pub fn fill_command(&self, server: ServerKey, bot: UserId, name: &str) {
         let shown = untracked(|| self.live.server()).filter(|s| s.key == server);
         let Some(place) = shown.as_ref().and_then(Place::of) else {
@@ -499,7 +520,10 @@ impl State {
         self.live.fill_command(place, bot, name);
         batch(|| {
             self.sheet.set(None);
-            self.reroute(|_| Route::Room(page, Some(Over::Chat)));
+            self.reroute(|r| match r {
+                Route::Room(shown, _) if shown == page && r.shows_chat() => r,
+                _ => Route::Room(page, Some(Over::Chat)),
+            });
         });
     }
 
@@ -508,9 +532,9 @@ impl State {
         self.reroute(|r| r.over_room(Over::Chat));
     }
 
-    /// The watch in view fills its own page over the room page.
+    /// The watch in view gets its own page over the room page.
     pub fn open_watch(&self) {
-        self.reroute(|r| r.over_room(Over::Watch { fullscreen: false }));
+        self.reroute(|r| r.over_room(Over::Watch(WatchView::Page)));
     }
 
     /// This user's own share fills its own page over the room page.
@@ -532,24 +556,47 @@ impl State {
         }
     }
 
-    /// The watch that fills its own page.
+    /// How the watch page shows the watch, while it is in the stack.
+    fn watch_view(&self) -> Option<WatchView> {
+        match self.route.get() {
+            Route::Room(_, Some(Over::Watch(view))) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The watch that has its own page.
     pub fn watch_shown(&self) -> Option<Watch> {
-        let big = matches!(self.route.get(), Route::Room(_, Some(Over::Watch { .. })));
+        let big = self.watch_view().is_some();
         self.live.watch().filter(|_| big)
     }
 
     /// Whether the watch page fills the screen. It goes with the page,
     /// however the page goes.
     pub fn fullscreen(&self) -> bool {
-        let route = self.route.get();
-        matches!(
-            route,
-            Route::Room(_, Some(Over::Watch { fullscreen: true }))
-        )
+        matches!(self.watch_view(), Some(WatchView::Fullscreen { .. }))
     }
 
+    /// Turns the watch page into fullscreen, its chat closed, or back.
     pub fn set_fullscreen(&self, on: bool) {
-        self.reroute(|r| r.fullscreen(on));
+        let view = if on {
+            WatchView::Fullscreen { chat: false }
+        } else {
+            WatchView::Page
+        };
+        self.reroute(|r| r.watching(view));
+    }
+
+    /// Whether the chat stands beside the watch in fullscreen.
+    pub fn fullscreen_chat(&self) -> bool {
+        self.watch_view() == Some(WatchView::Fullscreen { chat: true })
+    }
+
+    /// Opens or closes the chat beside the watch; out of fullscreen,
+    /// nothing changes.
+    pub fn set_fullscreen_chat(&self, chat: bool) {
+        if untracked(|| self.fullscreen()) {
+            self.reroute(|r| r.watching(WatchView::Fullscreen { chat }));
+        }
     }
 
     /// Opens the room page for `place` (falling back to this user's current
@@ -737,8 +784,8 @@ impl State {
             .with(|all| all.iter().find(|s| s.key == key).cloned())
     }
 
-    /// The conversation the chat page is open on: its server and this
-    /// user's channel there.
+    /// The conversation the room page's chat is open on: its server and
+    /// the channel there.
     pub fn chat_place(&self) -> Option<Place> {
         Place::of(&self.chat_server()?)
     }
@@ -754,6 +801,13 @@ impl State {
         self.live
             .server()
             .is_some_and(|s| self.live.chat_unread(&s))
+    }
+
+    /// The chat of the room page's channel holds what this user has not
+    /// seen. While the core shows another channel's chat, the news would
+    /// be that channel's.
+    pub fn chat_news(&self) -> bool {
+        self.chat_open() && self.unread()
     }
 
     /// The channel of `place`, while its server shows a room that has it.
@@ -1264,7 +1318,10 @@ pub(crate) mod tests {
                 Route::Root(None),
             ),
             (
-                Route::Room(room, Some(Over::Watch { fullscreen: true })),
+                Route::Room(
+                    room,
+                    Some(Over::Watch(WatchView::Fullscreen { chat: true })),
+                ),
                 Page::Room,
                 Route::Root(None),
             ),
@@ -1317,6 +1374,33 @@ pub(crate) mod tests {
 
             state.open_channel(ChannelId(2));
             assert_eq!(state.route.get_untracked(), Route::Room(on(&a, 2), None));
+        });
+    }
+
+    /// A command on a bot's card goes to the chat in view: beside a watch
+    /// it stays there; where no chat shows, the chat page opens.
+    #[test]
+    fn a_command_goes_to_the_chat_in_view() {
+        in_app(|| {
+            let state = State::new();
+            let a = mk_server(1, 2, Status::Online);
+            state.live.apply(state, Update::Servers(vec![a.clone()]));
+            state.live.picked.set(Some(a.key));
+            let over = |over| Route::Room(on(&a, 1), Some(over));
+            let chat = over(Over::Chat);
+            let full = |chat| over(Over::Watch(WatchView::Fullscreen { chat }));
+            let page = over(Over::Watch(WatchView::Page));
+            for (from, to) in [
+                (page, page),
+                (full(true), full(true)),
+                (full(false), chat),
+                (chat, chat),
+                (Route::Root(None), chat),
+            ] {
+                state.route.set(from);
+                state.fill_command(a.key, UserId([2; 32]), "roll");
+                assert_eq!(state.route.get_untracked(), to, "from {from:?}");
+            }
         });
     }
 

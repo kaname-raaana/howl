@@ -35,6 +35,13 @@ pub trait Typeset: Styled + Sized {
 
 impl<T: Styled> Typeset for T {}
 
+/// How wide `words` are on one line in `f`, its digits as `tabular_nums`
+/// has them.
+pub fn width_of(f: Font, words: &str) -> f32 {
+    let font = format!("tabular-nums {} {}px system-ui", f.weight, f.size);
+    measure_text(&font, words).0 + f.tracking * words.chars().count() as f32
+}
+
 /// The window this renders in is on the screen, and the app is not in
 /// the background: not minimized, not hidden with the app (⌘H), not
 /// closed to the menu bar or the tray. A feed of `Live::shows` runs only

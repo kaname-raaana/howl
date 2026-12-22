@@ -1621,6 +1621,11 @@ impl Follow {
         self.at_end = content - offset - view <= theme::FOLLOW_END;
     }
 
+    /// The user reads at the end.
+    pub fn at_end(&self) -> bool {
+        self.at_end
+    }
+
     /// Whether a list scrolled to `offset` is near enough its top to ask
     /// for older messages: `Core::older`.
     pub fn near_top(offset: f32) -> bool {

@@ -38,7 +38,7 @@ pub fn page(state: State) -> impl IntoElement {
         .header_right(chat_key(state))
         // iOS draws its own bar button, with a badge while there is news.
         .header_right_symbol(move || {
-            SharedString::from(if chat_news(state) {
+            SharedString::from(if state.chat_news() {
                 "message.badge"
             } else {
                 "message"
@@ -126,17 +126,11 @@ pub fn title(state: State) -> impl IntoElement {
         .child(signal_icon(signal, l.icon_row))
 }
 
-/// The chat holds what this user has not seen, while it shows the page's
-/// channel: until then the news would be another channel's.
-fn chat_news(state: State) -> bool {
-    state.chat_open() && state.unread()
-}
-
 /// 聊天: opens the chat page, with a dot while it holds what this user has
 /// not seen. iOS shows its own bar button and presses this.
 fn chat_key(state: State) -> impl IntoElement {
     let l = &PHONE;
-    let unread = move || chat_news(state);
+    let unread = move || state.chat_news();
     let size = styled(l.hit, l.material_key);
     view()
         .relative()
@@ -271,7 +265,7 @@ fn tiles(state: State) -> impl IntoElement {
 }
 
 /// One share: while this user watches it, its picture with the sharer's
-/// name and a close button, and a tap fills the page with it; this
+/// name and a close button, and a tap opens its page; this
 /// user's own, its preview with who watches, and a tap fills the page
 /// with that; else the sharer on their color, what they share, and 观看.
 /// No picture comes for a share this user does not watch.

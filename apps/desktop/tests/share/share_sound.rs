@@ -1,7 +1,8 @@
-//! A share's sound from the window: 共享音量 over a watched share, and
+//! A share's sound from the window: 静音 and 共享音量 over a watched
+//! share, and
 //! 共享声音 in the popover of the call bar's share key.
 
-use crate::support::drive::{named, nodes, place, start, until};
+use crate::support::drive::{named, nodes, place, point_at_picture, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::{Action, ShareSource};
@@ -12,17 +13,22 @@ fn count(app: &nsh_testing::Headless, id: &str) -> usize {
     app.screen().count(&format!("id:{id}")).unwrap()
 }
 
-fn shows(app: &nsh_testing::Headless, text: &str) -> bool {
-    app.screen().texts().contains(&text)
+fn muted(app: &nsh_testing::Headless) -> bool {
+    named(app, "取消静音").is_some()
 }
 
-fn muted(app: &nsh_testing::Headless) -> Option<Checked> {
-    named(app, "只对我静音").and_then(|n| n.checked)
+/// The level a screen reader reads off the slider.
+fn level(app: &nsh_testing::Headless) -> String {
+    nodes(app)
+        .into_iter()
+        .find(|n| n.role == Some(AccessibilityRole::Adjustable) && n.name == "共享音量")
+        .and_then(|n| n.value)
+        .expect("the level")
 }
 
-/// 共享音量 opens the share's level and 只对我静音 under the button; the
-/// core keeps both for the next watch, and the popover goes with the
-/// watch. 共享声音 shows before a share and during it; off, a share
+/// The bar over the picture has 静音 and the level beside it; the core
+/// keeps both for the next watch, and moving the level of a muted share
+/// lets it be heard. 共享声音 shows before a share and during it; off, a share
 /// starts with no capture of its sound, and a press turns the capture on
 /// and off during it.
 /// Drives `flows::SHARE_VOLUME` and `flows::SHARE_SOUND`.
@@ -49,42 +55,39 @@ fn the_share_volume_and_the_share_sound_reach_the_core() {
 
     app.press("id:tree >> role:button[观看老许的窗口]").unwrap();
     until(&mut app, "the share", |a| count(a, "share-view") == 1);
-    app.press("id:share-volume").unwrap();
-    until(&mut app, "the popover", |a| {
-        nodes(a)
-            .iter()
-            .any(|n| n.role == Some(AccessibilityRole::Adjustable) && n.name == "共享音量")
-    });
-    let (_, button_y, _, button_h) = place(&app, "id:share-volume");
-    let (_, pop_y, _, _) = place(&app, "id:popover");
-    assert!(pop_y >= button_y + button_h, "under the button");
-    assert!(shows(&app, "0 dB"));
-    assert_eq!(muted(&app), Some(Checked::False));
+    app.press_key("f").unwrap();
+    point_at_picture(&mut app);
+    assert_eq!(level(&app), "0");
     let ten_db = place(&app, "id:volume").2 / 4.0;
-    app.drag(
-        "role:adjustable[共享音量]",
-        Point::new(Points(-ten_db), Points(0.0)),
-        nsh_testing::DragOptions::default(),
-    )
-    .unwrap();
-    until(&mut app, "the level lowered", |a| shows(a, "\u{2212}10 dB"));
-    app.press("role:switch[只对我静音]").unwrap();
-    until(&mut app, "the mute", |a| muted(a) == Some(Checked::True));
+    let lower = |app: &mut nsh_testing::Headless| {
+        app.drag(
+            "role:adjustable[共享音量]",
+            Point::new(Points(-ten_db), Points(0.0)),
+            nsh_testing::DragOptions::default(),
+        )
+        .unwrap();
+    };
+    lower(&mut app);
+    until(&mut app, "the level lowered", |a| level(a) == "-10");
+    app.press("id:share-mute").unwrap();
+    until(&mut app, "the mute", muted);
     app.press_key("escape").unwrap();
-    until(&mut app, "the popover closed", |a| count(a, "popover") == 0);
 
+    point_at_picture(&mut app);
     app.press("id:stop-watching").unwrap();
     until(&mut app, "the chat", |a| count(a, "share-view") == 0);
     app.press("id:tree >> role:button[观看老许的窗口]").unwrap();
     until(&mut app, "the share again", |a| count(a, "share-view") == 1);
-    app.press("id:share-volume").unwrap();
-    until(&mut app, "the level kept", |a| {
-        shows(a, "\u{2212}10 dB") && muted(a) == Some(Checked::True)
+    assert!(muted(&app), "the mute kept");
+    app.press_key("f").unwrap();
+    point_at_picture(&mut app);
+    assert_eq!(level(&app), "-10", "the level kept");
+    lower(&mut app);
+    until(&mut app, "heard, and lower", |a| {
+        !muted(a) && level(a) == "-20"
     });
     peer.client.act(Action::StopShare(key));
-    until(&mut app, "the popover gone with the watch", |a| {
-        count(a, "share-view") == 0 && count(a, "popover") == 0
-    });
+    until(&mut app, "the watch ended", |a| count(a, "share-view") == 0);
 
     // 直播 opens its popover, whose 共享声音 is on at first.
     let sound = |a: &nsh_testing::Headless| named(a, "共享声音").and_then(|n| n.checked);

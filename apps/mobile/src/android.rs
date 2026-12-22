@@ -1,7 +1,8 @@
 //! The Android entry: the device's video, whose decoders draw into the
 //! surface of the newest native view of their screen: the watch's or the
-//! preview's; the system's switch, which only draws; and the navigation
-//! bar hidden while the watch fills the screen.
+//! preview's; the system's switch, which only draws; the navigation bar
+//! hidden while the watch fills the screen; and the watch's progress line
+//! kept from the back swipe.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,7 +15,9 @@ use nsh::{ComponentContext, Components, NativeComponent};
 use nsh_core::JsonValue;
 use nsh_core::prelude::native_components;
 
-use crate::{NAV_BAR_HIDDEN, SWITCH_VIEW};
+use howl_ui::theme::PHONE;
+
+use crate::{EDGE_SWIPES_KEPT, NAV_BAR_HIDDEN, REWIND, SWITCH_VIEW};
 
 /// The device's video, which shows on the newest view of each screen.
 pub fn video() -> Option<Arc<dyn Video>> {
@@ -22,7 +25,7 @@ pub fn video() -> Option<Arc<dyn Video>> {
         |shows, picture| Screen::show(shows, &picture),
         Screen::clear,
     );
-    Some(Arc::new(video.rewinding()))
+    Some(Arc::new(video.rewinding(REWIND)))
 }
 
 /// A new view of its screen on each mount. The newest view's surface
@@ -76,6 +79,25 @@ fn components(components: &Components) {
                 })
                 .expect("Android has its views");
             Box::new(NavBarHidden { view, context }) as Box<dyn NativeComponent>
+        }),
+    );
+    components.register(
+        EDGE_SWIPES_KEPT,
+        Rc::new(|cx: ComponentContext| {
+            let view = cx
+                .with_env(|env| {
+                    let context = cx.android_context().as_obj();
+                    let view = env.new_object(
+                        "android/view/View",
+                        "(Landroid/content/Context;)V",
+                        &[JValue::Object(context)],
+                    )?;
+                    // Without it the line still works away from the edges.
+                    let _ = keep_edge_swipes(env, context, &view);
+                    env.new_global_ref(view)
+                })
+                .expect("Android has its views");
+            Box::new(Shown(view)) as Box<dyn NativeComponent>
         }),
     );
 }
@@ -151,6 +173,48 @@ fn nav_bar(
     Ok(())
 }
 
+/// Tells Android that a drag which begins on `view` is not its back swipe.
+/// Android 10 and later: older ones have no such swipe.
+fn keep_edge_swipes(
+    env: &mut JNIEnv<'_>,
+    context: &JObject<'_>,
+    view: &JObject<'_>,
+) -> nsh::jni::errors::Result<()> {
+    let sdk = (env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?).i()?;
+    if sdk < 29 {
+        return Ok(());
+    }
+    // The view has no size yet. Android cuts the rect at the screen's
+    // sides, but heeds only so much height on each, so the height is exact.
+    const WIDER_THAN_ANY_SCREEN: i32 = 1 << 16;
+    let height = (PHONE.hit * density(env, context)?).round() as i32;
+    let rect = env.new_object(
+        "android/graphics/Rect",
+        "(IIII)V",
+        &[
+            JValue::Int(0),
+            JValue::Int(0),
+            JValue::Int(WIDER_THAN_ANY_SCREEN),
+            JValue::Int(height),
+        ],
+    )?;
+    let rects = env
+        .call_static_method(
+            "java/util/Collections",
+            "singletonList",
+            "(Ljava/lang/Object;)Ljava/util/List;",
+            &[JValue::Object(&rect)],
+        )?
+        .l()?;
+    env.call_method(
+        view,
+        "setSystemGestureExclusionRects",
+        "(Ljava/util/List;)V",
+        &[JValue::Object(&rects)],
+    )?;
+    Ok(())
+}
+
 /// The system's switch, which takes no touch, focus or screen reader of its
 /// own: the view around it does. With its size in dp.
 fn switch<'a>(
@@ -184,6 +248,12 @@ fn switch<'a>(
     let height = env
         .call_method(&switch, "getMeasuredHeight", "()I", &[])?
         .i()?;
+    let density = density(env, context)?;
+    Ok((switch, width as f32 / density, height as f32 / density))
+}
+
+/// Pixels in a dp.
+fn density(env: &mut JNIEnv<'_>, context: &JObject<'_>) -> nsh::jni::errors::Result<f32> {
     let resources = env
         .call_method(
             context,
@@ -201,11 +271,10 @@ fn switch<'a>(
         )?
         .l()?;
     let density = env.get_field(&metrics, "density", "F")?.f()?;
-    let density = if density > 0.0 { density } else { 1.0 };
-    Ok((switch, width as f32 / density, height as f32 / density))
+    Ok(if density > 0.0 { density } else { 1.0 })
 }
 
-/// The screen's view, as NSH lays it out.
+/// A view with nothing to set, as NSH lays it out.
 struct Shown(GlobalRef);
 
 impl NativeComponent for Shown {

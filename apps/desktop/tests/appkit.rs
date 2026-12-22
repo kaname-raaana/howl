@@ -12,7 +12,8 @@
 //! (`HOWL_APPKIT_FLOW` runs one).
 //! The states saved: first, first-muted, inbox-empty (no note yet), room (the chat
 //! closed), chat (presence lines over the peers' messages),
-//! chat-presence-tip (the pointer resting on one), watch, on-top (the
+//! chat-presence-tip (the pointer resting on one), watch, watch-full and
+//! watch-full-chat (全屏, without and with the chat), watch-chat, on-top (the
 //! share's own window, 总在最前 pressed), live (我的直播 open), notice, audio, inbox, away
 //! (another server joined in view, the call still 杭州's), back (the voice
 //! line pressed), tooltip (the pointer resting on the voice line), off (a
@@ -88,7 +89,7 @@ mod macos {
     use nsh_platform_macos::objc2_app_kit::NSObjectNSAccessibility;
     use nsh_platform_macos::objc2_app_kit::{
         NSAccessibility, NSAccessibilityElement, NSApplication, NSButton, NSCell, NSEvent,
-        NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow,
+        NSEventModifierFlags, NSEventType, NSScreen, NSView, NSWindow, NSWindowStyleMask,
     };
     use nsh_platform_macos::objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
     use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
@@ -327,6 +328,61 @@ mod macos {
     fn click_share(id: &'static str) -> bool {
         let mtm = MainThreadMarker::new().expect("main thread");
         share_window(mtm).is_some_and(|w| click_in(&w, id))
+    }
+
+    /// [`press`] in the share's own window: a picture's keys take a click
+    /// only for a while after the pointer moved over it.
+    fn press_share(id: &'static str) -> bool {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        share_window(mtm)
+            .and_then(|w| find(&*w.contentView()?, id))
+            .is_some_and(|v| v.accessibilityPerformPress())
+    }
+
+    /// [`press`] on the last view with this identifier: the picture that
+    /// covers the main window comes after the page under it, which keeps a
+    /// chat key of its own.
+    fn press_full(id: &'static str) -> bool {
+        fn last(view: &NSView, id: &str) -> Option<Retained<NSView>> {
+            let under = view.subviews().iter().filter_map(|c| last(&c, id)).last();
+            under.or_else(|| {
+                (view.accessibilityIdentifier())
+                    .is_some_and(|s| s.to_string() == id)
+                    .then(|| view.retain())
+            })
+        }
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let root = window(mtm).and_then(|w| w.contentView());
+        root.and_then(|r| last(&r, id))
+            .is_some_and(|v| v.accessibilityPerformPress())
+    }
+
+    /// macOS lets no window into full screen while the screen is locked.
+    fn locked() -> bool {
+        let out = std::process::Command::new("ioreg")
+            .args(["-n", "Root", "-d1", "-a"])
+            .output()
+            .expect("ioreg");
+        String::from_utf8_lossy(&out.stdout).contains("CGSSessionScreenIsLocked")
+    }
+
+    /// Waits up to ten seconds for the window `finds` finds to be in the
+    /// system's full screen, or out of it.
+    async fn until_full(finds: Finds, full: bool) {
+        for _ in 0..100 {
+            let now = on_main(move || {
+                let w = finds(MainThreadMarker::new().unwrap()).expect("the window");
+                w.styleMask().contains(NSWindowStyleMask::FullScreen)
+            })
+            .await;
+            if now == full {
+                // The system's animation ends a little after the mask.
+                timer(Duration::from_millis(1000)).await;
+                return;
+            }
+            timer(Duration::from_millis(100)).await;
+        }
+        panic!("the window never had full screen {full}");
     }
 
     /// How far below the content's top edge the view with this identifier
@@ -573,8 +629,13 @@ mod macos {
         assert!(on_main(|| press("live")).await, "AXPress on 直播");
         until("the share", |t| has(t, "AXButton", "停止观看")).await;
         shot("watch").await;
+        if locked() {
+            println!("NOT RUN: 全屏, the screen is locked");
+        } else {
+            full_screen().await;
+        }
         // In the share's own window, a click on 总在最前 floats the window
-        // over other apps' at once and reads as pressed; a second click
+        // over other apps' at once and reads as pressed; a second press
         // takes it back.
         assert!(
             on_main(|| press("pop-out")).await,
@@ -587,14 +648,25 @@ mod macos {
         );
         until_on_top("on top", FLOATING, "1").await;
         shot_of(share_window, "on-top").await;
+        // Its own 全屏 works from there too, and it floats again after.
+        if !locked() {
+            for full in [true, false] {
+                assert!(
+                    on_main(|| press_share("fullscreen-key")).await,
+                    "AXPress on 全屏 in the share's own window"
+                );
+                until_full(share_window, full).await;
+            }
+            until_on_top("on top again", FLOATING, "1").await;
+        }
         assert!(
-            on_main(|| click_share("on-top")).await,
-            "a click on 总在最前"
+            on_main(|| press_share("on-top")).await,
+            "AXPress on 总在最前"
         );
         until_on_top("no longer on top", NORMAL, "0").await;
         assert!(
-            on_main(|| click_share("pop-in-window")).await,
-            "a click on 收回"
+            on_main(|| press_share("pop-in-window")).await,
+            "AXPress on 收回"
         );
         until("the share back on the stage", |t| {
             has(t, "AXButton", "停止观看")
@@ -710,7 +782,11 @@ mod macos {
         .await;
         shot("off").await;
         assert!(on_main(|| press("杭州")).await, "AXPress on 杭州");
-        until("杭州's room", |t| has(t, "AXButton", "大厅")).await;
+        // The page that fades out has a chat key too, which does nothing.
+        until("杭州's room alone", |t| {
+            has(t, "AXButton", "大厅") && t.iter().filter(|e| e.id == "chat-toggle").count() == 1
+        })
+        .await;
 
         // The link drops: the strip over the call bar says so and retries;
         // the chat stays where it was, dimmed.
@@ -739,6 +815,43 @@ mod macos {
 
     /// A way to find one of the app's windows.
     type Finds = fn(MainThreadMarker) -> Option<Retained<NSWindow>>;
+
+    /// 全屏 takes the window into the system's full screen, with the chat
+    /// beside the picture, and back. Paused, the bar stays in view.
+    async fn full_screen() {
+        assert!(on_main(|| press("play-pause")).await, "AXPress on 暂停");
+        assert!(on_main(|| press("fullscreen-key")).await, "AXPress on 全屏");
+        until_full(window, true).await;
+        shot("watch-full").await;
+        assert!(
+            on_main(|| press_full("chat-toggle")).await,
+            "AXPress on 显示聊天 in 全屏"
+        );
+        until("the chat beside it", |t| {
+            t.iter().any(|e| e.id == "chat-panel")
+        })
+        .await;
+        shot("watch-full-chat").await;
+        assert!(
+            on_main(|| press_full("fullscreen-key")).await,
+            "AXPress on 退出全屏"
+        );
+        until_full(window, false).await;
+        until("the chat on the stage", |t| {
+            has(t, "AXCheckBox", "隐藏聊天")
+        })
+        .await;
+        shot("watch-chat").await;
+        assert!(
+            on_main(|| press("chat-toggle")).await,
+            "AXPress on 隐藏聊天"
+        );
+        until("the chat closed again", |t| {
+            has(t, "AXCheckBox", "显示聊天")
+        })
+        .await;
+        assert!(on_main(|| press("play-pause")).await, "AXPress on 播放");
+    }
 
     /// Saves the window as `<HOWL_SHOTS>/<appearance>-<state>.png`.
     async fn shot(state: &str) {

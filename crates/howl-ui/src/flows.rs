@@ -59,8 +59,8 @@ define_flows! {
     /// pauses in the background.
     SHARE = "share",
     /// A press on a sharer's 直播 badge shows their screen in the main area
-    /// (the phone: its tile on the room page, which a tap fills the page
-    /// with), and 停止观看 goes back to the call.
+    /// (the phone: its tile on the room page, which a tap opens on a page
+    /// with the channel's chat), and 停止观看 goes back to the call.
     WATCH = "watch",
     /// 移除服务器, confirmed, forgets a saved server on this device; the next
     /// saved server shows, or with none the card that adds one.
@@ -78,8 +78,8 @@ define_flows! {
     /// has 总在最前; closing it puts the share back in the main area. Desktop
     /// only.
     POP_OUT = "pop_out",
-    /// While watching, 共享音量 sets how loud the share plays, and 只对我静音
-    /// silences it.
+    /// While watching, 共享音量 sets how loud the share plays, and 只对我静音,
+    /// or 静音 on the desktop's bar, silences it.
     SHARE_VOLUME = "share_volume",
     /// 共享声音, in the share key's popover on the desktop and its menu on
     /// the phone, turns the sound of this user's share off and on, before or

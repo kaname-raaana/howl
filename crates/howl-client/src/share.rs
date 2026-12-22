@@ -64,7 +64,7 @@ use tokio::time::Instant;
 
 use crate::video::{Decoding, LayerFrame, Layout, Video, VideoFrame};
 use crate::view::{
-    LayerStats, Playback, SendStats, ShareBitrate, ShareFps, ShareLayer, ShareProblem,
+    LayerStats, MAX_REACH, Playback, SendStats, ShareBitrate, ShareFps, ShareLayer, ShareProblem,
     ShareQuality, ShareSource, ShareStats, Transport, UserId, WatchStats, WatcherStats,
 };
 
@@ -148,13 +148,16 @@ pub fn relay_quality(bitrate: u32) -> ShareQuality {
 const KEY_RETRY: Duration = Duration::from_millis(250);
 /// How long of frames since its newest keyframe a watcher that keeps the
 /// share lets come before it wants the next, unless they reach half of
-/// `rewind::CAP` sooner: a seek in what it keeps decodes at most about
+/// what it may keep sooner: a seek in what it keeps decodes at most about
 /// this much, and a still picture costs none.
 const KEY_EVERY: Duration = Duration::from_secs(10);
 /// How much longer that watcher waits before it asks: a 0.1 sharer makes
 /// one unasked at `KEY_EVERY`, and an ask that crossed it would make a
 /// second.
 const KEY_LATE: Duration = Duration::from_secs(2);
+/// The most a watch that keeps nothing to go back in holds of what it has
+/// yet to play.
+const BACKLOG: usize = 16 << 20;
 /// The most frames a watch decodes without showing at a time, before the
 /// link's task does what else is due: a seek may pass hundreds.
 const SKIMS: usize = 16;
@@ -290,6 +293,8 @@ pub enum PlaneEvent {
     Stats(ShareStats),
     /// Where the watch plays now.
     Playback(Playback),
+    /// How many whole seconds behind live the watch can go now.
+    Reach(u32),
 }
 
 pub struct Plane {
@@ -525,12 +530,15 @@ struct Watch {
     /// When the decoder takes more of the frames due, which were too many
     /// at once or found it busy.
     more_at: Option<Instant>,
-    /// When a paused playhead shows the next second behind.
+    /// When a paused playhead shows the next second behind, or what is
+    /// kept reaches back the next.
     tell_at: Option<Instant>,
     /// When a decoder that fails behind live may seek its place again.
     reseek_at: Instant,
-    /// What the core last heard of the playhead.
+    /// What the core last heard of the playhead, and of how far behind
+    /// live it can go.
     told: Playback,
+    told_reach: u32,
 }
 
 /// Numbers the sound the client plays as one stream that goes on in time
@@ -689,7 +697,8 @@ impl Plane {
         }
     }
 
-    /// Tells the core where the watch plays, when that changed.
+    /// Tells the core where the watch plays and how far behind live it can
+    /// go, when that changed.
     fn tell_playback(&mut self, now: Instant) {
         for lane in self.lanes.values_mut() {
             if let End::Watcher(watch) = &mut lane.end {
@@ -697,6 +706,11 @@ impl Plane {
                 if seen != watch.told {
                     watch.told = seen;
                     self.events.push(PlaneEvent::Playback(seen));
+                }
+                let reach = watch.reach(now);
+                if reach != watch.told_reach {
+                    watch.told_reach = reach;
+                    self.events.push(PlaneEvent::Reach(reach));
                 }
             }
         }
@@ -2152,8 +2166,8 @@ impl Watch {
             ask_at: now,
             offer: None,
             meter: Meter::default(),
-            rewinds: video.rewinds(),
-            rewind: Rewind::default(),
+            rewinds: video.rewinds().is_some(),
+            rewind: Rewind::new(video.rewinds().unwrap_or(BACKLOG)),
             playhead: Playhead::Live,
             cursor: 0,
             sound_cursor: 0,
@@ -2162,6 +2176,7 @@ impl Watch {
             tell_at: None,
             reseek_at: now,
             told: Playback::Live,
+            told_reach: 0,
         }
     }
 
@@ -2229,17 +2244,17 @@ impl Watch {
         if !self.rewinds {
             self.rewind.forget(self.cursor, self.sound_cursor);
         }
-        self.tell_at = match self.playhead.playback(now, floor) {
-            Playback::Behind { paused: true, .. } => {
-                let at = self.playhead.at(now).expect("behind");
-                let behind = now.saturating_duration_since(floor.map_or(at, |f| at.max(f)));
-                Some(
-                    now + Duration::from_secs(1)
-                        - Duration::from_nanos(behind.subsec_nanos().into()),
-                )
-            }
+        // When the time since `at` is the next whole second.
+        let next = |at: Instant| {
+            let gone = now.saturating_duration_since(at).subsec_nanos();
+            now + Duration::from_secs(1) - Duration::from_nanos(gone.into())
+        };
+        let held = match self.playhead {
+            Playhead::Paused { at } => Some(floor.map_or(at, |f| at.max(f))),
             _ => None,
         };
+        let growing = floor.filter(|_| self.rewinds && self.reach(now) < MAX_REACH);
+        self.tell_at = held.into_iter().chain(growing).map(next).min();
     }
 
     /// Moves the playhead as the user asked, and plays from there.
@@ -2324,10 +2339,16 @@ impl Watch {
         self.playhead.playback(now, self.rewind.floor(now))
     }
 
+    /// How many whole seconds behind live it can go.
+    fn reach(&self, now: Instant) -> u32 {
+        let floor = self.rewind.floor(now).filter(|_| self.rewinds);
+        floor.map_or(0, |f| now.saturating_duration_since(f).as_secs() as u32)
+    }
+
     /// When it asks for a keyframe: at once while the decoder needs one
     /// live or what is kept does, else as a frame comes `KEY_EVERY` and
     /// `KEY_LATE` after the first since its newest, or as the frames since
-    /// reach half of `rewind::CAP`: the next keyframe then comes before
+    /// reach half of what it may keep: the next keyframe then comes before
     /// they alone pass it, and a trim keeps those. A share that sends no
     /// frame, paused or still, needs no keyframe to seek, and would make
     /// none.
@@ -2340,7 +2361,7 @@ impl Watch {
         if self.rewind.broken() || self.need_key && self.playhead == Playhead::Live {
             return Some(self.ask_at);
         }
-        let at = match self.rewind.since_key()? >= rewind::CAP / 2 {
+        let at = match self.rewind.half_since_key()? {
             true => self.ask_at,
             false => (self.rewind.stale_from()? + KEY_EVERY + KEY_LATE).max(self.ask_at),
         };
@@ -2458,15 +2479,28 @@ mod tests {
 
     /// Notes each frame its decoder takes, and whether it shows, and keeps
     /// the decoder's way to say a frame failed.
-    #[derive(Default)]
     struct Noted {
         frames: Took,
         failed: Arc<std::sync::Mutex<Option<crate::video::Failed>>>,
         /// While some, the decoder has no room for a frame to skim, and
         /// counts each it refused.
         busy: Arc<std::sync::Mutex<Option<usize>>>,
-        /// The app has no way to move where a watch plays.
-        fixed: bool,
+        rewinds: Option<usize>,
+    }
+
+    /// What a phone and the desktop keep.
+    const PHONE: usize = 16 << 20;
+    const DESKTOP: usize = 64 << 20;
+
+    impl Default for Noted {
+        fn default() -> Self {
+            Self {
+                frames: Took::default(),
+                failed: Arc::default(),
+                busy: Arc::default(),
+                rewinds: Some(PHONE),
+            }
+        }
     }
 
     impl Noted {
@@ -2508,8 +2542,8 @@ mod tests {
             Box::new(Takes(self.frames.clone(), self.busy.clone()))
         }
 
-        fn rewinds(&self) -> bool {
-            !self.fixed
+        fn rewinds(&self) -> Option<usize> {
+            self.rewinds
         }
     }
 
@@ -2695,6 +2729,35 @@ mod tests {
         assert_eq!(numbers(video.took()), [(201, true)]);
     }
 
+    /// A held picture moves to where the user seeks and stays held there,
+    /// with no sound, until play goes on from it.
+    #[test]
+    fn a_seek_while_paused_shows_the_new_place_and_stays_paused() {
+        let t = Instant::now();
+        let (mut w, video) = watched(t, 25);
+        let now = t + 25_050 * MS;
+        w.rewind.hear(7, vec![7], t + 18_100 * MS);
+        let mut heard = Vec::new();
+        w.transport(Transport::Pause, now, &mut heard);
+        w.transport(Transport::To(7), now, &mut heard);
+        settle(&mut w, now);
+        let behind = |paused| Playback::Behind { seconds: 7, paused };
+        assert_eq!(w.playback(now), behind(true));
+        // The place is 18.05 s in.
+        assert_eq!(numbers(video.took()).last(), Some(&(180, true)));
+        let later = now + 900 * MS;
+        w.play(later, &mut heard);
+        assert_eq!((video.took(), heard.len()), (vec![], 0), "held");
+        w.transport(Transport::Play, now, &mut heard);
+        assert_eq!(w.playback(now), behind(false));
+        w.play(now + 60 * MS, &mut heard);
+        assert_eq!(numbers(video.took()), [(181, true)]);
+        assert_eq!(heard.iter().map(|h| h.packet[0]).collect::<Vec<_>>(), [7]);
+        w.transport(Transport::Pause, now, &mut heard);
+        w.transport(Transport::To(0), now, &mut heard);
+        assert_eq!(w.playback(now), Playback::Live, "plays");
+    }
+
     /// Paused 75 s on a share that sends sound every 20 ms and frames 10 a
     /// second with a keyframe each `key_ms`, or one still picture: what
     /// the pause held is no longer kept, and play goes on from what is.
@@ -2771,7 +2834,7 @@ mod tests {
         assert!(came(&mut w, frame(false, b"p"), false, t + 29_300 * MS));
     }
 
-    /// What a minute of a live phone watch did.
+    /// What a minute of a live watch did.
     struct LiveRun {
         /// Frames that came and were not shown as they came.
         unshown: u64,
@@ -2782,15 +2845,20 @@ mod tests {
         sent: usize,
         /// Frames after which the watch read as 0 s behind.
         at_zero: u64,
+        /// How far back it could go after each frame, in seconds.
+        reach: Vec<u32>,
     }
 
-    /// A minute of a live phone watch at 60 frames a second of `mbit` and
-    /// sound each 20 ms, from a sharer that makes a keyframe nine frames
-    /// large `answer` frames after an ask, and none unasked; the user
-    /// steps back after frame `back`, if any.
-    fn live_run(mbit: u64, answer: u64, back: Option<u64>) -> LiveRun {
+    /// A minute of a live watch that keeps `cap` bytes, at 60 frames a
+    /// second of `mbit` and sound each 20 ms, from a sharer that makes a
+    /// keyframe nine frames large `answer` frames after an ask, and none
+    /// unasked; the user steps back after frame `back`, if any.
+    fn live_run(cap: usize, mbit: u64, answer: u64, back: Option<u64>) -> LiveRun {
         let t = Instant::now();
-        let video = Noted::default();
+        let video = Noted {
+            rewinds: Some(cap),
+            ..Noted::default()
+        };
         let mut w = Watch::new(&video, UserId([2; 32]), &Arc::default(), t);
         let per = (mbit * 1_000_000 / 8 / 60) as usize;
         let mut key_at = Some(0);
@@ -2800,6 +2868,7 @@ mod tests {
             most: 0,
             sent: 0,
             at_zero: 0,
+            reach: Vec::new(),
         };
         for n in 0..60 * 60u64 {
             let at = t + Duration::from_micros(n * 1_000_000 / 60);
@@ -2828,20 +2897,25 @@ mod tests {
                 paused: false,
             };
             run.at_zero += u64::from(w.playback(at) == zero);
+            run.reach.push(w.reach(at));
         }
         run
     }
 
-    /// A phone keeps at most `CAP` to go back in, yet shows each frame
+    /// A watch keeps at most its cap to go back in, yet shows each frame
     /// live, also of a share whose frames between keyframes pass it: it
     /// asks for a keyframe as they reach half of it, and a keyframe late
     /// stops no live frame.
     #[test]
-    fn a_live_phone_watch_shows_every_frame_at_any_bitrate() {
-        for (mbit, answer) in [(8, 6), (12, 6), (16, 6), (30, 6), (30, 300)] {
-            let run = live_run(mbit, answer, None);
+    fn a_live_watch_shows_every_frame_at_any_bitrate() {
+        let rates = [(8, 6), (12, 6), (16, 6), (30, 6), (30, 300)];
+        for (cap, (mbit, answer)) in [PHONE, DESKTOP]
+            .into_iter()
+            .flat_map(|cap| rates.map(|r| (cap, r)))
+        {
+            let run = live_run(cap, mbit, answer, None);
             eprintln!(
-                "{mbit} Mbit/s, keyframe {answer} frames after an ask: {} asks a minute, {} frames unshown, at most {:.1} MiB kept",
+                "cap {cap}, {mbit} Mbit/s, keyframe {answer} frames after an ask: {} asks a minute, {} frames unshown, at most {:.1} MiB kept",
                 run.asks,
                 run.unshown,
                 run.most as f64 / f64::from(1 << 20)
@@ -2850,13 +2924,27 @@ mod tests {
             // Answered at once, one ask each half of the cap, besides the
             // 12 s timer's. Unanswered, it asks again each `KEY_RETRY`.
             assert!(
-                answer > 6 || run.asks <= (run.sent / (rewind::CAP / 2)) as u64 + 6,
+                answer > 6 || run.asks <= (run.sent / (cap / 2)) as u64 + 6,
                 "{} asks at {mbit} Mbit/s",
                 run.asks
             );
             // What came since the last play, at most a keyframe, on top.
-            assert!(run.most <= rewind::CAP + mbit as usize * 1_000_000 / 8 / 60 * 10);
+            assert!(run.most <= cap + mbit as usize * 1_000_000 / 8 / 60 * 10);
         }
+    }
+
+    /// At the 8 Mbit/s a 1080p60 share is given, the desktop's cap reaches
+    /// back about a minute, and a phone's 8 to 17 s: up as time goes, and
+    /// down as a trim lets go of the oldest.
+    #[test]
+    fn a_larger_cap_reaches_further_back() {
+        let reach = |cap| live_run(cap, 8, 6, None).reach;
+        assert!(reach(DESKTOP).ends_with(&[59]));
+        let phone = reach(PHONE);
+        let full = &phone[20 * 60..];
+        assert!(full.iter().all(|r| (7..=17).contains(r)), "{full:?}");
+        let (up, down) = (|p: &[u32]| p[1] == p[0] + 1, |p: &[u32]| p[1] < p[0]);
+        assert!(full.windows(2).any(up) && full.windows(2).any(down));
     }
 
     /// A watch stepped back on a share whose frames since a late keyframe
@@ -2865,18 +2953,18 @@ mod tests {
     #[test]
     fn a_watch_a_trim_moves_up_to_live_plays_live() {
         for mbit in [16, 30] {
-            let run = live_run(mbit, 600, Some(180));
+            let run = live_run(PHONE, mbit, 600, Some(180));
             assert_eq!(run.at_zero, 0, "{mbit} Mbit/s");
         }
     }
 
-    /// The desktop has no keys to move where a watch plays: its watch
-    /// keeps nothing played, and asks for no keyframe to bound a seek.
+    /// With no way for the user to move where it plays, a watch keeps
+    /// nothing played, and asks for no keyframe to bound a seek.
     #[test]
     fn a_watch_with_no_way_back_keeps_only_what_it_has_yet_to_play() {
         let t = Instant::now();
         let video = Noted {
-            fixed: true,
+            rewinds: None,
             ..Noted::default()
         };
         let mut w = Watch::new(&video, UserId([2; 32]), &Arc::default(), t);
@@ -2896,7 +2984,7 @@ mod tests {
         let now = t + 70 * S;
         w.transport(Transport::Back, now, &mut heard);
         w.transport(Transport::Pause, now, &mut heard);
-        assert_eq!(w.playback(now), Playback::Live);
+        assert_eq!((w.playback(now), w.reach(now)), (Playback::Live, 0));
     }
 
     /// A paused share, as a phone's camera in the background, sends no

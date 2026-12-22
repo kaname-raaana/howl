@@ -4,7 +4,7 @@ use howl_ui::language::Word;
 use howl_ui::motion::{self, Feedback};
 use howl_ui::theme::{self, box_shadow, colors, shadows};
 use howl_ui::widgets::{a11y_checked, a11y_selected};
-use nsh_base::{SliderValue, slider as base_slider};
+use nsh_base::{SliderElement, SliderValue, slider as base_slider};
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 use nsh_core::{AccessibilityValue, LiveRegion};
@@ -445,12 +445,26 @@ pub fn switch(
         )
 }
 
+/// A slider's colors: the track, and the part up to the value.
+#[derive(Clone, Copy)]
+pub struct Rail {
+    pub rest: fn() -> Rgba,
+    pub run: fn() -> Rgba,
+}
+
+/// The app's own, for a slider on one of its surfaces.
+pub const RAIL: Rail = Rail {
+    rest: || colors().fill_track,
+    run: || colors().action,
+};
+
 pub fn slider(
     label: impl Fn() -> String + 'static,
+    rail: Rail,
     (low, high, step): (f64, f64, f64),
     value: impl Fn() -> f64 + 'static,
     set: impl Fn(f64) + 'static,
-) -> impl IntoElement {
+) -> SliderElement {
     base_slider()
         .min(low)
         .max(high)
@@ -460,8 +474,8 @@ pub fn slider(
         .w_full()
         // No class sheet is loaded, so every part is styled here.
         .track_style(|s| s.h(px(theme::SLIDER)).justify_center())
-        .indicator_style(|s| s.h(px(theme::TRACK)).rounded_full().bg(colors().fill_track))
-        .range_style(|s| s.rounded_full().bg(colors().action))
+        .indicator_style(move |s| s.h(px(theme::TRACK)).rounded_full().bg((rail.rest)()))
+        .range_style(move |s| s.rounded_full().bg((rail.run)()))
         .thumb_style(|s| s.size(px(theme::THUMB)))
         .render_thumb(|_: &nsh_base::SliderThumbContext| {
             motion::slider_thumb()
