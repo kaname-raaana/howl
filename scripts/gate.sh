@@ -8,6 +8,7 @@
 set -u
 cd "$(dirname "$0")/.."
 jobs=${JOBS:-8}
+runner=$PWD/scripts/test-runner.sh
 logs=${GATE_LOGS:-target/gate}
 mkdir -p "$logs"
 
@@ -34,8 +35,9 @@ android() (
 
 # Runs one after another the test executables of lane $1 that stdin lists
 # (directory, target, executable), as cargo test does: in the package's
-# directory, and with the toolchain's libraries on the dylib path, which a
-# proc-macro crate's unit tests link libstd from.
+# directory, through scripts/test-runner.sh, and with the toolchain's
+# libraries on the dylib path, which a proc-macro crate's unit tests link
+# libstd from.
 lane() {
     local status=0 dir name exe code libs
     libs=$("${RUSTC:-rustc}" --print target-libdir) || return 1
@@ -47,8 +49,7 @@ lane() {
         esac || continue
         echo "     Running $name ($exe)"
         (cd "$dir" && CARGO_MANIFEST_DIR=$dir \
-            DYLD_FALLBACK_LIBRARY_PATH=$libs:${DYLD_FALLBACK_LIBRARY_PATH:-$HOME/lib:/usr/local/lib:/usr/lib} \
-            LD_LIBRARY_PATH=$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$exe" </dev/null)
+            LD_LIBRARY_PATH=$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} "$runner" "$exe" </dev/null)
         code=$?
         [ "$code" = 0 ] || { echo "gate: $name ($exe) exited with $code"; status=1; }
     done
@@ -109,6 +110,8 @@ for step; do
     printf '%-8s %7.1f s  %s\n' "$step" "$(echo "$(now) - $t0" | bc)" "$status"
 done
 printf '%-8s %7.1f s\n' total "$(echo "$(now) - $start" | bc)"
+# Tests left out are no pass: these lines name them.
+[[ " $* " != *" test "* ]] || grep -h "NOT RUN" "$logs/test.log" | sort -u
 if [ ${#failed[@]} -gt 0 ]; then
     echo "failed: ${failed[*]} (logs in $logs)" >&2
     exit 1

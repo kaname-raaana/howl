@@ -13,3 +13,8 @@ LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLI
 # there. nsh's linkerArgs would pass it for both.
 [target.'cfg(all(target_os = "ios", not(target_abi = "sim")))']
 rustflags = ["-C", "link-arg=-Wl,-weak_framework,ScreenCaptureKit"]
+
+# Every test run on a Mac goes through it, which keeps the hardware video
+# tests from taking the Mac down.
+[target.'cfg(target_os = "macos")']
+runner = "scripts/test-runner.sh"
