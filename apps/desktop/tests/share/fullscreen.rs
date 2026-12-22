@@ -5,8 +5,9 @@ use crate::support::drive::{
     Driver, named, open_chat, place, point_at_picture, pressed, start, until,
 };
 use crate::support::video::{FakeVideo, config};
-use crate::support::{Peer, server};
+use crate::support::{Peer, named_server, server};
 use howl_client::{Action, ServerKey, ShareSource};
+use howl_desktop::Invite;
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowMode, WindowRequest, WindowState};
 use nsh_core::{Checked, Command, EventKind, EventPayload, NodeId};
 use nsh_testing::Headless;
@@ -276,4 +277,68 @@ fn the_bar_has_the_calls_and_the_chats_keys() {
         count(a, "chat-panel") == 1 && count(a, "chat-unread") == 0
     });
     assert_eq!(pressed(&app, "隐藏聊天"), Some(Checked::True));
+}
+
+/// Escape takes away what is open over the picture before 全屏: here a
+/// picture of the chat, opened whole.
+#[test]
+fn escape_closes_what_is_over_the_picture_first() {
+    use crate::support::pictures::{pictures, png};
+    use nsh_core::{PasteEvent, PastedFile};
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path());
+    open_chat(&mut app);
+    app.press("id:share-view").unwrap();
+    app.press_key("f").unwrap();
+    covers_beside_the_chat(&mut app);
+    let mut paste = PasteEvent::new("");
+    paste.files.push(PastedFile::image(png(64, 64)));
+    app.paste("id:message", &paste).unwrap();
+    until(&mut app, "the picture", |a| pictures(a) == 1);
+    app.press("role:button[查看图片] >> nth=0").unwrap();
+    app.wait_id("id:viewer");
+    app.press_key("escape").unwrap();
+    until(&mut app, "the viewer closed", |a| count(a, "viewer") == 0);
+    assert_eq!(mode(&mut app, "main"), WindowMode::FullScreen);
+    app.press("id:share-view").unwrap();
+    app.press_key("escape").unwrap();
+    back(&mut app, WindowMode::Normal);
+}
+
+fn covers_beside_the_chat(app: &mut Headless) {
+    app.settle();
+    assert_eq!(mode(app, "main"), WindowMode::FullScreen);
+    assert_eq!(count(app, "chat-panel"), 1);
+}
+
+/// Another server comes into view, as a press on a notification brings
+/// it: 全屏 ends, and the watch goes on where it is.
+#[test]
+fn another_server_in_view_ends_full_screen() {
+    let (sh, sh_key) = named_server("上海");
+    let dirs = tempfile::tempdir().unwrap();
+    let (mut app, _xu, _) = watching(dirs.path());
+    app.press("id:add").unwrap();
+    app.wait_id("role:button[加入]");
+    let invite = Invite {
+        addr: sh.to_string(),
+        key: sh_key,
+        token: Some(crate::support::invite(sh)),
+        channel: None,
+    };
+    app.type_text("id:address", &invite.link()).unwrap();
+    app.press("role:button[加入]").unwrap();
+    until(&mut app, "上海", |a| named(a, "正在观看 老许").is_some());
+    app.press("role:button[正在观看 老许]").unwrap();
+    until(&mut app, "the watch", |a| count(a, "share-view") == 1);
+    let other = app.screen().id("role:button[上海]").unwrap();
+    app.press_key("f").unwrap();
+    covers(&mut app, "main");
+    (app.engine().control()).dispatch_event(other, EventKind::Press, EventPayload::None);
+    until(&mut app, "上海 in view", |a| {
+        named(a, "正在观看 老许").is_some()
+    });
+    app.settle();
+    assert_eq!(count(&app, "fullscreen"), 0);
+    assert_eq!(mode(&mut app, "main"), WindowMode::Normal);
 }
