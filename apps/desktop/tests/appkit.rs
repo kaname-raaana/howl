@@ -366,12 +366,12 @@ mod macos {
         String::from_utf8_lossy(&out.stdout).contains("CGSSessionScreenIsLocked")
     }
 
-    /// Waits up to ten seconds for the main window to be in the system's
-    /// full screen, or out of it.
-    async fn until_full(full: bool) {
+    /// Waits up to ten seconds for the window `finds` finds to be in the
+    /// system's full screen, or out of it.
+    async fn until_full(finds: Finds, full: bool) {
         for _ in 0..100 {
-            let now = on_main(|| {
-                let w = window(MainThreadMarker::new().unwrap()).expect("the window");
+            let now = on_main(move || {
+                let w = finds(MainThreadMarker::new().unwrap()).expect("the window");
                 w.styleMask().contains(NSWindowStyleMask::FullScreen)
             })
             .await;
@@ -648,6 +648,17 @@ mod macos {
         );
         until_on_top("on top", FLOATING, "1").await;
         shot_of(share_window, "on-top").await;
+        // Its own 全屏 works from there too, and it floats again after.
+        if !locked() {
+            for full in [true, false] {
+                assert!(
+                    on_main(|| press_share("fullscreen-key")).await,
+                    "AXPress on 全屏 in the share's own window"
+                );
+                until_full(share_window, full).await;
+            }
+            until_on_top("on top again", FLOATING, "1").await;
+        }
         assert!(
             on_main(|| press_share("on-top")).await,
             "AXPress on 总在最前"
@@ -771,7 +782,11 @@ mod macos {
         .await;
         shot("off").await;
         assert!(on_main(|| press("杭州")).await, "AXPress on 杭州");
-        until("杭州's room", |t| has(t, "AXButton", "大厅")).await;
+        // The page that fades out has a chat key too, which does nothing.
+        until("杭州's room alone", |t| {
+            has(t, "AXButton", "大厅") && t.iter().filter(|e| e.id == "chat-toggle").count() == 1
+        })
+        .await;
 
         // The link drops: the strip over the call bar says so and retries;
         // the chat stays where it was, dimmed.
@@ -806,7 +821,7 @@ mod macos {
     async fn full_screen() {
         assert!(on_main(|| press("play-pause")).await, "AXPress on 暂停");
         assert!(on_main(|| press("fullscreen-key")).await, "AXPress on 全屏");
-        until_full(true).await;
+        until_full(window, true).await;
         shot("watch-full").await;
         assert!(
             on_main(|| press_full("chat-toggle")).await,
@@ -821,7 +836,7 @@ mod macos {
             on_main(|| press_full("fullscreen-key")).await,
             "AXPress on 退出全屏"
         );
-        until_full(false).await;
+        until_full(window, false).await;
         until("the chat on the stage", |t| {
             has(t, "AXCheckBox", "隐藏聊天")
         })
