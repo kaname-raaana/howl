@@ -480,3 +480,9 @@ impl Live {
         self.by_id(app, selector)
     }
 }
+
+/// The pointer moves over the watched picture, which shows its controls.
+pub fn point_at_picture(app: &mut Headless) {
+    app.hover("id:player").unwrap();
+    app.settle();
+}

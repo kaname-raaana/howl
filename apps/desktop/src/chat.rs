@@ -22,7 +22,7 @@ use nsh_core::element::{FileDropEvent, set_clipboard_text};
 use nsh_core::keymap::When;
 use nsh_core::overlay::{Align, OverlayAnchor, Placement};
 use nsh_core::prelude::*;
-use nsh_core::{LiveRegion, PasteEvent};
+use nsh_core::{Checked, LiveRegion, PasteEvent};
 
 use crate::parts::{
     Typeset, avatar, bot_badge, card_avatar, card_fill, card_tertiary, face, icon, name_line, tip,
@@ -1553,4 +1553,57 @@ fn said_text(runs: impl Fn() -> Vec<scene::TextRun> + Copy + 'static) -> Text {
         theme::SPACE_2,
         |span, whose| span.tooltip(tip(whose)),
     )
+}
+
+/// What the chat's key does now.
+pub fn toggle_word(state: State) -> impl Fn() -> Word + Copy + 'static {
+    move || {
+        if state.chat_open.get() {
+            strings::HIDE_CHAT
+        } else {
+            strings::SHOW_CHAT
+        }
+    }
+}
+
+/// `key` shows or hides the chat panel, with the system's layout
+/// animation; a dot while it is closed and the chat has a message not
+/// read.
+pub fn toggles(state: State, key: View) -> View {
+    let open = move || state.chat_open.get();
+    let unread = move || {
+        !open()
+            && state
+                .live
+                .server()
+                .is_some_and(|s| state.live.chat_unread(&s))
+    };
+    key.accessibility_state(move || AccessibilityState {
+        pressed: Some(if open() {
+            Checked::True
+        } else {
+            Checked::False
+        }),
+        ..AccessibilityState::default()
+    })
+    .accessibility_value(move || {
+        unread().then(|| nsh_core::AccessibilityValue {
+            text: Some(strings::NEW_MESSAGES.get().into()),
+            ..nsh_core::AccessibilityValue::default()
+        })
+    })
+    .test_id("chat-toggle")
+    .on_press(move || state.chat_open.update(|o| *o = !*o))
+    .child(when(unread, move || {
+        view()
+            .absolute()
+            .top(px(theme::SPACE_2))
+            .right(px(theme::SPACE_2))
+            .w(px(theme::SPACE_4))
+            .h(px(theme::SPACE_4))
+            .rounded_full()
+            .bg(move || colors().badge_bg)
+            .test_id("chat-unread")
+            .accessibility_elements_hidden(true)
+    }))
 }

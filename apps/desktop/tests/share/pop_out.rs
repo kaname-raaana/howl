@@ -2,14 +2,14 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::support::drive::{Fills, named, nodes, pressed, start, until};
+use crate::support::drive::{Fills, named, place, point_at_picture, pressed, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::ShareSource;
-use howl_ui::theme::contrast;
+use howl_ui::theme::{self, contrast};
 use nsh_core::desktop::{DesktopCommand, WindowLevel};
 use nsh_core::prelude::{Rgba, rgba};
-use nsh_core::{AccessibilityRole, Checked, Command};
+use nsh_core::{Checked, Command};
 use nsh_testing::Headless;
 
 fn count(app: &Headless, id: &str) -> usize {
@@ -45,10 +45,11 @@ fn fill(app: &Headless, id: &str) -> Rgba {
 /// 在新窗口中打开 moves the share to a window of its own, and the stage
 /// over the chat shrinks to a bar whose 收回 brings it back. 总在最前
 /// puts the window on top at once and shows pressed with a filled pin,
-/// and a second press takes it back. 共享音量 and 统计信息's key work
-/// there too. Closing the window puts the share back on the stage; the watch, its lane and its decoder go on
-/// throughout. 停止观看 in the window ends the watch, and closing the main
-/// window closes the share's window with it. Drives `flows::POP_OUT`.
+/// and a second press takes it back. 静音 and 统计信息's key work there
+/// too. Closing the window puts the share back on the stage; the watch,
+/// its lane and its decoder go on throughout. 停止观看 in the window ends
+/// the watch, and closing the main window closes the share's window with
+/// it. Drives `flows::POP_OUT`.
 #[test]
 fn a_watched_share_moves_to_its_own_window_and_back() {
     crate::support::drives(&[howl_ui::flows::POP_OUT]);
@@ -78,12 +79,15 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     });
     assert!(!open(&mut app));
 
+    point_at_picture(&mut app);
     app.press("id:pop-out").unwrap();
     until(&mut app, "its own window", |a| {
         count(a, "popped") == 1 && count(a, "share-view") == 1
     });
     assert!(open(&mut app));
-    assert_eq!(count(&app, "stop-watching"), 0, "the slim bar");
+    app.settle();
+    let (_, _, _, bar) = place(&app, "id:popped");
+    assert_eq!(bar, theme::LIVE_TILE_MIN, "the people take the room");
     // 统计信息's key works in the share's window, which has the focus.
     let focused = |a: &mut Headless, id| a.window_state(id).unwrap().is_some_and(|s| s.focused);
     assert!(focused(&mut app, "share") && !focused(&mut app, "main"));
@@ -93,19 +97,12 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     });
     app.press_key("cmd+shift+i").unwrap();
     until(&mut app, "the plate hidden", |a| count(a, "stats") == 0);
-    // 共享音量 goes with the share into its window.
-    app.press("id:share-volume").unwrap();
-    until(&mut app, "the share's level", |a| {
-        nodes(a)
-            .iter()
-            .any(|n| n.role == Some(AccessibilityRole::Adjustable) && n.name == "共享音量")
-    });
-    app.press("role:switch[只对我静音]").unwrap();
+    // The share's sound goes with it into its window.
+    point_at_picture(&mut app);
+    app.press("id:share-mute").unwrap();
     until(&mut app, "the share muted", |a| {
-        named(a, "只对我静音").and_then(|n| n.checked) == Some(Checked::True)
+        named(a, "取消静音").is_some()
     });
-    app.press_key("escape").unwrap();
-    until(&mut app, "the level closed", |a| count(a, "popover") == 0);
     assert_eq!(pressed(&app, "总在最前"), Some(Checked::False));
     let filled = |a: &Headless| fills.of(a, "id:on-top");
     assert_eq!(filled(&app), Some(false), "the outlined pin");
@@ -116,7 +113,8 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     });
     assert_eq!(level(&app), Some(WindowLevel::Floating), "on top at once");
     // Pressed, the key stands out of the bar it sits on.
-    let bar = fill(&app, "window-keys");
+    let palette = theme::Theme::Dark.palette();
+    let bar = palette.surface_media.blend(palette.shade_media);
     let plate = bar.blend(fill(&app, "on-top"));
     let ratio = contrast(plate, bar);
     assert!(ratio >= 1.3, "the pressed key at {ratio:.2}:1 on its bar");
@@ -125,6 +123,7 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
         pressed(a, "总在最前") == Some(Checked::False) && filled(a) == Some(false)
     });
     assert_eq!(level(&app), Some(WindowLevel::Normal));
+    point_at_picture(&mut app);
     app.press("id:on-top").unwrap();
     let before = video.decoded();
     until(&mut app, "frames in the window", |_| {
@@ -133,7 +132,7 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
 
     app.press_window_close("share").unwrap();
     until(&mut app, "back on the stage", |a| {
-        count(a, "popped") == 0 && count(a, "share-view") == 1 && count(a, "stop-watching") == 1
+        count(a, "popped") == 0 && count(a, "share-view") == 1
     });
     assert!(!open(&mut app));
     let before = video.decoded();
@@ -141,20 +140,23 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     let watches = video.watches.load(Ordering::Relaxed);
     assert_eq!(watches, 1, "one lane throughout");
 
+    point_at_picture(&mut app);
     app.press("id:pop-out").unwrap();
     until(&mut app, "its own window again", |a| {
         count(a, "popped") == 1
     });
     app.press("id:pop-in").unwrap();
     until(&mut app, "收回 brings it back", |a| {
-        count(a, "popped") == 0 && count(a, "stop-watching") == 1
+        count(a, "popped") == 0 && count(a, "share-view") == 1
     });
     assert!(!open(&mut app));
+    point_at_picture(&mut app);
     app.press("id:pop-out").unwrap();
     until(&mut app, "its own window a third time", |a| {
         count(a, "popped") == 1
     });
-    app.press("id:stop-watching-window").unwrap();
+    point_at_picture(&mut app);
+    app.press("id:stop-watching").unwrap();
     until(&mut app, "the watch ended", |a| count(a, "share-view") == 0);
     assert!(!open(&mut app));
 
@@ -162,6 +164,7 @@ fn a_watched_share_moves_to_its_own_window_and_back() {
     until(&mut app, "watched again, on the stage", |a| {
         count(a, "share-view") == 1 && count(a, "popped") == 0
     });
+    point_at_picture(&mut app);
     app.press("id:pop-out").unwrap();
     until(&mut app, "its own window once more", |a| {
         count(a, "popped") == 1

@@ -16,6 +16,7 @@ use nsh_core::overlay::OverlayAnchor;
 use nsh_core::prelude::*;
 
 use crate::drag::Mover;
+use crate::fullscreen::FullScreen;
 use crate::parts::{Face, face};
 
 /// The bot whose card is open, on which server, and what the card is
@@ -84,7 +85,9 @@ pub struct State {
     pub lobby: JoinDraft,
     /// The watched share shows in a window of its own, not the main area.
     pub popped: Signal<bool>,
-    /// That window stays above every other window.
+    /// 全屏: the watched picture covers the window that holds it.
+    pub full_screen: FullScreen,
+    /// The share's own window stays above every other window.
     pub on_top: Signal<bool>,
     /// The app's picker of what to share, open for where 共享屏幕 was
     /// pressed.
@@ -211,6 +214,7 @@ impl State {
             invite_copied: signal(None),
             lobby: JoinDraft::default(),
             popped: signal(false),
+            full_screen: FullScreen::new(),
             on_top: signal(false),
             picking: signal(None),
             my_live: signal(None),
@@ -294,6 +298,16 @@ impl State {
         if let Some(call) = untracked(|| self.live.call()) {
             self.view(call.key);
         }
+    }
+
+    /// The watched picture covers the window that holds it.
+    pub fn full(&self) -> bool {
+        self.full_screen.on()
+    }
+
+    /// It covers the main window.
+    pub fn main_full(&self) -> bool {
+        self.full() && !self.popped.get()
     }
 
     /// The watch on any server, which its own window shows.

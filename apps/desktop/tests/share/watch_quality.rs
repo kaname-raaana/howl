@@ -1,13 +1,14 @@
 //! The watched share's menu, 更多: 观看画质 over a share of several
 //! layers, and 统计信息, a plate over the picture.
 
-use crate::support::drive::{named, start, until};
+use crate::support::drive::{named, point_at_picture, start, until};
 use crate::support::video::{FakeVideo, config};
 use crate::support::{Peer, server};
 use howl_client::ShareSource;
 
 /// The menu 更多 opens: its items, and those checked.
 fn menu(app: &mut nsh_testing::Headless) -> (Vec<String>, Vec<String>) {
+    point_at_picture(app);
     app.press("id:more").unwrap();
     let items = app.menu().expect("the menu");
     let checked = (items.iter())
@@ -82,6 +83,7 @@ fn a_watcher_chooses_a_layer_and_reads_the_stats() {
     until(&mut app, "the plate hidden", |a| !stats_shown(a));
     app.press_key("cmd+shift+i").unwrap();
     until(&mut app, "the plate again", stats_shown);
+    point_at_picture(&mut app);
     app.press("id:stop-watching").unwrap();
     until(&mut app, "no watch, no plate", |a| {
         !stats_shown(a) && a.screen().count("id:share-view").unwrap() == 0

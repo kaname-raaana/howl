@@ -94,10 +94,56 @@ fn a_badge_watches_until_stopped_ended_or_the_channel_changes() {
     until(&mut app, "the watch ended", |a| count(a, "share-view") == 0);
 }
 
+/// In the window as it first opens, the watched share is as high as 16:9
+/// of its width asks, with the chat closed and open, and the first row of
+/// people still shows under it. A window only wider makes it no higher
+/// than leaves that row whole.
+#[test]
+fn a_watched_share_is_as_high_as_its_width_asks() {
+    use howl_ui::theme;
+    use nsh_core::prelude::*;
+    let (addr, key) = server();
+    let dirs = tempfile::tempdir().unwrap();
+    let _xu = Peer::sharing(
+        &dirs.path().join("xu"),
+        addr,
+        key,
+        "老许",
+        0,
+        FakeVideo::default(),
+        ShareSource::Window(7),
+    );
+    let mut app = start(config(dirs.path(), addr, key, &FakeVideo::default()));
+    until(&mut app, "老许's tile", |a| count(a, "live-note") == 1);
+    app.press("id:live-note >> role:button[观看老许的窗口]")
+        .unwrap();
+    until(&mut app, "the share", |a| count(a, "share-view") == 1);
+    app.settle();
+    let (_, _, w, h) = place(&app, "id:share-view");
+    assert_eq!((w, h), (928.0, 522.0), "the chat closed");
+    let row = |app: &nsh_testing::Headless| {
+        let (_, y, _, h) = place(app, "id:people-viewport");
+        let (_, bar, _, _) = place(app, "id:call");
+        assert!(h >= theme::MEMBER_CARD_MIN_HEIGHT, "a row of people in {h}");
+        assert!(y + h <= bar);
+    };
+    row(&app);
+    open_chat(&mut app);
+    app.settle();
+    let (_, _, w, h) = place(&app, "id:share-view");
+    assert_eq!((w, h), (608.0, 342.0), "the chat open");
+    row(&app);
+    app.set_viewport(size(px(1800.0), px(800.0))).unwrap();
+    app.settle();
+    let (_, _, w, h) = place(&app, "id:share-view");
+    assert!(h < w * 9.0 / 16.0, "{w} × {h} gives way to the people");
+    let (_, _, _, people) = place(&app, "id:people-viewport");
+    assert_eq!(people, theme::MEMBER_CARD_MIN_HEIGHT);
+}
+
 /// At the smallest window, with the chat open, a watch and the other
 /// shares' tiles leave the people's first row above the call bar, and the
 /// field and a strip of the chat in view: they give way, never those.
-/// Where there is room, the large tile shows whole.
 #[test]
 fn a_watch_with_other_shares_leaves_the_people_and_the_field_in_a_small_window() {
     use howl_ui::theme;
@@ -118,8 +164,6 @@ fn a_watch_with_other_shares_leaves_the_people_and_the_field_in_a_small_window()
     app.press("id:live-note >> role:button[观看甲的窗口]")
         .unwrap();
     until(&mut app, "the share", |a| named(a, "甲的窗口").is_some());
-    let (_, _, _, tile) = place(&app, "id:share-view");
-    assert_eq!(tile, theme::LIVE_TILE, "whole where it fits");
     open_chat(&mut app);
     let width = theme::SIDEBAR_WIDTH + theme::STAGE_MIN + theme::CHAT_WIDTH + theme::CARD_INSET;
     let height = theme::WINDOW_MIN_HEIGHT;

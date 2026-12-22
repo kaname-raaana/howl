@@ -507,7 +507,13 @@ words! {
     MORE: "更多", "More";
     /// How loud a watched share's sound plays, for this user only.
     SHARE_VOLUME: "共享音量", "Share volume";
-    /// Turns the watch to landscape with no system bars or header.
+    /// The progress line of a watch, on the desktop.
+    WATCH_PLACE: "回放位置", "Playback position";
+    /// The mute key of the watched share, on the desktop's bar.
+    MUTE_SHARE: "静音", "Mute share";
+    UNMUTE_SHARE: "取消静音", "Unmute share";
+    /// The watch's picture over the whole screen; the phone turns it to
+    /// landscape.
     FULLSCREEN: "全屏", "Full screen";
     EXIT_FULLSCREEN: "退出全屏", "Exit full screen";
     /// Before the sharer, for a watch without its page.
