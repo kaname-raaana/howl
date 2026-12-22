@@ -8,7 +8,7 @@ use crate::common::{Session, handshake, held, start_with};
 use howl_proto::ClientMsg::{Move, SetState};
 use howl_proto::{
     ChannelId, ClientMsg, CloseReason, Keypair, MANAGE_BURST, MANAGE_WINDOW, MAX_CHANNELS,
-    RELAY_BITRATES, ServerMsg, VoiceState,
+    MOVE_BURST, MOVE_WINDOW, RELAY_BITRATES, ServerMsg, VoiceState,
 };
 use howl_server::Server;
 
@@ -274,6 +274,46 @@ async fn a_request_out_of_bounds_or_out_of_place_ends_the_link() {
         }
     })
     .await;
+}
+
+/// A client counts the answers to its moves, so one that a newer move
+/// replaced while it waited gets its answer too.
+#[tokio::test(start_paused = true)]
+async fn every_move_is_answered_and_the_newest_wins() {
+    held(async {
+        let (addr, key, admin) = start_with(&["Lobby", "Side", "Back"]).await;
+        let mut ann = Session::join(addr, &key, "Ann", admin).await;
+        let back = ChannelId(3);
+        let mut asked: Vec<_> = (0..MOVE_BURST).map(|n| [SIDE, LOBBY][n % 2]).collect();
+        let mut heard = asked.clone();
+        // Two that wait and are replaced leave her in the Lobby.
+        asked.extend([SIDE, back, SIDE]);
+        heard.extend([LOBBY, LOBBY]);
+        for channel in asked {
+            ann.send(Move(channel)).await;
+        }
+        for channel in heard {
+            assert_eq!(moved(&mut ann).await, channel);
+        }
+        tokio::time::advance(MOVE_WINDOW).await;
+        assert_eq!(moved(&mut ann).await, SIDE);
+    })
+    .await;
+}
+
+/// The channel of the next answer to a move of `who`.
+async fn moved(who: &mut Session) -> ChannelId {
+    loop {
+        if let ServerMsg::Moved {
+            id,
+            channel,
+            by: None,
+        } = who.next().await
+            && id == who.id
+        {
+            return channel;
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
