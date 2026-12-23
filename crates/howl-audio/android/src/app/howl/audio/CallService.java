@@ -232,14 +232,22 @@ public final class CallService extends Service {
         Notification.Action micAction = null;
         Notification.Action leaveAction = null;
         if (n.micLabel != null) {
-            micAction = action(context, CallIcons.mic(n.micMuted), n.micLabel, n.micPress);
+            // The ordinary notification keeps Android's own icon set;
+            // CallIcons is only for the Super Island's own surfaces.
+            int icon = n.micMuted
+                    ? android.R.drawable.stat_notify_call_mute
+                    : android.R.drawable.ic_btn_speak_now;
+            micAction = action(
+                    context, Icon.createWithResource(context, icon), n.micLabel, n.micPress);
             builder.addAction(micAction);
         }
         if (n.leaveLabel != null) {
             PendingIntent leave = control(context, n.leavePress);
-            // The island's button needs an explicit icon and title; the
-            // ordinary notification keeps its existing CallStyle below.
-            leaveAction = action(context, CallIcons.leave(), n.leaveLabel, n.leavePress);
+            leaveAction = action(
+                    context,
+                    Icon.createWithResource(
+                            context, android.R.drawable.ic_menu_close_clear_cancel),
+                    n.leaveLabel, n.leavePress);
             // CallStyle's person needs a name; without an icon Android
             // draws the name's first letter. It names the hang-up key
             // itself, and Android shows the call in the status bar.
@@ -254,10 +262,13 @@ public final class CallService extends Service {
                 builder.addAction(leaveAction);
             }
         }
-        if (focusProtocolVersion(context) >= 3) {
+        // The voice settings' level meter opens the audio device without a
+        // call: it has a title but no leave action. Only a real call (one
+        // with a leave control) gets an island.
+        if (focusProtocolVersion(context) >= 3 && n.leaveLabel != null) {
             String heading = n.channel.isEmpty() ? n.title : n.channel;
             if (!heading.isEmpty()) {
-                addIsland(builder, context, n, heading, micAction, leaveAction);
+                addIsland(builder, context, n, heading);
             }
         }
         return builder.build();
@@ -278,24 +289,35 @@ public final class CallService extends Service {
      * action and picture keys in the JSON name the entries in these bundles.
      */
     private static void addIsland(
-            Notification.Builder builder, Context context, Notice n, String heading,
-            Notification.Action micAction, Notification.Action leaveAction) {
+            Notification.Builder builder, Context context, Notice n, String heading) {
         Bundle extras = new Bundle();
         extras.putString(
                 CallIsland.PARAM,
                 CallIsland.param(
                         heading, n.server, n.micLabel, n.leaveLabel));
         Bundle actions = new Bundle();
-        if (micAction != null) {
-            actions.putParcelable(CallIsland.ACTION_MIC, micAction);
+        // textButton references these Notification.Actions by key alone:
+        // Xiaomi takes their icon, title and PendingIntent. The icons here
+        // are the island's versions, separate from the ordinary
+        // notification's system icons.
+        if (n.micLabel != null) {
+            actions.putParcelable(
+                    CallIsland.ACTION_MIC,
+                    action(context, CallIcons.keyMic(n.micMuted),
+                            n.micLabel, n.micPress));
         }
-        if (leaveAction != null) {
-            actions.putParcelable(CallIsland.ACTION_LEAVE, leaveAction);
-        }
+        actions.putParcelable(
+                CallIsland.ACTION_LEAVE,
+                action(context, CallIcons.hangup(), n.leaveLabel, n.leavePress));
         extras.putBundle(CallIsland.ACTIONS, actions);
         Bundle pics = new Bundle();
-        pics.putParcelable(CallIsland.PIC_MIC, CallIcons.mic(n.micMuted));
-        pics.putParcelable(CallIsland.PIC_LEAVE, CallIcons.leaveAction());
+        // The pictures named by the JSON: dark-palette state symbol for the
+        // capsule/small island, white state symbol for the system-material
+        // card, the mic key's icon and the hang-up handset on the light pills.
+        pics.putParcelable(CallIsland.PIC_MIC, CallIcons.stateMic(n.micMuted));
+        pics.putParcelable(CallIsland.PIC_CARD_MIC, CallIcons.cardStateMic(n.micMuted));
+        pics.putParcelable(CallIsland.PIC_KEY_MIC, CallIcons.keyMic(n.micMuted));
+        pics.putParcelable(CallIsland.PIC_HANGUP, CallIcons.hangup());
         extras.putBundle(CallIsland.PICS, pics);
         builder.addExtras(extras);
     }

@@ -11,55 +11,85 @@ import android.graphics.RectF;
 import android.graphics.drawable.Icon;
 
 /**
- * The Super Island's pictures, drawn here so it does not inherit the
- * platform's old notification glyphs. Each is a 256 px bitmap on
- * transparent ground. The mic follows the call state, as iOS's call
- * controls do: coral when muted, green when open.
+ * The island's pictures, drawn here instead of using the platform's legacy
+ * notification drawables. The capsule and small island sit on HyperOS's
+ * dark ground and use the dark-theme tokens; the card is drawn by HyperOS
+ * with its own material (dark when expanded, frosted over the wallpaper on
+ * the lock screen), so its state symbol is white and the light pills use
+ * the light-theme ink tokens.
+ *
+ * The microphone and hang-up geometry follows crates/howl-ui/icons
+ * (Lucide-derived; see that directory's LICENSE). Each icon is a 256 px
+ * bitmap on transparent ground, so it scales cleanly to the island slots.
  */
 final class CallIcons {
     private static final int SIZE = 256;
-    private static final int CREAM = Color.rgb(248, 248, 240);
-    private static final int GREEN = Color.rgb(50, 215, 75);
-    private static final int CORAL = Color.rgb(255, 105, 97);
-    private static final int DARK_RED = Color.rgb(51, 10, 7);
+    private static final float UNIT = SIZE / 24f;
 
-    private static volatile Icon mic;
-    private static volatile Icon micOff;
-    private static volatile Icon leave;
-    private static volatile Icon leaveAction;
+    // tokens.json, dark theme: the capsule and small island.
+    private static final int ACCENT = Color.rgb(61, 220, 151);        // accent.dark
+    private static final int DANGER = Color.rgb(255, 112, 116);       // danger.dark
+
+    // tokens.json, light theme: the light pills and their ink.
+    private static final int LIGHT_DANGER = Color.rgb(180, 35, 40);      // danger.light
+    private static final int LIGHT_TEXT_PRIMARY = Color.rgb(20, 22, 26); // text-primary.light
+    private static final int CARD_INK = Color.rgb(255, 255, 255);        // text-on-accent
+
+    private static final Icon[] STATE_MIC = new Icon[2];
+    private static final Icon[] CARD_STATE_MIC = new Icon[2];
+    private static final Icon[] KEY_MIC = new Icon[2];
+    private static Icon hangup;
 
     private CallIcons() {}
 
-    /** A microphone, crossed out while the microphone is muted. */
-    static Icon mic(boolean muted) {
-        if (muted) {
-            Icon icon = micOff;
-            if (icon == null) {
-                micOff = icon = Icon.createWithBitmap(drawMic(true, CORAL));
-            }
-            return icon;
-        }
-        Icon icon = mic;
+    /**
+     * The call-state symbol: green when the microphone is open, coral when
+     * muted. Used at the left of the cards and in the capsule.
+     */
+    static synchronized Icon stateMic(boolean muted) {
+        int state = muted ? 1 : 0;
+        Icon icon = STATE_MIC[state];
         if (icon == null) {
-            mic = icon = Icon.createWithBitmap(drawMic(false, GREEN));
+            STATE_MIC[state] = icon = Icon.createWithBitmap(
+                    drawMic(muted, muted ? DANGER : ACCENT));
         }
         return icon;
     }
 
-    /** The cream hang-up handset for the ordinary notification. */
-    static Icon leave() {
-        Icon icon = leave;
+    /**
+     * The card's state symbol: white, readable both on HyperOS's dark
+     * expanded material and on the translucent lockscreen material; the
+     * slash still carries the muted state.
+     */
+    static synchronized Icon cardStateMic(boolean muted) {
+        int state = muted ? 1 : 0;
+        Icon icon = CARD_STATE_MIC[state];
         if (icon == null) {
-            leave = icon = Icon.createWithBitmap(drawLeave(CREAM));
+            CARD_STATE_MIC[state] = icon = Icon.createWithBitmap(drawMic(muted, CARD_INK));
         }
         return icon;
     }
 
-    /** The dark handset on the coral Leave voice pill. */
-    static Icon leaveAction() {
-        Icon icon = leaveAction;
+    /**
+     * The microphone key's symbol, following the iOS keys: the call-state
+     * accent is on the left, while this key uses primary ink when open and
+     * danger when muted.
+     */
+    static synchronized Icon keyMic(boolean muted) {
+        int state = muted ? 1 : 0;
+        Icon icon = KEY_MIC[state];
         if (icon == null) {
-            leaveAction = icon = Icon.createWithBitmap(drawLeave(DARK_RED));
+            KEY_MIC[state] = icon = Icon.createWithBitmap(
+                    drawMic(false, muted ? LIGHT_DANGER : LIGHT_TEXT_PRIMARY));
+        }
+        return icon;
+    }
+
+    /** The Lucide hang-up handset in the light-theme danger colour. */
+    static synchronized Icon hangup() {
+        Icon icon = hangup;
+        if (icon == null) {
+            hangup = icon = Icon.createWithBitmap(drawHangup(LIGHT_DANGER));
         }
         return icon;
     }
@@ -84,51 +114,56 @@ final class CallIcons {
         return Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
     }
 
+    /**
+     * mic-fill from crates/howl-ui/icons: a filled capsule, a round cradle
+     * and a stem. When muted the same glyph gets a transparent gap crossed
+     * by a narrower solid slash, so the slash reads on every background.
+     */
     private static Bitmap drawMic(boolean muted, int color) {
         Bitmap bitmap = blank();
         Canvas canvas = new Canvas(bitmap);
-        canvas.drawRoundRect(new RectF(94, 38, 162, 148), 34, 34, fill(color));
-        Paint line = stroke(color, 18);
-        canvas.drawArc(new RectF(62, 76, 194, 176), 15, 150, false, line);
-        canvas.drawLine(128, 176, 128, 214, line);
-        canvas.drawLine(90, 216, 166, 216, line);
+        canvas.drawRoundRect(
+                new RectF(9 * UNIT, 2 * UNIT, 15 * UNIT, 14 * UNIT),
+                3 * UNIT, 3 * UNIT, fill(color));
+        Paint line = stroke(color, 2 * UNIT);
+        canvas.drawArc(
+                new RectF(5 * UNIT, 5 * UNIT, 19 * UNIT, 19 * UNIT),
+                0, 180, false, line);
+        canvas.drawLine(19 * UNIT, 10 * UNIT, 19 * UNIT, 12 * UNIT, line);
+        canvas.drawLine(5 * UNIT, 10 * UNIT, 5 * UNIT, 12 * UNIT, line);
+        canvas.drawLine(12 * UNIT, 19 * UNIT, 12 * UNIT, 22 * UNIT, line);
         if (muted) {
-            Paint cut = stroke(Color.TRANSPARENT, 28);
+            float x1 = 4.6f * UNIT, y1 = 3.5f * UNIT;
+            float x2 = 19.4f * UNIT, y2 = 20.3f * UNIT;
+            Paint cut = stroke(Color.TRANSPARENT, 2.8f * UNIT);
             cut.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
-            canvas.drawLine(52, 40, 204, 214, cut);
+            canvas.drawLine(x1, y1, x2, y2, cut);
+            canvas.drawLine(x1, y1, x2, y2, stroke(color, 1.15f * UNIT));
         }
         return bitmap;
     }
 
-    private static Bitmap drawLeave(int color) {
+    /** hang-up from crates/howl-ui/icons, scaled to the full 256 px canvas. */
+    private static Bitmap drawHangup(int color) {
         Bitmap bitmap = blank();
         Canvas canvas = new Canvas(bitmap);
-        // Google's Material Symbols "call_end" handset, scaled from 24 to 256.
-        // Apache-2.0; see crates/howl-audio/android/LICENSE-MaterialSymbols.txt.
+        canvas.translate(0, -36);
         Path path = new Path();
-        path.moveTo(128.0f, 101.0f);
-        path.cubicTo(113.6f, 101.0f, 99.6f, 103.2f, 86.6f, 107.5f);
-        path.lineTo(86.6f, 135.4f);
-        path.cubicTo(86.6f, 138.9f, 84.5f, 142.0f, 81.6f, 143.5f);
-        path.cubicTo(72.7f, 147.9f, 64.7f, 153.6f, 57.6f, 160.1f);
-        path.cubicTo(56.0f, 161.8f, 53.7f, 162.7f, 51.3f, 162.7f);
-        path.cubicTo(48.8f, 162.7f, 46.5f, 161.7f, 44.9f, 160.0f);
-        path.lineTo(22.6f, 137.7f);
-        path.cubicTo(21.0f, 136.2f, 20.0f, 133.9f, 20.0f, 131.4f);
-        path.cubicTo(20.0f, 128.9f, 21.0f, 126.7f, 22.6f, 125.0f);
-        path.cubicTo(50.1f, 99.0f, 87.1f, 83.0f, 128.0f, 83.0f);
-        path.cubicTo(168.9f, 83.0f, 205.9f, 99.0f, 233.4f, 125.0f);
-        path.cubicTo(235.0f, 126.6f, 236.0f, 128.9f, 236.0f, 131.4f);
-        path.cubicTo(236.0f, 133.9f, 235.0f, 136.2f, 233.4f, 137.8f);
-        path.lineTo(211.1f, 160.1f);
-        path.cubicTo(209.5f, 161.8f, 207.2f, 162.7f, 204.7f, 162.7f);
-        path.cubicTo(202.2f, 162.7f, 200.0f, 161.8f, 198.4f, 160.2f);
-        path.cubicTo(191.3f, 153.6f, 183.2f, 148.0f, 174.3f, 143.6f);
-        path.cubicTo(171.4f, 142.1f, 169.3f, 139.1f, 169.3f, 135.5f);
-        path.lineTo(169.3f, 107.6f);
-        path.cubicTo(156.3f, 103.2f, 142.4f, 101.0f, 128.0f, 101.0f);
+        path.moveTo(32.00f, 160.00f);
+        path.cubicTo(85.33f, 109.87f, 170.67f, 109.87f, 224.00f, 160.00f);
+        path.lineTo(206.93f, 187.73f);
+        path.cubicTo(204.15f, 192.54f, 198.07f, 194.41f, 193.07f, 192.00f);
+        path.lineTo(161.07f, 178.13f);
+        path.cubicTo(156.88f, 176.32f, 154.29f, 172.02f, 154.67f, 167.47f);
+        path.lineTo(154.67f, 144.00f);
+        path.cubicTo(137.09f, 140.26f, 118.91f, 140.26f, 101.33f, 144.00f);
+        path.lineTo(101.33f, 167.47f);
+        path.cubicTo(101.71f, 172.02f, 99.12f, 176.32f, 94.93f, 178.13f);
+        path.lineTo(62.93f, 192.00f);
+        path.cubicTo(57.93f, 194.41f, 51.85f, 192.54f, 49.07f, 187.73f);
+        path.lineTo(32.00f, 160.00f);
         path.close();
-        canvas.drawPath(path, fill(color));
+        canvas.drawPath(path, stroke(color, 2 * UNIT));
         return bitmap;
     }
 }

@@ -16,13 +16,18 @@ import org.json.JSONObject;
  * iconTextInfo + textButton. That gives the small state mic, the channel and
  * server, and two labelled pills - the iOS call card's arrangement. Template
  * 17 is OS3-only, which is why the caller attaches this only on protocol 3
- * and later. The big and small summary use summary template 1: just
- * imageTextInfoLeft (mic and channel), with no timer.
+ * and later. The big and small summary use summary template 2: the state
+ * mic in the left area and the channel title in the right text area, with
+ * no timer. That reads like the iOS compact island (mic left, channel
+ * right).
  *
- * Background and text colours are left to HyperOS: without bgInfo the system
- * gives the card its own material (the translucent/glass surface on newer
- * HyperOS), while setting bgInfo would replace that with a flat colour or an
- * image. Voice calls do not need a running timer, so none is sent.
+ * Background and title/server colours are left to HyperOS: without bgInfo
+ * the lockscreen card takes the system's own frosted material, like the
+ * other notifications on the same wallpaper; the expanded island uses the
+ * system's dark material. Because those two materials differ, the two
+ * lines use the system's automatic contrast colour instead of one fixed
+ * dark/light value. The pills are light translucent glass so they read on
+ * both materials. Voice calls do not need a running timer, so none is sent.
  */
 final class CallIsland {
     static final String PARAM = "miui.focus.param";
@@ -32,12 +37,19 @@ final class CallIsland {
     static final String ACTION_MIC = "miui.focus.action_mic";
     static final String ACTION_LEAVE = "miui.focus.action_leave";
     static final String PIC_MIC = "miui.focus.pic_mic";
-    static final String PIC_LEAVE = "miui.focus.pic_leave";
+    static final String PIC_CARD_MIC = "miui.focus.pic_card_mic";
+    static final String PIC_KEY_MIC = "miui.focus.pic_key_mic";
+    static final String PIC_HANGUP = "miui.focus.pic_hangup";
 
-    private static final String MUTE_BUTTON_COLOR = "#2C2C2E";
-    private static final String MUTE_BUTTON_TEXT = "#FFFFFF";
-    private static final String LEAVE_BUTTON_COLOR = "#FF6961";
-    private static final String LEAVE_BUTTON_TEXT = "#330A07";
+    // Light glass pills: surface-window.light at 80% opacity for the neutral
+    // pill and danger-soft.light at 80% for the leave pill. Their inks are
+    // text-primary.light and danger.light, readable on either material even
+    // if HyperOS treats the alpha as opaque. The capsule/small island use
+    // dark-theme icons from CallIcons because they sit on a black ground.
+    private static final String MUTE_BUTTON_COLOR = "#CCFFFFFF";
+    private static final String MUTE_BUTTON_TEXT = "#14161A";   // text-primary.light
+    private static final String LEAVE_BUTTON_COLOR = "#CCF8E9EA";
+    private static final String LEAVE_BUTTON_TEXT = "#B42328";  // danger.light
 
     // Seconds. The island's default is one hour, but a call may run longer;
     // Xiaomi's admission rules allow a service to last up to twelve hours.
@@ -63,23 +75,24 @@ final class CallIsland {
 
             JSONObject left = new JSONObject()
                     .put("type", 1)
-                    .put("picInfo", pic)
-                    .put("textInfo", new JSONObject()
-                            .put("title", heading)
-                            .put("showHighlightColor", false));
+                    .put("picInfo", pic);
             JSONObject island = new JSONObject()
                     .put("islandProperty", 2)
                     .put("islandTimeout", ISLAND_TIMEOUT_SECONDS)
                     .put("dismissIsland", false)
                     .put("bigIslandArea", new JSONObject()
-                            .put("imageTextInfoLeft", left))
+                            .put("imageTextInfoLeft", left)
+                            .put("textInfo", new JSONObject()
+                                    .put("title", heading)
+                                    .put("narrowFont", true)
+                                    .put("showHighlightColor", false)))
                     .put("smallIslandArea", new JSONObject().put("picInfo", pic));
 
             JSONObject text = new JSONObject()
                     .put("animIconInfo", new JSONObject()
                             .put("type", 0)
-                            .put("src", PIC_MIC)
-                            .put("srcDark", PIC_MIC))
+                            .put("src", PIC_CARD_MIC)
+                            .put("srcDark", PIC_CARD_MIC))
                     .put("title", heading);
             if (!server.isEmpty()) {
                 text.put("content", server);
@@ -90,12 +103,12 @@ final class CallIsland {
             JSONArray buttons = new JSONArray();
             if (micLabel != null && !micLabel.isEmpty()) {
                 buttons.put(button(
-                        micLabel, PIC_MIC, MUTE_BUTTON_COLOR, MUTE_BUTTON_TEXT,
+                        micLabel, PIC_KEY_MIC, MUTE_BUTTON_COLOR, MUTE_BUTTON_TEXT,
                         ACTION_MIC));
             }
             if (leaveLabel != null && !leaveLabel.isEmpty()) {
                 buttons.put(button(
-                        leaveLabel, PIC_LEAVE, LEAVE_BUTTON_COLOR, LEAVE_BUTTON_TEXT,
+                        leaveLabel, PIC_HANGUP, LEAVE_BUTTON_COLOR, LEAVE_BUTTON_TEXT,
                         ACTION_LEAVE));
             }
 
@@ -141,10 +154,10 @@ final class CallIsland {
                 .put("actionBgColorDark", background)
                 .put("actionTitleColor", foreground)
                 .put("actionTitleColorDark", foreground)
-                // The bundle entry named by action holds the PendingIntent;
-                // actionIntent is set the same way HyperIsland-ToolKit does.
-                .put("actionIntentType", 1)
-                .put("actionIntent", action)
+                // Only the action reference: Xiaomi takes the icon, title and
+                // PendingIntent from the Notification.Action in
+                // miui.focus.actions. actionIntent must not be a key - it
+                // belongs to the URI-based custom action path.
                 .put("action", action);
     }
 }
