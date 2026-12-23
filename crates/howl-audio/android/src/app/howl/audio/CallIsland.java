@@ -13,11 +13,16 @@ import org.json.JSONObject;
  *
  * The expanded island, lock screen and notification card use template 17
  * (new image-text + recognition graphic 1 + button component 4):
- * iconTextInfo + textButton, on a black card. That gives the small state
- * mic, the channel and server, and two labelled pills - the iOS call card's
- * arrangement. Template 17 is OS3-only, which is why the caller attaches
- * this only on protocol 3 and later. The big and small summary use template
- * 6 (image-text 1 + equal-width digits): imageTextInfoLeft + sameWidthDigitInfo.
+ * iconTextInfo + textButton. That gives the small state mic, the channel and
+ * server, and two labelled pills - the iOS call card's arrangement. Template
+ * 17 is OS3-only, which is why the caller attaches this only on protocol 3
+ * and later. The big and small summary use summary template 1: just
+ * imageTextInfoLeft (mic and channel), with no timer.
+ *
+ * Background and text colours are left to HyperOS: without bgInfo the system
+ * gives the card its own material (the translucent/glass surface on newer
+ * HyperOS), while setting bgInfo would replace that with a flat colour or an
+ * image. Voice calls do not need a running timer, so none is sent.
  */
 final class CallIsland {
     static final String PARAM = "miui.focus.param";
@@ -29,8 +34,6 @@ final class CallIsland {
     static final String PIC_MIC = "miui.focus.pic_mic";
     static final String PIC_LEAVE = "miui.focus.pic_leave";
 
-    private static final String TITLE_COLOR = "#F8F8F0";
-    private static final String CONTENT_COLOR = "#B8B8BD";
     private static final String MUTE_BUTTON_COLOR = "#2C2C2E";
     private static final String MUTE_BUTTON_TEXT = "#FFFFFF";
     private static final String LEAVE_BUTTON_COLOR = "#FF6961";
@@ -47,26 +50,16 @@ final class CallIsland {
      *
      * @param heading the channel's name, or the call title before the room names it
      * @param server the server's name, possibly empty
-     * @param since when the call began, in milliseconds since the Unix epoch
-     * @param now the current time, in milliseconds since the Unix epoch
      * @param micLabel the microphone button's label, or null for no button
      * @param leaveLabel the leave button's label, or null for no button
      */
     static String param(
-            String heading, String server, long since, long now,
-            String micLabel, String leaveLabel) {
+            String heading, String server, String micLabel, String leaveLabel) {
         try {
             JSONObject pic = new JSONObject()
                     .put("type", 1)
                     .put("pic", PIC_MIC)
                     .put("picDark", PIC_MIC);
-
-            // A running count-up timer. HyperOS updates it without more
-            // notifications; timerSystemCurrent is this device's clock sample.
-            JSONObject timer = new JSONObject()
-                    .put("timerType", 1)
-                    .put("timerWhen", since)
-                    .put("timerSystemCurrent", now);
 
             JSONObject left = new JSONObject()
                     .put("type", 1)
@@ -79,10 +72,7 @@ final class CallIsland {
                     .put("islandTimeout", ISLAND_TIMEOUT_SECONDS)
                     .put("dismissIsland", false)
                     .put("bigIslandArea", new JSONObject()
-                            .put("imageTextInfoLeft", left)
-                            .put("sameWidthDigitInfo", new JSONObject()
-                                    .put("showHighlightColor", false)
-                                    .put("timerInfo", timer)))
+                            .put("imageTextInfoLeft", left))
                     .put("smallIslandArea", new JSONObject().put("picInfo", pic));
 
             JSONObject text = new JSONObject()
@@ -90,13 +80,9 @@ final class CallIsland {
                             .put("type", 0)
                             .put("src", PIC_MIC)
                             .put("srcDark", PIC_MIC))
-                    .put("title", heading)
-                    .put("colorTitle", TITLE_COLOR)
-                    .put("colorTitleDark", TITLE_COLOR);
+                    .put("title", heading);
             if (!server.isEmpty()) {
-                text.put("content", server)
-                        .put("colorContent", CONTENT_COLOR)
-                        .put("colorContentDark", CONTENT_COLOR);
+                text.put("content", server);
             }
 
             // Button component 4: text buttons with their own icon, label
@@ -130,11 +116,6 @@ final class CallIsland {
                     .put("aodTitle", heading)
                     .put("aodPic", PIC_MIC)
                     .put("tickerPic", PIC_MIC)
-                    // A full black card, instead of the wallpaper-tinted
-                    // default, and white text to match the iOS call activity.
-                    .put("bgInfo", new JSONObject()
-                            .put("type", 1)
-                            .put("colorBg", "#000000"))
                     .put("iconTextInfo", text)
                     .put("param_island", island);
 

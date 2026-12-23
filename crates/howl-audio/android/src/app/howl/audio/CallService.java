@@ -284,8 +284,7 @@ public final class CallService extends Service {
         extras.putString(
                 CallIsland.PARAM,
                 CallIsland.param(
-                        heading, n.server, since, System.currentTimeMillis(),
-                        n.micLabel, n.leaveLabel));
+                        heading, n.server, n.micLabel, n.leaveLabel));
         Bundle actions = new Bundle();
         if (micAction != null) {
             actions.putParcelable(CallIsland.ACTION_MIC, micAction);

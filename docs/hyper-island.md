@@ -13,7 +13,7 @@ template library, in `param_v2` of the notification extra
 
 | Where | Xiaomi template | Content |
 | --- | --- | --- |
-| Big island (summary) | Template 6: image-text 1 + equal-width digits | Mic glyph and channel title in the left area; count-up call timer in the right area |
+| Big island (summary) | Summary template 1: image-text 1 + empty | State mic glyph and channel title in the left area; no timer |
 | Small island | Template 1: icon | The same mic glyph |
 | Expanded island, lock screen, notification card | Template 17: new image-text + recognition graphic 1 + button component 4 | The state mic, the channel (or call title before the room names one), the server as the secondary line, and two labelled pills: mute/unmute and leave |
 
@@ -30,16 +30,29 @@ ordinary notification; each sends the state to set, not a toggle.
 The call-end handset in `CallIcons` is adapted from Google's Material Symbols
 `call_end` (Apache-2.0; see `crates/howl-audio/android/LICENSE-MaterialSymbols.txt`).
 
-The expanded card sets `bgInfo` to a full black card, instead of the
-wallpaper-tinted default lockscreen card, with cream title and soft grey
-server text.
+### Background and material
+
+The payload does **not** send `bgInfo`, so the card keeps HyperOS's own
+surface: on HyperOS 4 this can be the translucent 柔光玻璃 (soft glass)
+material, and older HyperOS versions use their default focus-notification
+surface. The earlier black card was a flat `bgInfo.colorBg` override; that
+was removed because a flat colour cannot match the system material.
+
+What a third-party payload can choose is narrow: omitting `bgInfo` (system
+default surface), `bgInfo.colorBg` for a flat colour (optionally translucent
+if the system accepts an alpha colour), or `bgInfo.picBg` for a custom
+background image. There is no blur radius or backdrop-filter field in the
+public Super Island payload; real-time frosted glass is a system material
+(or a root/Xposed theme module), not something this app can request. Title
+and content colours are left to HyperOS so they stay readable on whichever
+surface it supplies; only the pill colours and the drawn mic/handset colours
+are fixed.
 
 Template 17 is listed as OS3-only, which fits the existing protocol 3 gate.
-Its icon-text component has no timer field, so expanded and lock screen do
-not show a running timer; the compact big island still uses template 6's
-count-up timer. That timer uses the Rust call's start (`CallNotice.since`),
-so a mute, a channel switch, a language change or a reconnect does not
-restart it. It is also the timestamp the ordinary notification's `when` uses.
+Voice calls do not show a timer anywhere: the summary sends no
+`sameWidthDigitInfo`, and template 17's icon-text component has no timer
+field. `CallNotice.since` is still passed from Rust and drives the ordinary
+notification's `when`, but the island does not construct a timer.
 
 `miui.focus.actions` still carries a `Notification.Action` for each control,
 because the `textButton` entries name those keys. There is no top-level
