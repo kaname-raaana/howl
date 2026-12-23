@@ -13,7 +13,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
+import android.provider.Settings;
 
 /**
  * Foreground service that keeps voice calls alive in the background with
@@ -38,17 +40,19 @@ public final class CallService extends Service {
         final String title;
         final String category;
         final String channel;
+        final String server;
         final String micLabel;
         final boolean micMuted;
         final int micPress;
         final String leaveLabel;
         final int leavePress;
 
-        Notice(String title, String category, String channel, String micLabel,
+        Notice(String title, String category, String channel, String server, String micLabel,
                 boolean micMuted, int micPress, String leaveLabel, int leavePress) {
             this.title = (title != null) ? title : "";
             this.category = (category != null) ? category : "";
             this.channel = (channel != null) ? channel : "";
+            this.server = (server != null) ? server : "";
             this.micLabel = micLabel;
             this.micMuted = micMuted;
             this.micPress = micPress;
@@ -59,7 +63,7 @@ public final class CallService extends Service {
 
     // One object, so a notification built on the main thread never mixes
     // two of Rust's notices.
-    private static volatile Notice notice = new Notice("", "", "", null, false, -1, null, -1);
+    private static volatile Notice notice = new Notice("", "", "", "", null, false, -1, null, -1);
     private static volatile boolean running = false;
     // When the call began. Android's status-bar call timer counts from the
     // notification's `when`, so every update of one call keeps it.
@@ -70,18 +74,23 @@ public final class CallService extends Service {
 
     /**
      * Sets the ongoing notification's title, its category's name in the
-     * system's settings, the call's channel, and its buttons. If the
-     * service is already running, refreshes the live notification in place.
+     * system's settings, the call's channel and server, its start and its
+     * buttons. If the service is already running, refreshes the live
+     * notification in place. A non-positive `sinceMs` falls back to this
+     * process's own start time.
      */
     public static void setNotice(
-            Context context, String title, String category, String channel,
+            Context context, String title, String category, String channel, String server,
             String micLabel, boolean micMuted, int micPress,
-            String leaveLabel, int leavePress) {
+            String leaveLabel, int leavePress, long sinceMs) {
         Notice next = new Notice(
-                title, category, channel, micLabel, micMuted, micPress, leaveLabel, leavePress);
+                title, category, channel, server, micLabel, micMuted, micPress,
+                leaveLabel, leavePress);
         // Rust gives a leave key exactly while there is a call, so one
         // that comes back is a new call in the same run of the service.
-        if (notice.leaveLabel == null && next.leaveLabel != null) {
+        if (next.leaveLabel != null && sinceMs > 0) {
+            since = sinceMs;
+        } else if (notice.leaveLabel == null && next.leaveLabel != null) {
             since = System.currentTimeMillis();
         }
         notice = next;
@@ -151,8 +160,9 @@ public final class CallService extends Service {
             }
             return START_NOT_STICKY;
         }
-        // A run of the service is one open microphone: a new call.
-        if (!running) {
+        // A run of the service is one open microphone: a new call. A notice
+        // already naming a call has its start from Rust.
+        if (!running && notice.leaveLabel == null) {
             since = System.currentTimeMillis();
         }
         NotificationManager nm = getSystemService(NotificationManager.class);
@@ -219,14 +229,22 @@ public final class CallService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             builder.setContentIntent(pending);
         }
+        Notification.Action micAction = null;
+        Notification.Action leaveAction = null;
         if (n.micLabel != null) {
             int icon = n.micMuted
                     ? android.R.drawable.stat_notify_call_mute
                     : android.R.drawable.ic_btn_speak_now;
-            builder.addAction(action(context, icon, n.micLabel, n.micPress));
+            micAction = action(context, icon, n.micLabel, n.micPress);
+            builder.addAction(micAction);
         }
         if (n.leaveLabel != null) {
             PendingIntent leave = control(context, n.leavePress);
+            // The island's button needs an explicit icon and title; the
+            // ordinary notification keeps its existing CallStyle below.
+            leaveAction = action(
+                    context, android.R.drawable.ic_menu_close_clear_cancel,
+                    n.leaveLabel, n.leavePress);
             // CallStyle's person needs a name; without an icon Android
             // draws the name's first letter. It names the hang-up key
             // itself, and Android shows the call in the status bar.
@@ -238,12 +256,56 @@ public final class CallService extends Service {
                         .build();
                 builder.setStyle(Notification.CallStyle.forOngoingCall(person, leave));
             } else {
-                builder.addAction(action(
-                        context, android.R.drawable.ic_menu_close_clear_cancel,
-                        n.leaveLabel, n.leavePress));
+                builder.addAction(leaveAction);
+            }
+        }
+        if (focusProtocolVersion(context) >= 3) {
+            String heading = n.channel.isEmpty() ? n.title : n.channel;
+            if (!heading.isEmpty()) {
+                addIsland(builder, context, n, heading, micAction, leaveAction);
             }
         }
         return builder.build();
+    }
+
+    /** Ordinary notifications before HyperOS 3, the island's protocol is 3. */
+    private static int focusProtocolVersion(Context context) {
+        try {
+            return Settings.System.getInt(
+                    context.getContentResolver(), "notification_focus_protocol", 0);
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Adds the Super Island payload to an ordinary call notification. The
+     * action and picture keys in the JSON name the entries in these bundles.
+     */
+    private static void addIsland(
+            Notification.Builder builder, Context context, Notice n, String heading,
+            Notification.Action micAction, Notification.Action leaveAction) {
+        Bundle extras = new Bundle();
+        extras.putString(
+                CallIsland.PARAM,
+                CallIsland.param(
+                        heading, n.server, since, System.currentTimeMillis(),
+                        micAction != null, leaveAction != null));
+        Bundle actions = new Bundle();
+        if (micAction != null) {
+            actions.putParcelable(CallIsland.ACTION_MIC, micAction);
+        }
+        if (leaveAction != null) {
+            actions.putParcelable(CallIsland.ACTION_LEAVE, leaveAction);
+        }
+        extras.putBundle(CallIsland.ACTIONS, actions);
+        int micIcon = n.micMuted
+                ? android.R.drawable.stat_notify_call_mute
+                : android.R.drawable.ic_btn_speak_now;
+        Bundle pics = new Bundle();
+        pics.putParcelable(CallIsland.PIC_MIC, Icon.createWithResource(context, micIcon));
+        extras.putBundle(CallIsland.PICS, pics);
+        builder.addExtras(extras);
     }
 
     private static Notification.Action action(
