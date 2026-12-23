@@ -232,19 +232,14 @@ public final class CallService extends Service {
         Notification.Action micAction = null;
         Notification.Action leaveAction = null;
         if (n.micLabel != null) {
-            int icon = n.micMuted
-                    ? android.R.drawable.stat_notify_call_mute
-                    : android.R.drawable.ic_btn_speak_now;
-            micAction = action(context, icon, n.micLabel, n.micPress);
+            micAction = action(context, CallIcons.mic(n.micMuted), n.micLabel, n.micPress);
             builder.addAction(micAction);
         }
         if (n.leaveLabel != null) {
             PendingIntent leave = control(context, n.leavePress);
             // The island's button needs an explicit icon and title; the
             // ordinary notification keeps its existing CallStyle below.
-            leaveAction = action(
-                    context, android.R.drawable.ic_menu_close_clear_cancel,
-                    n.leaveLabel, n.leavePress);
+            leaveAction = action(context, CallIcons.leave(), n.leaveLabel, n.leavePress);
             // CallStyle's person needs a name; without an icon Android
             // draws the name's first letter. It names the hang-up key
             // itself, and Android shows the call in the status bar.
@@ -290,7 +285,7 @@ public final class CallService extends Service {
                 CallIsland.PARAM,
                 CallIsland.param(
                         heading, n.server, since, System.currentTimeMillis(),
-                        micAction != null, leaveAction != null));
+                        n.micLabel, n.leaveLabel));
         Bundle actions = new Bundle();
         if (micAction != null) {
             actions.putParcelable(CallIsland.ACTION_MIC, micAction);
@@ -299,19 +294,16 @@ public final class CallService extends Service {
             actions.putParcelable(CallIsland.ACTION_LEAVE, leaveAction);
         }
         extras.putBundle(CallIsland.ACTIONS, actions);
-        int micIcon = n.micMuted
-                ? android.R.drawable.stat_notify_call_mute
-                : android.R.drawable.ic_btn_speak_now;
         Bundle pics = new Bundle();
-        pics.putParcelable(CallIsland.PIC_MIC, Icon.createWithResource(context, micIcon));
+        pics.putParcelable(CallIsland.PIC_MIC, CallIcons.mic(n.micMuted));
+        pics.putParcelable(CallIsland.PIC_LEAVE, CallIcons.leaveAction());
         extras.putBundle(CallIsland.PICS, pics);
         builder.addExtras(extras);
     }
 
     private static Notification.Action action(
-            Context context, int icon, String label, int press) {
-        return new Notification.Action.Builder(
-                Icon.createWithResource(context, icon), label, control(context, press))
+            Context context, Icon icon, String label, int press) {
+        return new Notification.Action.Builder(icon, label, control(context, press))
                 .build();
     }
 

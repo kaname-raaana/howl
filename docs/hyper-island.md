@@ -13,22 +13,38 @@ template library, in `param_v2` of the notification extra
 
 | Where | Xiaomi template | Content |
 | --- | --- | --- |
-| Big island (summary) | Template 6: image-text 1 + equal-width digits | Mic pictogram and channel title in the left area; count-up call timer in the right area |
-| Small island | Template 1: icon | The same mic pictogram |
-| Expanded island, lock screen, notification card | Template 12: IM text + button component 1 | Mic pictogram as the avatar, the channel (or call title before the room names one) as the title, the running timer, and the mic and leave buttons |
+| Big island (summary) | Template 6: image-text 1 + equal-width digits | Mic glyph and channel title in the left area; count-up call timer in the right area |
+| Small island | Template 1: icon | The same mic glyph |
+| Expanded island, lock screen, notification card | Template 17: new image-text + recognition graphic 1 + button component 4 | The state mic, the channel (or call title before the room names one), the server as the secondary line, and two labelled pills: mute/unmute and leave |
 
-The mic pictogram is `ic_btn_speak_now` while the microphone is open or
-unavailable, and `stat_notify_call_mute` while muted. The mic button is
-labelled with the same `闭麦` / `取消闭麦` / `Unmute` words as the ordinary
-notification; it sends the state to set, not a toggle.
+The pictures are drawn by `CallIcons` rather than using Android's legacy
+notification drawables: a modern microphone, green while open and crossed out
+in coral while muted, and a call-end handset for leaving. This gives the
+expanded card the same reading as iOS's call activity: the mic glyph carries
+the call state at the left, and the actions are wide labelled pills instead
+of unlabelled icon buttons. The mute pill is dark with white text; the leave
+pill is coral with a dark handset and text. Their labels are the same
+`闭麦` / `取消闭麦` / `Unmute` and `离开语音` / `Leave voice` words as the
+ordinary notification; each sends the state to set, not a toggle.
 
-The timer uses the Rust call's start (`CallNotice.since`), so a mute, a
-channel switch, a language change or a reconnect does not restart it. It is
-also the timestamp the ordinary notification's `when` uses.
+The call-end handset in `CallIcons` is adapted from Google's Material Symbols
+`call_end` (Apache-2.0; see `crates/howl-audio/android/LICENSE-MaterialSymbols.txt`).
 
-The server name is carried in the payload, and is shown as the secondary
-line only when no call-start timestamp is available. With the timer active,
-HyperOS's IM text component takes its one secondary line for the timer.
+The expanded card sets `bgInfo` to a full black card, instead of the
+wallpaper-tinted default lockscreen card, with cream title and soft grey
+server text.
+
+Template 17 is listed as OS3-only, which fits the existing protocol 3 gate.
+Its icon-text component has no timer field, so expanded and lock screen do
+not show a running timer; the compact big island still uses template 6's
+count-up timer. That timer uses the Rust call's start (`CallNotice.since`),
+so a mute, a channel switch, a language change or a reconnect does not
+restart it. It is also the timestamp the ordinary notification's `when` uses.
+
+`miui.focus.actions` still carries a `Notification.Action` for each control,
+because the `textButton` entries name those keys. There is no top-level
+`param_v2.actions` array, which would draw the old icon-only action row on
+top of the text buttons.
 
 ## Lifecycle and fallback
 
